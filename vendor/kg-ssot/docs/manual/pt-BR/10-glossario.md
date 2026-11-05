@@ -1,4 +1,4 @@
-<!-- translation-of: docs/manual/10-glossary.md sha256:c532eae5bd6ff412 -->
+<!-- translation-of: docs/manual/10-glossary.md sha256:df2c7eb3e6f783cc -->
 # 10. Glossário
 
 [English](../10-glossary.md) | **Português (Brasil)**
@@ -14,13 +14,14 @@
 | **Carimbo de verificação** | O par `verified_at` e `verified_against` de um nó |
 | **Carimbo do vendor** | O arquivo `.kg-ssot-version` com a tag, o commit, a versão, o contrato e o sha256 de cada arquivo trazido |
 | **Catraca** | Uma conferência que só deixa a medida melhorar ou ficar igual. O gate é a catraca por grafo |
-| **Classe (de `method`)** | `medição`, `leitura`, `juízes`, `derivado` ou `testemunho` |
+| **Classe (de `method`)** | `measurement`, `reading`, `judges`, `derived` ou `testimony`; desde o v4.16, os em português, `medição`, `leitura`, `juízes`, `derivado` e `testemunho`, são alias aceitos, sem aviso |
 | **Código** | O identificador estável de uma violação, como `form.required.node.label` |
 | **Contrato** | Os schemas MUST e SHOULD, mais as regras de perfil YAML e as regras de integridade |
 | **Corpus** | O conjunto de grafos (`.kg.yaml` e `.kg.json`) de um repositório |
 | **Critério pré-registrado** | Uma régua fixada antes do dado, um nó por versão (`x_criterion`, com o `sha256` dela); o resultado cita a versão sob a qual foi medido (`x_measured_under`), e a mudança depois de ver o dado é uma emenda datada, desde o v4.12 |
 | **Dívida herdada** | Os grafos que já reprovavam no MUST quando a base foi gravada |
 | **Dívida SHOULD** | Quantos grafos (ou ocorrências) carregam cada aviso |
+| **Esquema** | O vocabulário a que um termo pertence (`x_term.scheme`, o `skos:inScheme`), desde o v4.14; sem ele, o grafo. Dentro de um esquema, uma notation nomeia um conceito só, e fora dele um código se cita como `esquema:código` |
 | **Grafo** | Um arquivo `.kg.yaml`, ou a forma JSON dele, um arquivo `.kg.json` |
 | **Leitor** | Qualquer programa que lê `.kg.yaml` (ou `.kg.json`). O leitor de referência é o `kg_validate.py` |
 | **Linha de base** | A pasta `.kg-ssot/gate/` com a dívida contra a qual o gate compara: a identidade do contrato e um registro por grafo (até a 4.15.1, o arquivo único `.kg-ssot/gate.json`) |
@@ -39,6 +40,6 @@
 | **Suíte de conformidade** | Os casos em `spec/conformance/` que todo leitor tem de passar |
 | **Sinônimo** | Um item de `x_term.labels`: outro jeito de escrever o termo, `alt` ou `hidden`, com fonte, versão do documento e data de conferência próprias |
 | **Termo** | Um nó com o perfil `x_term`: o rótulo preferido de um conceito num vocabulário de domínio, com os sinônimos |
-| **Testemunho** | A classe `testemunho`: o relato de alguém, ou a medição de terceiro que você só leu |
+| **Testemunho** | A classe `testimony` (alias `testemunho`): o relato de alguém, ou a medição de terceiro que você só leu |
 | **Vendor** | A cópia da release dentro do adotante, em `vendor/kg-ssot`, conferida pelo `check` |
 | **`x_`** | O prefixo de extensão: chaves que começam com ele passam livres |

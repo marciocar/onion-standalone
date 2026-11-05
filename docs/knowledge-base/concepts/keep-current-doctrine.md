@@ -70,11 +70,31 @@ isso ser lembrado/cobrado"*. Por isso esta página é a fonte citável, e não a
 
 **As superfícies medidas hoje:** o CLI do Claude Code em disco × o canal no npm; o Agent SDK de quem
 serve por SDK × o latest do npm (os alvos são os mesmos do censo do `/meta:cc-update`); o `vendor/kg-ssot`
-× a maior tag do produto; PyYAML e jsonschema no python do lint × o PyPI (com o pino do contrato citado);
+× a maior tag do produto; o minor do `python3` do lint × o `python-version` que o `setup-python` dos
+workflows instala (desde 2026-10-27: o core roda em 3.15 e o código que viaja segue no piso 3.12; o
+interpretador é escolhido pelo AMBIENTE, nunca por caminho fixo no script); PyYAML e jsonschema no python do lint × o PyPI (com o pino do contrato citado);
 o HEAD do checkout × a branch padrão do origin (por `git ls-remote`, sem mudar refs); e o pin por SHA da
 `anthropics/claude-code-action` nos workflows × a maior tag de release dela, com o CLI que cada commit
 instala no texto da ação (desde 2026-10-17, SAC-169: o revisor de IA do CI rodava o CLI 2.1.220 com o host
 em 2.1.302, e nenhum censo via; um CLI que a action instala no runner é tão "em produção" quanto o do disco).
+
+**O gate da própria branch (lembrete, desde 2026-10-26).** O mesmo hook avisa quando o `core.hooksPath`
+efetivo está ABSOLUTO e é, por identidade de diretório, o `.githooks/` deste repositório (da árvore atual
+ou do checkout principal); um gestor de hooks compartilhado noutro lugar não é este defeito, e cala. Medido em 2026-10-26 (git 2.43, no core e num adotante): com
+o caminho relativo cada worktree roda o `.githooks/` da própria branch, com o absoluto toda worktree roda o
+do checkout principal, e um PR que muda o `pre-commit` deixa de ser provado por ele mesmo. A causa conhecida
+é o Claude Code gravar o caminho absoluto ao criar worktree de agente, ou seja no meio da sessão, e é por
+isso que o lembrete mora no `UserPromptSubmit` e não num `SessionStart`. O conserto vem no texto:
+`git config core.hooksPath .githooks`. Avisa 1× por sessão e valor, roda mesmo sem o censo e nunca bloqueia.
+Teto: o conserto do texto escreve no `--local`; se o absoluto vier de config por worktree
+(`extensions.worktreeConfig`), o lugar certo é `--worktree`, e o texto não distingue.
+Desde a mesma data, um trampolim no topo de cada hook de `.githooks/` (e no template que viaja ao adotante)
+torna o absoluto inofensivo, qualquer que seja a causa: rodando do `.githooks/` do checkout principal
+numa worktree, o hook passa a vez ao da árvore quando ele existe, é executável e difere (hook noutro
+diretório, como `.git/hooks` ou um gestor central, não trampolina). Se o da árvore existe e NÃO é
+executável, o trampolim falha fechado e manda o `chmod +x`: cair no do principal escondia o bit perdido,
+que na main faz o git ignorar o hook (revisão do adotante sge, 2026-10-26). O lembrete segue como aviso
+de config, não como a única defesa.
 
 **Por que aviso e não veto (`exit 2`).** Toda superfície depende de registro de terceiro e de rede: um veto
 que dispara no minuto em que o npm publica é falso positivo por construção, e falso positivo treina a

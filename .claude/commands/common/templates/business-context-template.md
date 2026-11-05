@@ -1,6 +1,11 @@
 # Template de Arquitetura de Contexto de Negócio
 *Framework estratégico para organizar conhecimento de negócio para habilitar desenvolvimento de produto e sucesso do cliente baseados em IA*
 
+> **Estrutura vigente:** os nomes e as subpastas numeradas que o `/docs:build-business-docs` gera
+> (`01-customer/personas.md`, `03-market/competitive-landscape.md`…) têm precedência sobre os nomes planos
+> citados como exemplo neste template. Os consumidores (`/product:analyze-pain-price`, `/product:branding`…)
+> leem a estrutura do comando.
+
 ---
 
 ## Propósito Deste Template
@@ -55,6 +60,14 @@ Este template ajuda times de produto a projetar sua **Arquitetura de Contexto de
 - Use **lowercase kebab-case** for all files (e.g., `customer-personas.md`, `business-profile.md`)
 - No spaces, underscores, or UPPERCASE
 - Keep filenames descriptive and business-focused
+
+**Carimbo e marcas de lacuna (valem em todo arquivo gerado):**
+- Cada arquivo, exceto `index.md` e `README.md`, leva logo abaixo do título a linha `> **Última Atualização:** YYYY-MM-DD`
+  (REGRA 15 (Frescor de contexto de domínio: carimbo de atualização)).
+- `[INFERIDO]` marca o que foi deduzido das fontes sem confirmação de quem decide.
+- `[TO BE COMPLETED]` marca o dado que existe mas não foi coletado.
+- `[DECISÃO PENDENTE]` marca a decisão do dono do negócio que não foi tomada nem aferida e não pode ser
+  inferida; ela entra nas "Pendências de validação" do `index.md`, com quem decide.
 
 ### Create an Index File First
 

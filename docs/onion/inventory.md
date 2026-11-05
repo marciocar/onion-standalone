@@ -8,10 +8,10 @@
 
 | Recurso | Quantidade |
 |---------|-----------:|
-| Comandos invocáveis | **103** |
+| Comandos invocáveis | **104** |
 | Agentes | **51** |
-| Skills | **12** |
-| Knowledge Bases | **112** |
+| Skills | **13** |
+| Knowledge Bases | **114** |
 
 ## Comandos por categoria (10 categorias + root)
 
@@ -23,12 +23,12 @@
 | `docs/` | 12 |
 | `validate/` | 6 |
 | `git/` | 6 |
+| `design/` | 4 |
 | `test/` | 3 |
-| `design/` | 3 |
 | `quick/` | 1 |
 | `development/` | 1 |
 | _root_ (`onion`, `warm-up`, `catch-up`) | 3 |
-| **Total** | **103** |
+| **Total** | **104** |
 
 ## Agentes por categoria (9 categorias)
 

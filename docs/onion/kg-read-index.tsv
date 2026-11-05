@@ -1,1 +1,7 @@
-  (nenhum .kg.yaml rastreado — nada a verificar)
+.claude/commands/common/prompts/dissect-doctrine.md	C_FAMILIES_REGISTRY_V1	.claude/validation/dissect-families.kg.yaml
+.claude/commands/common/prompts/dissect-doctrine.md	T_FAMILY_APP	.claude/validation/dissect-families.kg.yaml
+.claude/commands/common/prompts/dissect-doctrine.md	T_FAMILY_ATOR	.claude/validation/dissect-families.kg.yaml
+.claude/commands/common/prompts/dissect-doctrine.md	T_FAMILY_CATEGORIA	.claude/validation/dissect-families.kg.yaml
+.claude/commands/common/prompts/dissect-doctrine.md	T_FAMILY_FERRAMENTA	.claude/validation/dissect-families.kg.yaml
+.claude/commands/common/prompts/dissect-doctrine.md	T_FAMILY_IDEIA	.claude/validation/dissect-families.kg.yaml
+.claude/commands/common/prompts/dissect-doctrine.md	T_FAMILY_PRATICA	.claude/validation/dissect-families.kg.yaml

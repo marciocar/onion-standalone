@@ -90,7 +90,7 @@ CONTRACT_SHOULD = _ROOT / "spec" / "kg-contract-v4.should.schema.json"
 # A versão do contrato que este leitor julga. Uma regra que só o leitor vê (o perfil YAML, a quebra de linha) não muda
 # os bytes dos schemas sozinha: a higiene cobra que a descrição de um deles declare "No v<versão>", e é isso que
 # move o sha256 que o gate guarda como identidade.
-CONTRACT_VERSION = "4.13"
+CONTRACT_VERSION = "4.18"
 
 
 class Yaml12BoolLoader(yaml.SafeLoader):
@@ -453,7 +453,7 @@ def classify(error):
 
 # fullmatch nos três (EXTERNAL_REF, SLUG, ISO_PREFIX): o $ do Python casa antes de um \n final, e o do ECMA-262, o dos
 # patterns do contrato e do leitor JS, não; com match, "a.kg.yaml#ID\n" passava aqui e virava dangling-external.
-EXTERNAL_REF = re.compile(r"^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\.kg\.(?:yaml|json)#[A-Za-z][A-Za-z0-9_]*$")
+EXTERNAL_REF = re.compile(r"^(?:\.?[A-Za-z0-9_][A-Za-z0-9_.-]*/)*\.?[A-Za-z0-9_][A-Za-z0-9_.-]*\.kg\.(?:yaml|json)#[A-Za-z][A-Za-z0-9_]*$")
 
 
 def is_external(ref):
@@ -1051,6 +1051,138 @@ def _parse_json(text):
     return value, canonical(value, json_keys=True), None  # 1e400 vira inf e daí NonFinite, como o .inf do YAML
 
 
+class JcsError(ValueError):
+    """O valor não tem forma JCS (RFC 8785): o surrogate solto, o inteiro fora de ±(2^53−1), o não finito, o que não é JSON."""
+
+
+JCS_MAX_SAFE = 2 ** 53 - 1
+
+
+def es_number(x):
+    """O número na forma do Number.prototype.toString do ECMAScript, que o JCS pede (RFC 8785, 3.2.2.3). Um só JCS no
+    produto: este, que o kg_criterion e o node_digest usam."""
+    if isinstance(x, int):
+        if abs(x) > JCS_MAX_SAFE:
+            raise JcsError(_("the integer {n} is outside ±(2^53−1): JCS cannot represent it exactly").format(n=x))
+        return str(x)
+    if not math.isfinite(x):
+        raise JcsError(_("NaN and Infinity have no JCS form"))
+    if x == 0:
+        return "0"
+    sign = "-" if x < 0 else ""
+    mant, _e, exp = repr(abs(x)).partition("e")
+    whole, _dot, frac = mant.partition(".")
+    digits = (whole + frac).lstrip("0")
+    n = len(whole) + (int(exp) if exp else 0) - (len(whole + frac) - len((whole + frac).lstrip("0")))
+    digits = digits.rstrip("0")
+    k = len(digits)
+    if k <= n <= 21:
+        out = digits + "0" * (n - k)
+    elif 0 < n <= 21:
+        out = digits[:n] + "." + digits[n:]
+    elif -6 < n <= 0:
+        out = "0." + "0" * (-n) + digits
+    else:
+        e = n - 1
+        out = digits[0] + ("." + digits[1:] if k > 1 else "") + "e" + ("+" if e > 0 else "-") + str(abs(e))
+    return sign + out
+
+
+def _jcs_pairs(s):
+    """O texto com os pares de surrogates combinados (o par escrito com escape no YAML, \\ud83d\\ude00, vira o code point
+    que ele codifica, como o leitor JS já faz); o surrogate que sobra sozinho não tem forma JCS."""
+    if not any(0xD800 <= ord(ch) <= 0xDFFF for ch in s):
+        return s
+    try:
+        return s.encode("utf-16-le", "surrogatepass").decode("utf-16-le")
+    except UnicodeDecodeError:
+        raise JcsError(_("a lone surrogate has no JCS form")) from None
+
+
+def _jcs_string(s):
+    out = ['"']
+    for ch in _jcs_pairs(s):
+        o = ord(ch)
+        if 0xD800 <= o <= 0xDFFF:
+            raise JcsError(_("a lone surrogate has no JCS form"))
+        if ch == '"':
+            out.append('\\"')
+        elif ch == "\\":
+            out.append("\\\\")
+        elif o < 0x20:
+            out.append({"\b": "\\b", "\t": "\\t", "\n": "\\n", "\f": "\\f", "\r": "\\r"}.get(ch, f"\\u{o:04x}"))
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def jcs(value):
+    """A forma canônica JCS (RFC 8785) de um valor JSON: chaves em ordem de unidade UTF-16, número do ECMAScript, sem
+    espaços. JcsError para o que não tem forma JCS."""
+    if value is None:
+        return "null"
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if isinstance(value, (int, float)):
+        return es_number(value)
+    if isinstance(value, str):
+        return _jcs_string(value)
+    if isinstance(value, NonFinite):
+        raise JcsError(_("NaN and Infinity have no JCS form"))
+    if isinstance(value, list):
+        return "[" + ",".join(jcs(v) for v in value) + "]"
+    if isinstance(value, dict):
+        if not all(isinstance(k, str) for k in value):
+            raise JcsError(_("a map key that is not text has no JSON form"))
+        pairs = {}
+        for k, v in value.items():
+            key = _jcs_pairs(k)
+            if key in pairs:
+                raise JcsError(_("two map keys are the same text once their surrogate pairs are combined"))
+            pairs[key] = v
+        keys = sorted(pairs, key=lambda k: k.encode("utf-16-be"))
+        return "{" + ",".join(_jcs_string(k) + ":" + jcs(pairs[k]) for k in keys) + "}"
+    raise JcsError(_("a value of type {type} has no JSON form").format(type=type(value).__name__))
+
+
+def node_digest(doc, node_id):
+    """O provenance.node_sha256 de um nó (contrato v4.18): o SHA-256, em hex minúsculo, do JCS do nó no modelo canônico
+    do grafo. None quando o nó não existe, quando se repete (é defeito do grafo, integrity.duplicate-id) ou quando ele não
+    tem forma JCS (um inteiro fora de ±(2^53−1), um surrogate solto): nesses casos não há hash a conferir."""
+    import hashlib
+    nodes = [n for n in (doc.get("nodes") if isinstance(doc, dict) and isinstance(doc.get("nodes"), list) else [])
+             if isinstance(n, dict) and n.get("id") == node_id]
+    if len(nodes) != 1 or _unsafe_number(nodes[0]):
+        return None
+    try:
+        return hashlib.sha256(jcs(nodes[0]).encode("utf-8")).hexdigest()
+    except (ValueError, OverflowError):
+        return None
+
+
+def _unsafe_number(value):
+    """Algum número de valor inteiro fora de ±(2^53−1) sob value, escrito como inteiro ou como decimal (1e300)? O leitor JS
+    não distingue os dois depois do parse, então a regra é a que os dois leitores conseguem aplicar igual: esse número não
+    tem forma canônica, e o nó fica sem node_sha256."""
+    stack = [value]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, bool):
+            continue
+        if isinstance(v, int) and abs(v) > 2 ** 53 - 1:
+            return True
+        if isinstance(v, float) and v == v and abs(v) > 2 ** 53 - 1 and v.is_integer():
+            return True
+        if isinstance(v, list):
+            stack.extend(v)
+        elif isinstance(v, dict):
+            stack.extend(v.values())
+    return False
+
+
 @functools.lru_cache(maxsize=1024, typed=True)
 def parse_v1(text):
     """O parse do contrato v1, um só para codes(), warnings() e external_info(): (documento cru, canônico, código).
@@ -1126,14 +1258,14 @@ SLUG = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
 
 
 ISO_PREFIX = re.compile(r"^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$")
-TESTIMONY_METHOD = re.compile(r"^testemunho: ")
+TESTIMONY_METHOD = re.compile(r"^(?:testimony|testemunho): ")  # a canônica e o alias (v4.16)
 
 
 def coherence_located(doc, corpus=None):
     """Os avisos SHOULD que o schema não exprime, porque cruzam campos ou arestas:
 
     - integrity.testimony-in-prod: nó PROD cuja base é testemunho (evidence_class: testimony ou method da classe
-      testemunho): relato não é artefato vivo, e o plane pede DEV;
+      testimony, ou testemunho, o alias): relato não é artefato vivo, e o plane pede DEV;
     - integrity.verified-before-fact: verified_at anterior a valid_from, comparados na granularidade do mais curto
       (AAAA, AAAA-MM ou AAAA-MM-DD); data que não está nessa forma não é comparada;
     - integrity.untraced-decision: decision viva (não superseded nem refuted) sem origem: nem trace com texto, nem
@@ -1142,7 +1274,8 @@ def coherence_located(doc, corpus=None):
       done já está respondida): o grafo afirma e refuta a mesma coisa. É a contradição do radar, como aviso no v4.4.
       Desde o v4.5, com o corpus (corpus_index), conta também a REFUTES que chega de outro grafo pelas external_edges
       (from externo, to local); sem ele, a ponta externa não foi conferida e a aresta não conta.
-    - desde o v4.12, os avisos do critério pré-registrado entre nós do mesmo grafo (criterion_located).
+    - desde o v4.12, os avisos do critério pré-registrado entre nós do mesmo grafo (criterion_located);
+    - desde o v4.14, a notation repetida no mesmo esquema do vocabulário (term_located).
     Um campo de tipo errado (from ou id em lista ou mapa) já reprova no MUST: aqui ele é ignorado, nunca quebra.
     """
     out = []
@@ -1177,7 +1310,30 @@ def coherence_located(doc, corpus=None):
         if (isinstance(n.get("id"), str) and n["id"] in refuted and status not in ("superseded", "refuted")
                 and not (status == "done" and n.get("node_type") == "question")):
             out.append(("integrity.refutes-unreconciled", place))
-    return out + criterion_located(doc)
+    return out + criterion_located(doc) + term_located(doc)
+
+
+def term_located(doc):
+    """integrity.term-notation-duplicate (v4.14): dois nós vivos (status que não é superseded nem refuted) com x_term, no
+    mesmo esquema e com a mesma notation, só entre nós do mesmo grafo; o aviso cai em cada nó depois do primeiro. É a
+    convenção do SKOS (§6.5.3): a notation identifica o conceito dentro do esquema. O esquema é o x_term.scheme ou, sem
+    ele, o próprio grafo, cujo nome é o meta.id: o esquema declarado igual ao meta.id é o mesmo esquema. A notation se
+    compara exata, porque código é código. O corpus inteiro é do kg_vocab.py lint."""
+    out, seen = [], set()
+    meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
+    graph = meta.get("id") if isinstance(meta.get("id"), str) and meta.get("id") else None
+    for n, place in _located(doc, "nodes"):
+        term = n.get("x_term")
+        if not isinstance(term, dict) or n.get("status") in ("superseded", "refuted"):
+            continue
+        notation, scheme = term.get("notation"), term.get("scheme")
+        if not isinstance(notation, str) or not notation:
+            continue
+        key = (scheme if isinstance(scheme, str) and scheme else graph, notation)
+        if key in seen:
+            out.append(("integrity.term-notation-duplicate", place))
+        seen.add(key)
+    return out
 
 
 # A data ou a data-hora RFC 3339 dos perfis do critério (v4.12), a mesma regex do schema SHOULD.
@@ -1537,6 +1693,22 @@ MESSAGES = {
     "integrity.measured-order-unknown": "The dates cannot tell whether the result was measured before or after its "
                                         "criterion version was registered: the same day, or a day apart with a time "
                                         "zone that a date alone does not give.",
+    "integrity.term-notation-duplicate": "Two live terms have the same notation in the same scheme: a code names one "
+                                         "concept per scheme.",
+    "integrity.trace-target-missing": "The node's trace: points to a path that does not exist in the repository.",
+    "integrity.trace-locator-missing": "The node's provenance.locator is a JSON Pointer that does not resolve inside "
+                                       "the JSON file it names.",
+    "integrity.trace-locator-unreadable": "The JSON file that the node's provenance.locator points into does not "
+                                          "read as JSON.",
+    "integrity.trace-locator-out-of-range": "The node's provenance.locator, read by its scheme, points to a line, a "
+                                            "character, a row, a column or a node that the file it names does not have.",
+    "integrity.trace-quote-missing": "The exact text of the node's provenance.locator (scheme quote) does not appear in "
+                                     "the file it names.",
+    "integrity.trace-sha256-mismatch": "The provenance.sha256 of the node differs from the hash of the file it names: "
+                                       "the source changed after it was read.",
+    "integrity.trace-node-sha256-mismatch": "The provenance.node_sha256 of the node differs from the canonical hash of "
+                                            "the node it cites: that node changed after it was read.",
+    "integrity.projection-id-missing": "A context page cites a node id that no graph of its projection_of has.",
     "integrity.criterion-digest": "The sha256 of the criterion version does not match its text or its file.",
     "integrity.criterion-ref-unreadable": "The ref of the criterion version does not read: the file, the fragment, or "
                                           "a value with no JSON form.",
@@ -1595,13 +1767,32 @@ HINTS = {
                                           "the id of a list item, in a .json, .yaml, or .yml file.",
     "integrity.criterion-malformed": "Quote the sha256 (a hash of digits alone reads as a number) and give exactly one of "
                                      "ref and text, in text.",
+    "integrity.term-notation-duplicate": "Give one of them another notation, put them in different schemes "
+                                         "(x_term.scheme), or retire the old term (status superseded, with SUPERSEDES "
+                                         "from the new one).",
+    "integrity.trace-target-missing": "Point trace: to where the file is now (it was moved or renamed?), or to the "
+                                      "commit that had it.",
+    "integrity.trace-locator-missing": "Point the locator to where the value is now (was the key renamed or moved?), "
+                                       "or retire the node if the value is gone.",
+    "integrity.trace-locator-unreadable": "Fix the JSON file, or point the node to the file that holds the value.",
+    "integrity.trace-locator-out-of-range": "Point the locator to where the passage is now (lines from 0 as boundaries "
+                                            "in text, rows and columns from 1 in csv), or fix the scheme.",
+    "integrity.trace-quote-missing": "Copy the passage again as it is in the file, or retire the node if the passage "
+                                     "is gone.",
+    "integrity.trace-sha256-mismatch": "Read the source again and record the new hash, or cite the commit that has the "
+                                       "version that was read.",
+    "integrity.trace-node-sha256-mismatch": "Read the cited node again and record its new hash (kg_trace.py digest "
+                                            "FILE#ID), or cite the commit that has the version that was read.",
+    "integrity.projection-id-missing": "Fix the id, add the graph that has it to projection_of (a URL pinned to the "
+                                       "commit for another repository), or list the name in projection_ignore if it "
+                                       "is not a node id.",
     "integrity.measured-order-unknown": "Give registered_at and measured_at a time with a time zone (RFC 3339).",
     "form.required.node.provenance": "Add provenance with source, locator, and method; with no recoverable source, "
                                      "change the status to unverifiable.",
     "form.required.node.label": "Add label: the node's short claim, up to 280 characters.",
     "form.range.node.label": "Shorten the label to 280 characters and move the rest to narrative.",
-    "form.pattern.node.provenance.method": "Use the form '<class>: <detail>', with class medição, leitura, juízes, "
-                                           "derivado, or testemunho.",
+    "form.pattern.node.provenance.method": "Use the form '<class>: <detail>', with class measurement, reading, judges, "
+                                           "derived, or testimony.",
     "form.pattern.node.provenance.source": "Write the source of truth (URL, path, command); with no recoverable source, "
                                            "remove provenance and change the status to unverifiable.",
 }

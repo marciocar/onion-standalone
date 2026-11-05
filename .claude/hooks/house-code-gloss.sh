@@ -16,6 +16,18 @@
 #           O estado só existe em turno que o maestro abriu (o UserPromptSubmit não dispara em aviso de
 #           tarefa de fundo), e a sigla que o próprio maestro escreveu no pedido não barra. A taxa medida
 #           em transcripts reais mora no grafo da forja (nó E_MEDIDA_TAXA_DE_BLOQUEIO_*), não aqui.
+#   tool   (PreToolUse)       — o 3º caminho, nascido do reforço do maestro em 2026-10-26 ("nada de sigla opaca
+#           na prosa"): a prosa que NÃO é a resposta ao maestro e que ele lê mesmo assim. São duas: a mensagem
+#           entre sessões (SendMessage, campo `message`), que a outra sessão lê e repassa ao maestro, e os .md
+#           de pré-registro e resultado de estudo (basename em CAIXA ALTA — STAGE0, SYNTHESIS, RESULT, N2-PLAN,
+#           CORE-STATE, PROTOCOL, ELENXO… — sob docs/evolution/dissect/ ou docs/evolution/research/, exceto
+#           README), escritos por Write/Edit. Devolve additionalContext com a glosa de cada sigla sem glosa.
+#           SEMPRE exit 0: é lembrete, nunca bloqueio. O Edit é julgado pelo RESULTADO (o arquivo com a troca
+#           aplicada), e só se cobra a sigla que aparece no trecho novo: a glosa que o arquivo já tem vale.
+#           TETO: o PreToolUse não barra, então a mensagem/o arquivo segue como foi escrito; o lembrete
+#           corrige a PRÓXIMA escrita (ou um Edit de cura), não a que disparou. Texto ou arquivo acima de
+#           200 KB cala (o motor custa ~1 s a cada 100 KB). Edit cujo old_string não está no arquivo é
+#           julgado só pelo trecho novo. Mensagem estruturada (objeto) e Bash que escreve .md não são lidos.
 #
 # COMO    : o glossário é .claude/validation/house-codes.tsv (fonte única; nada embutido aqui). O
 #           que conta como glosa, o domínio de cada sigla e o que não é prosa (código, citação, caminho,
@@ -27,7 +39,8 @@
 #           Anti-loop: stop_hook_active=true → exit 0. Sem python3, sem glossário ou sem transcript:
 #           exit 0 (a guarda erra para o lado de calar).
 #
-# USO     : registrado em .claude/settings.json (UserPromptSubmit com `prompt`, Stop com `stop`).
+# USO     : registrado em .claude/settings.json (UserPromptSubmit com `prompt`, Stop com `stop`, PreToolUse
+#           `SendMessage|Write|Edit` com `tool`).
 #           --selftest prova as polaridades; --scan <transcript.jsonl> simula os dois modos em cada turno
 #           de uma sessão real (dogfood; a taxa de bloqueio sai no fim).
 # =============================================================================
@@ -37,9 +50,9 @@ VAL="${HERE}/../validation"
 GLOSSARY="${ONION_HOUSE_CODES_TSV:-${VAL}/house-codes.tsv}"
 STATE_DIR="${ONION_HOUSE_CODE_STATE_DIR:-${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/onion-house-code-gloss-$(id -u)}"
 
-_engine() {   # $1=modo (prompt|stop|scan|text) · $2=transcript (ou, no modo text, o arquivo com o texto) · $3=sessão
+_engine() {   # $1=modo (prompt|stop|scan|text|tool) · $2=transcript (ou, nos modos text e tool, o arquivo com o texto ou o payload do hook) · $3=sessão
   command -v python3 >/dev/null 2>&1 || return 0
-  python3 - "$1" "${2:--}" "${HERE}" "${GLOSSARY}" "${VAL}/lint-artifacts.sh" "${VAL}/plugin-bundle-check.sh" "${3:-}" "${STATE_DIR}" <<'PY'
+  python3 -I - "$1" "${2:--}" "${HERE}" "${GLOSSARY}" "${VAL}/lint-artifacts.sh" "${VAL}/plugin-bundle-check.sh" "${3:-}" "${STATE_DIR}" <<'PY'
 import hashlib, importlib.util, json, os, re, subprocess, sys
 # sem bytecode em cache: o .pyc é validado por mtime em SEGUNDOS + tamanho, e uma edição do lib do mesmo
 # tamanho no mesmo segundo roda o código VELHO (medido 2026-10-17: trocar n=8 por n=6 e voltar no mesmo
@@ -267,12 +280,84 @@ def blockers(cur, state, exempt, policy=None):
     if policy == "alta":
         return hi
     toks = {t for t, _, _ in state}
-    rows = {r for _, r, k in state if k == "static"}
-    return [d for d in hi if d["token"] in toks or (d["kind"] == "static" and d["row"] in rows)]
+    rows = {r for _, r, k in state if k in ("static", "term")}   # term: a linha é o esquema (r12 lembrada, r13 reincide)
+    return [d for d in hi if d["token"] in toks or (d["kind"] in ("static", "term") and d["row"] in rows)]
 
 if mode == "text":
     for d in find([open(tp, encoding="utf-8", errors="replace").read()]):
         print("%s|%s|%s|%s" % (d["token"], d["opacity"], d["row"], d["gloss"]))
+    sys.exit(0)
+
+# o .md de estudo que a outra sessão e o maestro leem: pré-registro e resultado (medido em 2026-10-26 no
+# acervo de dissecação e pesquisa: STAGE0, SYNTHESIS, RESULT, *-PLAN, CORE-STATE, PROTOCOL, ELENXO,
+# SIGNAL-DRAFT, ACCEPT-*, BRIEF-* — todos prosa de estudo, todos em CAIXA ALTA; o README é índice)
+PREREG = re.compile(r"(?:^|/)docs/evolution/(?:dissect|research)/(?:[^/]+/)+([A-Z0-9][A-Z0-9_-]*)\.md$")
+
+CAP = 200000   # bytes: acima disto o PreToolUse sai calado (o motor custa ~1 s a cada 100 KB; medido 2026-10-26)
+
+def tool_target(d):
+    """(onde, texto como fica DEPOIS da chamada, [trechos novos]) ou None se a chamada não é prosa vigiada.
+    O julgamento é do RESULTADO (a glosa que o arquivo já tem vale), e só se cobra a sigla dos trechos novos."""
+    name = d.get("tool_name")
+    ti = d.get("tool_input")
+    if not isinstance(ti, dict):
+        return None
+    if name == "SendMessage":
+        m = ti.get("message")
+        if not isinstance(m, str) or not m.strip():
+            return None            # mensagem estruturada (objeto) não é prosa
+        to = ti.get("to")
+        return ("a mensagem a outra sessão (SendMessage%s)" % (" para %s" % to if isinstance(to, str) and to else ""),
+                m, [m])
+    if name not in ("Write", "Edit"):
+        return None
+    fp = ti.get("file_path")
+    mt = PREREG.search(fp) if isinstance(fp, str) else None
+    if not mt or mt.group(1) == "README":
+        return None
+    where = "o .md de estudo %s" % os.path.basename(fp)
+    if name == "Write":
+        c = ti.get("content")
+        return (where, c, [c]) if isinstance(c, str) else None
+    new, old = ti.get("new_string"), ti.get("old_string")
+    if not isinstance(new, str):
+        return None
+    full = new
+    try:
+        if os.path.isfile(fp) and os.path.getsize(fp) <= CAP and isinstance(old, str) and old:
+            prior = open(fp, encoding="utf-8", errors="replace").read()
+            if old in prior:
+                full = prior.replace(old, new) if ti.get("replace_all") is True else prior.replace(old, new, 1)
+    except Exception:
+        full = new
+    return (where, full, [new])
+
+if mode == "tool":
+    try:
+        d = json.load(open(tp, encoding="utf-8", errors="replace"))
+    except Exception:
+        sys.exit(0)
+    tg = tool_target(d) if isinstance(d, dict) else None
+    if not tg or not tg[2] or len(tg[1]) > CAP:
+        sys.exit(0)
+    where, full, news = tg
+    def _in_new(tok):
+        rx = re.compile(r"(?<![\w-])%s(?![\w-])" % re.escape(tok))
+        return any(rx.search(n) for n in news)
+    fs = sorted((x for x in hc.findings(full, gl, titles, root) if _in_new(x["token"])),
+                key=lambda x: (x["opacity"] != "alta", x["token"]))
+    if not fs:
+        sys.exit(0)
+    lines = ["📖 Glossário da casa — %s leva sigla SEM glosa, e quem a lê repassa ao maestro. Glose na 1ª "
+             "menção (ex.: \"a tarefa do pré-registro (SAC-256)\", \"I3 (um escritor por repo)\") ou troque a "
+             "sigla pela glosa; se já foi, corrija na próxima escrita. Lembrete, não bloqueio:" % where]
+    for x in fs[:10]:
+        lines.append("  · %s → %s" % (x["token"], x["gloss"]))
+    # bytes com errors="replace": o destinatário vem do payload, e um surrogate solto quebrava o print com
+    # Traceback (Elenxo 2026-10-26); o JSON segue legível em UTF-8, o surrogate vira "?"
+    out = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                             "additionalContext": "\n".join(lines)}}, ensure_ascii=False)
+    sys.stdout.buffer.write(out.encode("utf-8", "replace") + b"\n")
     sys.exit(0)
 
 if not tp or tp == "-" or not os.path.isfile(tp):
@@ -352,7 +437,7 @@ if mode == "scan":
 PY
 }
 
-_sid() { printf '%s' "$1" | python3 -c 'import json,sys
+_sid() { printf '%s' "$1" | python3 -I -c 'import json,sys
 try: print(json.load(sys.stdin).get("session_id",""))
 except Exception: print("")' 2>/dev/null || true; }
 
@@ -416,12 +501,48 @@ TXT
   # (s) COLISÃO com palavra comum cala: sem o domínio da sigla no bloco, ela não é a da casa
   out="$(_t 'O teste E3, E4 e E5 do formulário passou. Vamos ver o r1. Custou R$ 10. O D10 do meu relatório.')"
   if [ -z "${out}" ]; then _ok "(s) colisão com palavra comum (sem o domínio no bloco) cala"; else _ko "(s) colisão acusada: [${out}]"; fi
+  # (vt) o TERMO do vocabulário (linhas term, projetadas dos x_term): a mesma notation em dois esquemas. O caso
+  #     que errou em 2026-10-23 — "a réplica r1 ... do spike A2A rodou; a rodada seguinte" — ganhava a glosa do
+  #     radar (o domínio "rodada" casava e o radar era o único sentido de r1). Agora: (v1) o literal não sugere o
+  #     radar (o accept "réplica" perto da menção desempata e glosa); (v2) só o domínio do spike → a glosa é a
+  #     réplica; (v3) só o do radar → a rodada; (v4) os dois sem desempate → pede a forma qualificada (baixa,
+  #     lembra e nunca barra); (v5) a forma qualificada glosa; (v6) a rodada sem termo (r18) ainda cai na linha
+  #     static genérica; (v7) o nível do dissect é termo do esquema dissect; (v8) dissect:N2 (qualificada, sem
+  #     hífen que a faça passar por caminho) glosa; (v9) o termo vence a static genérica (glossário mínimo); (v10) xq:r2 glosa pelo qualificador;
+  #     (v11) dois accepts perto não desempatam; (v12) prefixo que não é esquema não glosa
+  v1="$(_t 'A réplica r1 do cenário A7-C1 do spike A2A rodou; a rodada seguinte mediu.')"
+  v2="$(_t 'Fechamos o spike A2A. O r1 rodou.')"
+  v3="$(_t 'Na 2.1.300 a r1 mediu o delta.')"
+  v4="$(_t 'Fechamos o spike A2A. Na rodada seguinte, o r1 mediu.')"
+  v5="$(_t 'Fechamos o spike A2A. Na rodada seguinte, o a2a-spike:r1 mediu.')"
+  v6="$(_t 'Na 2.1.400 a r18 mediu.')"
+  v7="$(_t 'Rodei o dissect. O N2 ficou caro.')"
+  v8="$(_t 'Rodei o dissect. O dissect:N2 ficou caro.')"
+  # (v9) o termo vence a linha static genérica: glossário mínimo em que só a static teria domínio no bloco
+  _g9="$(mktemp)"; printf 'static\tr\\d{1,3}\talta\tSTATIC\t-\trelat\nterm\tr1\talta\tTERMO\t-\tzzz\tx\n' > "${_g9}"
+  v9="$(GLOSSARY="${_g9}"; _t 'O r1 do relatório.')"
+  # (v10) a forma qualificada glosa por si, sem accept nenhum (esquema xq, domínio relat): sem o qualificador acusa
+  printf 'term\tr2\talta\tTERMO\t-\trelat\txq\n' >> "${_g9}"
+  v10="$(GLOSSARY="${_g9}"; _t 'O xq:r2 do relatório.')"; v10b="$(GLOSSARY="${_g9}"; _t 'O r2 do relatório.')"; rm -f "${_g9}"
+  # (v11) DOIS accepts casando perto da menção não desempatam: é ambígua (sem isto, "o 1º que casar" escolhia um)
+  v11="$(_t 'O radar e a réplica do spike mediram o r1.')"
+  # (v12) prefixo que NÃO é esquema conhecido não glosa (sem isto, qualquer "foo:" viraria glosa)
+  v12="$(_t 'Fechamos o spike A2A. Depois, o foo:r1 mediu nada.')"
+  if [ -z "${v1}" ] && grep -q '^r1|alta|r\\d{1,3}|réplica 1 do spike A2A$' <<< "${v2}" \
+     && grep -q '^r1|alta|r\\d{1,3}|rodada 1 do radar do Claude Code$' <<< "${v3}" \
+     && grep -q '^r1|baixa|r\\d{1,3}|ambígua entre esquemas: escreva a2a-spike:r1 (.*) ou radar-cc:r1 (' <<< "${v4}" \
+     && [ -z "${v5}" ] && grep -q '^r18|alta|r\\d{1,3}|a rodada N do radar' <<< "${v6}" \
+     && grep -q '^N2|alta|dissect|nível 2 do /meta:dissect (mecanismo)$' <<< "${v7}" && [ -z "${v8}" ] && [ -z "${v9}" ] \
+     && [ -z "${v10}" ] && grep -q '^r2|alta|r\\d{1,3}|TERMO$' <<< "${v10b}" \
+     && grep -q '^r1|baixa|r\\d{1,3}|ambígua entre esquemas' <<< "${v11}" && grep -q '^r1|' <<< "${v12}"; then
+    _ok "(vt) termo do vocabulário: r1 é réplica no contexto do spike, rodada no do radar, e ambígua pede esquema:código"
+  else _ko "(vt) termo: v1=[${v1}] v2=[${v2}] v3=[${v3}] v4=[${v4}] v5=[${v5}] v6=[${v6}] v7=[${v7}] v8=[${v8}] v9=[${v9}] v10=[${v10}] v10b=[${v10b}] v11=[${v11}] v12=[${v12}]"; fi
 
   # ══ PONTA-A-PONTA, como o harness invoca (stdin JSON + transcript + estado da sessão) ══
   _d="$(mktemp -d)"; _tp="${_d}/t.jsonl"; _in="${_d}/in.json"
   export ONION_HOUSE_CODE_STATE_DIR="${_d}/state"
   _mk() {  # pares "u:texto" (pedido humano), "n:texto" (aviso de tarefa de fundo) ou "a:texto" (resposta)
-    python3 - "${_tp}" "$@" <<'PY'
+    python3 -I - "${_tp}" "$@" <<'PY'
 import json, sys
 with open(sys.argv[1], "w", encoding="utf-8") as fh:
     for s in sys.argv[2:]:
@@ -456,10 +577,18 @@ PY
   # (h) o LEMBRETE antes de escrever: o turno anterior usou r12 sem glosa → additionalContext com a glosa
   _mk "u:e a rodada?" "a:A rodada r12 terminou." "u:e agora?"
   _rc=0; _o="$(_hook prompt 2>&1)" || _rc=$?
-  if [ "${_rc}" -eq 0 ] && grep -q '"additionalContext"' <<< "${_o}" && grep -q 'r12 → a rodada N do radar' <<< "${_o}" && grep -q '^r12' "${ONION_HOUSE_CODE_STATE_DIR}/st1.tsv"; then _ok "(h) UserPromptSubmit injeta a glosa da sigla em uso e grava o lembrado (rc 0, nunca barra)"; else _ko "(h) rc=${_rc} [${_o}]"; fi
+  if [ "${_rc}" -eq 0 ] && grep -q '"additionalContext"' <<< "${_o}" && grep -q 'r12 → rodada 12 do radar' <<< "${_o}" && grep -q '^r12' "${ONION_HOUSE_CODE_STATE_DIR}/st1.tsv"; then _ok "(h) UserPromptSubmit injeta a glosa da sigla em uso e grava o lembrado (rc 0, nunca barra)"; else _ko "(h) rc=${_rc} [${_o}]"; fi
   # (i) o caso LITERAL do maestro como REINCIDÊNCIA: lembrado r12 neste turno, a frase com r13 barra
   _rc=0; _o="$(_cycle "u:e a rodada?" "a:A rodada r12 terminou." "u:e agora?" -- "a:Processo, disco e SDK do bridge estão todos em 2.1.302, então a rodada r13 pode medir. Lanço os dois agentes." "a:Os dois agentes estão rodando." 2>&1)" || _rc=$?
-  if [ "${_rc}" -eq 2 ] && grep -q 'r13 → a rodada N do radar do Claude Code' <<< "${_o}"; then _ok "(i) frase literal do maestro após lembrete: Stop barra por r13 (rc 2) com a glosa"; else _ko "(i) rc=${_rc} [${_o}]"; fi
+  if [ "${_rc}" -eq 2 ] && grep -q 'r13 → rodada 13 do radar do Claude Code' <<< "${_o}"; then _ok "(i) frase literal do maestro após lembrete: Stop barra por r13 (rc 2) com a glosa"; else _ko "(i) rc=${_rc} [${_o}]"; fi
+  # (vf) a REINCIDÊNCIA do termo é por FAMÍLIA, não por esquema: lembrado r12 (que é termo do radar), a rodada
+  #      SEGUINTE sem termo (r18) e o caso da bancada (r20) barram igual — é a mesma família de sigla para quem lê.
+  #      Sem isto (a reincidência guardando o esquema), o lembrete do r12 deixava passar justo a rodada nova.
+  _rcf=0; _of="$(_cycle "u:e a rodada?" "a:A rodada r12 terminou." "u:e agora?" -- "a:Na 2.1.400 a r18 mediu o delta." 2>&1)" || _rcf=$?
+  #      E a fronteira: OUTRA família (o N2 do dissect) não barra pelo lembrete do r12
+  _rcf2=0; _cycle "u:e a rodada?" "a:A rodada r12 terminou." "u:e agora?" -- "a:Rodei o dissect e o N2 ficou caro." >/dev/null 2>&1 || _rcf2=$?
+  if [ "${_rcf}" -eq 2 ] && [ "${_rcf2}" -eq 0 ]; then _ok "(vf) lembrado um código que é termo, a reincidência barra o da mesma família sem termo (r18) e não a de outra família (N2)"
+  else _ko "(vf) reincidência por família: r18 rc=${_rcf} [${_of}] · N2 rc=${_rcf2} (esperados 2 e 0)"; fi
   # (j) resposta NORMAL depois do lembrete — com glosa, ou sem sigla — NUNCA trava
   _rc=0; _o="$(_cycle "u:e a rodada?" "a:A rodada r12 terminou." "u:e agora?" -- "a:A rodada r13 do radar do Claude Code pode medir." "a:Abri o PR; o CI está verde." 2>&1)" || _rc=$?
   _rc2=0; _o2="$(_cycle "u:e a rodada?" "a:A rodada r12 terminou." "u:e agora?" -- "a:Abri o PR e o CI está verde." 2>&1)" || _rc2=$?
@@ -537,6 +666,62 @@ PY
   _rc=0; bash "${BASH_SOURCE[0]}" stop < "${_d}/in2.json" >/dev/null 2>&1 || _rc=$?
   _rc2=0; _o2="$(ONION_HOUSE_CODE_STOP=alta _hook stop 2>&1)" || _rc2=$?
   if [ "${_rc}" -eq 0 ] && [ "${_rc2}" -eq 2 ] && ! grep -q Traceback <<< "${_o2}"; then _ok "(l) stop_hook_active=true sai 0 (anti-loop); linha JSON não-objeto não quebra o hook"; else _ko "(l) ativo rc=${_rc} · lixo rc=${_rc2} [${_o2}]"; fi
+  # ── modo tool (PreToolUse, 2026-10-26): a prosa que a outra sessão e o maestro leem fora da resposta ──
+  # o payload vai pelo stdin, como o runner o entrega; rc tem de ser 0 em TODOS (lembrete, nunca bloqueio)
+  _tool() { _rc=0; _o="$(printf '%s' "$1" | bash "${BASH_SOURCE[0]}" tool 2>&1)" || _rc=$?; }
+  # (t1) o caso do pedido: SendMessage com SAC-256 solto → lembrete com a glosa do glossário
+  _tool '{"tool_name":"SendMessage","tool_input":{"to":"main","message":"Fechei o SAC-256 e sigo para o próximo."}}'
+  if [ "${_rc}" -eq 0 ] && grep -q '"hookEventName": "PreToolUse"' <<< "${_o}" && grep -q 'SendMessage para main' <<< "${_o}" && grep -q 'SAC-256 → a tarefa do task manager' <<< "${_o}"; then _ok "(t1) SendMessage com SAC-256 sem glosa: additionalContext com a glosa (rc 0)"; else _ko "(t1) rc=${_rc} [${_o}]"; fi
+  # (t2) a mesma mensagem com a glosa → silêncio
+  _tool '{"tool_name":"SendMessage","tool_input":{"to":"main","message":"Fechei a tarefa da glosa entre sessões (SAC-256) e sigo."}}'
+  if [ "${_rc}" -eq 0 ] && [ -z "${_o}" ]; then _ok "(t2) SendMessage com a glosa cala (rc 0)"; else _ko "(t2) glosada acusada: rc=${_rc} [${_o}]"; fi
+  # (t3) Write de STAGE0.md com K1 solto → lembrete; (t4) o mesmo texto fora da lista (notes.md, README.md) → silêncio
+  _tool '{"tool_name":"Write","tool_input":{"file_path":"/w/docs/evolution/dissect/x-2026-10/STAGE0.md","content":"# Etapa 0\n\nO critério K1 decide o veredito."}}'
+  if [ "${_rc}" -eq 0 ] && grep -q 'STAGE0.md' <<< "${_o}" && grep -q 'K1 → o critério ou mutante' <<< "${_o}"; then _ok "(t3) Write de STAGE0.md com K1 solto: lembrete (rc 0)"; else _ko "(t3) rc=${_rc} [${_o}]"; fi
+  _tool '{"tool_name":"Write","tool_input":{"file_path":"/w/docs/evolution/dissect/x-2026-10/notes.md","content":"# Etapa 0\n\nO critério K1 decide o veredito."}}'
+  _o4="${_o}"; _rc4="${_rc}"
+  _tool '{"tool_name":"Write","tool_input":{"file_path":"/w/docs/evolution/dissect/x-2026-10/README.md","content":"# Etapa 0\n\nO critério K1 decide o veredito."}}'
+  if [ "${_rc4}" -eq 0 ] && [ -z "${_o4}" ] && [ "${_rc}" -eq 0 ] && [ -z "${_o}" ]; then _ok "(t4) .md fora da lista (notes.md, README.md) cala (rc 0)"; else _ko "(t4) notes rc=${_rc4} [${_o4}] · README rc=${_rc} [${_o}]"; fi
+  # (t5) Edit: a sigla glosada em outro ponto do arquivo não é cobrada de novo; sem a glosa no arquivo, é
+  mkdir -p "${_d}/docs/evolution/research/y-2026-10"; _ef="${_d}/docs/evolution/research/y-2026-10/SYNTHESIS.md"
+  printf '# Síntese\n\nO I3 (um escritor por repo) vale aqui.\n' > "${_ef}"
+  _tool "{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"${_ef}\",\"old_string\":\"vale aqui.\",\"new_string\":\"vale aqui. E o I3 segue valendo.\"}}"
+  _o5="${_o}"; _rc5="${_rc}"
+  printf '# Síntese\n\nNada aqui.\n' > "${_ef}"
+  _tool "{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"${_ef}\",\"old_string\":\"Nada aqui.\",\"new_string\":\"E o I3 segue valendo.\"}}"
+  if [ "${_rc5}" -eq 0 ] && [ -z "${_o5}" ] && [ "${_rc}" -eq 0 ] && grep -q 'I3 → o invariante' <<< "${_o}"; then _ok "(t5) Edit: glosa já no arquivo cobre; sem ela, lembra (rc 0)"; else _ko "(t5) com glosa rc=${_rc5} [${_o5}] · sem rc=${_rc} [${_o}]"; fi
+  # (t6) payload lixo, ferramenta fora do matcher e mensagem não-texto: rc 0, mudo, sem Traceback
+  _tool 'lixo SendMessage {'; _o6="${_o}${_rc}"
+  _tool '{"tool_name":"Bash","tool_input":{"command":"echo SAC-256 docs/evolution/research/a/STAGE0.md"}}'; _o6="${_o6}${_o}${_rc}"
+  _tool '{"tool_name":"SendMessage","tool_input":{"to":"main","message":{"type":"shutdown_request"}}}'; _o6="${_o6}${_o}${_rc}"
+  if [ "${_o6}" = "000" ]; then _ok "(t6) payload lixo, Bash e mensagem estruturada: mudo, rc 0"; else _ko "(t6) [${_o6}]"; fi
+  # ── os achados da passada adversarial de 2026-10-26, cada um com o caso que o reproduzia ──
+  # (t7) a sigla definida numa linha de tabela está glosada; a célula vazia de sentido não
+  _tool '{"tool_name":"Write","tool_input":{"file_path":"/w/docs/evolution/dissect/x-2026-10/STAGE0.md","content":"# Critérios\n\n| id | critério |\n|---|---|\n| K1 | o veredito absorver exige dois usos reais |\n| I3 | só a sessão dona do repo commita nele |\n\nO critério K1 decide, e o I3 vale.\n"}}'
+  _o7="${_o}${_rc}"
+  _tool '{"tool_name":"Write","tool_input":{"file_path":"/w/docs/evolution/dissect/x-2026-10/STAGE0.md","content":"# Critérios\n\n| K1 | ok |\n\nO critério K1 decide."}}'
+  if [ "${_o7}" = "0" ] && [ "${_rc}" -eq 0 ] && grep -q 'K1 →' <<< "${_o}"; then _ok "(t7) K1 definido em linha de tabela cala; célula sem definição lembra (rc 0)"; else _ko "(t7) tabela [${_o7}] · célula vazia rc=${_rc} [${_o}]"; fi
+  # (t8) "Kimi K3" (nome de modelo) num arquivo que fala de critério LONGE dali não é rótulo do pré-registro
+  _tool '{"tool_name":"Write","tool_input":{"file_path":"/w/docs/evolution/research/y-2026-10/SYNTHESIS.md","content":"O modelo Kimi K3 respondeu rápido.\n\nMais adiante: o critério de aceite segue o pré-registro."}}'
+  if [ "${_rc}" -eq 0 ] && [ -z "${_o}" ]; then _ok "(t8) Kimi K3 com critério longe cala (rc 0)"; else _ko "(t8) rc=${_rc} [${_o}]"; fi
+  # (t9) Edit é julgado pelo RESULTADO: trocar só o número de uma tarefa glosada cala; apagar a glosa lembra
+  printf '# Síntese\n\nFechei a tarefa da glosa entre sessões (SAC-255).\n' > "${_ef}"
+  _tool "{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"${_ef}\",\"old_string\":\"SAC-255\",\"new_string\":\"SAC-256\"}}"
+  _o9="${_o}${_rc}"
+  printf '# Síntese\n\nO I3 (um escritor por repo) vale.\n' > "${_ef}"
+  _tool "{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"${_ef}\",\"old_string\":\"O I3 (um escritor por repo) vale.\",\"new_string\":\"O I3 vale.\"}}"
+  if [ "${_o9}" = "0" ] && [ "${_rc}" -eq 0 ] && grep -q 'I3 →' <<< "${_o}"; then _ok "(t9) Edit julgado pelo resultado: troca de número glosado cala; glosa apagada lembra (rc 0)"; else _ko "(t9) troca [${_o9}] · apagada rc=${_rc} [${_o}]"; fi
+  # (t10) assunto vazio antes do parêntese não é glosa; assunto curto e honesto é
+  _tool '{"tool_name":"SendMessage","tool_input":{"to":"main","message":"Para o detalhe, veja o que está em (SAC-256)."}}'
+  _o10="${_o}"; _rc10="${_rc}"
+  _tool '{"tool_name":"SendMessage","tool_input":{"to":"main","message":"Fiz a migração (SAC-256)."}}'
+  if [ "${_rc10}" -eq 0 ] && grep -q 'SAC-256 →' <<< "${_o10}" && [ "${_rc}" -eq 0 ] && [ -z "${_o}" ]; then _ok "(t10) assunto vazio lembra; assunto curto honesto cala (rc 0)"; else _ko "(t10) vazio rc=${_rc10} [${_o10}] · honesto rc=${_rc} [${_o}]"; fi
+  # (t11) destinatário com surrogate solto e texto acima do teto: rc 0, nada de Traceback
+  _tool '{"tool_name":"SendMessage","tool_input":{"to":"\ud800","message":"Fechei o SAC-256."}}'
+  _o11="${_o}${_rc}"
+  _big="$(python3 -I -c 'print("SAC-256 " * 30000)')"
+  _tool "{\"tool_name\":\"SendMessage\",\"tool_input\":{\"to\":\"main\",\"message\":\"${_big}\"}}"
+  if ! grep -q Traceback <<< "${_o11}" && grep -q 'SAC-256 →' <<< "${_o11}" && [ "${_rc}" -eq 0 ] && [ -z "${_o}" ]; then _ok "(t11) surrogate no destinatário sem Traceback; texto acima do teto cala (rc 0)"; else _ko "(t11) surrogate [${_o11}] · teto rc=${_rc} [${_o:0:120}]"; fi
   unset ONION_HOUSE_CODE_STATE_DIR
   rm -rf "${_d}"
 
@@ -547,11 +732,23 @@ fi
 mode="${1:-stop}"
 input="$(cat)"
 command -v python3 >/dev/null 2>&1 || exit 0
+if [ "${mode}" = "tool" ]; then
+  # filtro barato ANTES do python: o matcher inclui Write|Edit, que dispara em TODA escrita da sessão
+  case "${input}" in
+    *SendMessage*|*evolution*) : ;;   # sem aspas nem barras: JSON com barra ou letra escapada não escapa do filtro
+    *) exit 0 ;;
+  esac
+  _pf="$(mktemp 2>/dev/null)" || exit 0
+  printf '%s' "${input}" > "${_pf}"
+  _engine tool "${_pf}" "" || true
+  rm -f "${_pf}"
+  exit 0
+fi
 if [ "${mode}" = "stop" ]; then
-  active="$(printf '%s' "${input}" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("1" if d.get("stop_hook_active") else "0")' 2>/dev/null || echo 0)"
+  active="$(printf '%s' "${input}" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print("1" if d.get("stop_hook_active") else "0")' 2>/dev/null || echo 0)"
   [ "${active}" = "1" ] && exit 0
 fi
-tp="$(printf '%s' "${input}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("transcript_path",""))' 2>/dev/null || true)"
+tp="$(printf '%s' "${input}" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("transcript_path",""))' 2>/dev/null || true)"
 [ -n "${tp}" ] && [ -f "${tp}" ] || exit 0
 sid="$(_sid "${input}")"
 case "${mode}" in

@@ -31,7 +31,7 @@ const MAX_DEPTH = 1000; // coleções abertas de uma vez (MAX_DEPTH da referênc
 // só aviso (yaml.depth-over-128), medido por warnings().
 const PROFILE_DEPTH = 128;
 const SLUG = /^[A-Za-z_][A-Za-z0-9_-]*$/;
-const EXTERNAL_REF = /^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\.kg\.(?:yaml|json)#[A-Za-z][A-Za-z0-9_]*$/;
+const EXTERNAL_REF = /^(?:\.?[A-Za-z0-9_][A-Za-z0-9_.-]*\/)*\.?[A-Za-z0-9_][A-Za-z0-9_.-]*\.kg\.(?:yaml|json)#[A-Za-z][A-Za-z0-9_]*$/;
 const isExternal = (ref) => typeof ref === 'string' && EXTERNAL_REF.test(ref); // is_external da referência
 const CORE_INT = /^(?:[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)$/;
 const Y = 'tag:yaml.org,2002:';
@@ -652,7 +652,7 @@ export function indexTexts(items) {
 // ---------------------------------------------------------------- avisos (SHOULD)
 
 const ISO_PREFIX = /^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$/;
-const TESTIMONY_METHOD = /^testemunho: /;
+const TESTIMONY_METHOD = /^(?:testimony|testemunho): /;  // a canônica e o alias (v4.16)
 // Só espaço no sentido do str.isspace do Python (o strip da referência): o trim() do JS tira o U+FEFF, que o Python
 // não tira, e não tira \x1c a \x1f nem o \x85, que o Python tira
 const PY_BLANK = /^[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$/;
@@ -671,7 +671,8 @@ function containsValue(value, hit) {
 
 /** Os avisos de coerência, que cruzam campos ou arestas (coherence_located da referência), um por ocorrência:
  * integrity.testimony-in-prod, integrity.verified-before-fact, integrity.untraced-decision e
- * integrity.refutes-unreconciled; desde o v4.12, os do critério pré-registrado (criterionCodes). */
+ * integrity.refutes-unreconciled; desde o v4.12, os do critério pré-registrado (criterionCodes); desde o v4.14, a
+ * notation repetida no mesmo esquema (termCodes). */
 export function coherenceCodes(doc, corpus = null) {
   const out = [];
   const edges = Array.isArray(doc.edges) ? doc.edges : [];
@@ -711,7 +712,100 @@ export function coherenceCodes(doc, corpus = null) {
       out.push('integrity.refutes-unreconciled');
     }
   }
-  return out.concat(criterionCodes(doc));
+  return out.concat(criterionCodes(doc), termCodes(doc));
+}
+
+const TEXT_LOCATOR = new RegExp('^(line|char)=(?:([0-9]+)(?:,([0-9]*))?|,([0-9]+))'
+  + "(?:;length=[0-9]+(?:,[A-Za-z0-9!#$%&'+^_`{}~-]+)?)*$");
+
+/** O locator text (RFC 5147, contrato v4.17) cabe no texto? (text_in_range do kg_trace.py): true, false, ou null quando
+ * o locator não segue a gramática da norma. Posições contadas a partir de 0, como fronteiras, de 0 ao número de linhas
+ * (line) ou de caracteres (char), com cada quebra de linha, CRLF, LF ou CR, contada como um caractere (RFC 5147 §4.1).
+ * O char conta code points, não unidades UTF-16: um emoji é um caractere, como no Python, e não dois, como no length
+ * do JS. O ;length= da norma é aceito e não é conferido. */
+export function textInRange(text, locator) {
+  const m = typeof locator === 'string' ? TEXT_LOCATOR.exec(locator) : null;
+  if (!m || typeof text !== 'string') return null;
+  const norm = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  let total;
+  if (m[1] === 'line') {
+    total = (norm.match(/\n/g) || []).length + (norm && !norm.endsWith('\n') ? 1 : 0);
+  } else {
+    total = Array.from(norm).length;
+  }
+  let start;
+  let end;
+  if (m[2] === undefined) {
+    [start, end] = [0, Number(m[4])];
+  } else {
+    start = Number(m[2]);
+    end = m[3] === undefined ? start : m[3] === '' ? total : Number(m[3]);
+  }
+  return start >= 0 && start <= end && end <= total;
+}
+
+const MAX_SAFE = 2 ** 53 - 1;
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+/** A serialização canônica de um valor do modelo pela RFC 8785 (JCS), a mesma do jcs do leitor de referência (o do
+ * kg_criterion): chaves em ordem de unidades UTF-16 (a ordem padrão do sort do JS, que é a do JCS), sem espaços, números e
+ * strings pelo JSON.stringify, que já é a forma do ECMAScript. Lança erro, como a norma pede, para o que não tem forma
+ * JCS: o surrogate solto, o número de valor inteiro fora de ±(2^53−1) (o leitor não distingue 1e300 do inteiro), o não
+ * finito e o que não é JSON (os bytes do !!binary, o marcador de não finito, undefined). */
+export function jcs(value) {
+  if (value === null || typeof value === 'boolean') return JSON.stringify(value);
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new Error('NaN or infinity has no JCS form');
+    if (Number.isInteger(value) && Math.abs(value) > MAX_SAFE) throw new Error('an integer outside ±(2^53−1) has no JCS form');
+    return JSON.stringify(value);
+  }
+  if (typeof value === 'string') {
+    if (LONE_SURROGATE.test(value)) throw new Error('a lone surrogate has no JCS form');
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) return `[${value.map(jcs).join(',')}]`;
+  if (isObj(value)) {
+    return `{${Object.keys(value).sort().map((k) => {
+      if (LONE_SURROGATE.test(k)) throw new Error('a lone surrogate has no JCS form');
+      return `${JSON.stringify(k)}:${jcs(value[k])}`;
+    }).join(',')}}`;
+  }
+  throw new Error('a value with no JSON form has no JCS form');
+}
+
+/** A forma canônica (JCS) do nó node_id do documento, sobre a qual o provenance.node_sha256 (contrato v4.18) é o
+ * SHA-256 em hex minúsculo; null quando o nó não existe, se repete ou não tem forma JCS (como o node_digest da
+ * referência). O núcleo não carrega hash (roda num bundle de React Native): quem chama aplica o SHA-256 da plataforma
+ * (crypto.subtle, node:crypto) sobre o UTF-8 desta string. */
+export function nodeCanonical(doc, nodeId) {
+  const nodes = (isObj(doc) && Array.isArray(doc.nodes) ? doc.nodes : []).filter((n) => isObj(n) && n.id === nodeId);
+  if (nodes.length !== 1) return null;
+  try {
+    return jcs(nodes[0]);
+  } catch {
+    return null;
+  }
+}
+
+/** integrity.term-notation-duplicate (v4.14), só entre nós do mesmo grafo (term_located da referência): dois nós vivos
+ * com x_term no mesmo esquema (x_term.scheme ou, sem ele, o grafo, de nome meta.id) e com a mesma notation; o aviso cai em cada nó
+ * depois do primeiro. A notation se compara exata. */
+export function termCodes(doc) {
+  const out = [];
+  const seen = new Set();
+  const meta = isObj(get(doc, 'meta')) ? doc.meta : {};
+  const graph = typeof get(meta, 'id') === 'string' && meta.id ? meta.id : null; // o esquema do grafo tem o nome do meta.id
+  for (const n of located(doc, 'nodes')) {
+    const term = get(n, 'x_term');
+    if (!isObj(term) || ['superseded', 'refuted'].includes(get(n, 'status'))) continue;
+    const notation = get(term, 'notation');
+    const scheme = get(term, 'scheme');
+    if (typeof notation !== 'string' || !notation) continue;
+    const key = JSON.stringify([typeof scheme === 'string' && scheme ? scheme : graph, notation]);
+    if (seen.has(key)) out.push('integrity.term-notation-duplicate');
+    seen.add(key);
+  }
+  return out;
 }
 
 // A data ou a data-hora RFC 3339 dos perfis do critério (v4.12), a mesma regex do schema SHOULD (STAMP da referência).

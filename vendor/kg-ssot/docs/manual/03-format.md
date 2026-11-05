@@ -106,7 +106,7 @@ In the top level, in `meta`, in a node, in an edge, and in an external edge, any
 |---|---|---|
 | `source` | string | req. Not empty and not a placeholder (`unknown`, `n/a`, `tbd`, `?`...) |
 | `locator` | string | req. Not empty |
-| `method` | string | req. Not empty. SHOULD: `<class>: <detail>`, with the class one of `medição` (measurement), `leitura` (reading), `juízes` (judges), `derivado` (derived), or `testemunho` (testimony) |
+| `method` | string | req. Not empty. SHOULD: `<class>: <detail>`, with the class one of `measurement`, `reading`, `judges`, `derived`, or `testimony` (the Portuguese `medição`, `leitura`, `juízes`, `derivado`, `testemunho` are accepted aliases, since v4.16) |
 | `locality` | enum | optional. `repo` `web` `host` `pessoa` (person) `privado` (private); a value outside the enum warns. It describes where the copy you read lives, not how the document is classified |
 | `x_*` | any | any other key warns; it does not fail |
 
@@ -135,8 +135,9 @@ In the top level, in `meta`, in a node, in an edge, and in an external edge, any
 | `x_*` | any | |
 
 An external reference is `<path>.kg.yaml#<id>`, or `<path>.kg.json#<id>` since v4.7, with the path relative to the
-repository root and written with `/`. Each segment starts with a letter, a digit, or `_`. An absolute path, `..`,
-`\`, and `:` fail.
+repository root and written with `/`. Each segment starts with a letter, a digit, or `_`, or, since v4.15, with a dot
+followed by one of them (`.github/`, `.config/`). An absolute path, the segments `.` and `..`, `\`, and
+`:` fail.
 
 ## Canonical `x_` profiles (v4.11 and v4.12)
 
@@ -170,7 +171,8 @@ verified, and when to verify it again.
 | `pref` | string | req. The preferred term |
 | `lang` | string | a BCP 47 tag (`pt-BR`, `en`) |
 | `definition` | string | |
-| `notation` | string | a code that identifies the term (`GTIN`, a catalog number) |
+| `notation` | string | a code that identifies the term (`GTIN`, a catalog number, `O1`) |
+| `scheme` | slug | the vocabulary the term belongs to (v4.14): lowercase letters, digits, and hyphens. Without it, the scheme is the graph |
 | `labels` | list | the synonyms, each an object with the keys below |
 
 | Key of a synonym | Type | Rule |
@@ -187,15 +189,32 @@ verified, and when to verify it again.
 | `lang` | string | when it differs from the term's |
 
 A retired term is the node with `status: superseded` and a `SUPERSEDES` edge from the term that replaces it.
+
+**A short code with a readable name (v4.14).** A code like `O1`, `V3`, or `r16` is fine as long as it has a name. Give
+it a term: the code is the `notation`, the name is the `pref`, and the `scheme` says which vocabulary it belongs to, as
+`skos:notation`, `skos:prefLabel`, and `skos:inScheme` do in SKOS. The id of the node stays short and stable. The same
+code may mean two things in two schemes (the option `O1` of a decision and the wave `O1` of a recovery): outside its own
+graph, cite it as `scheme:code`. Within one scheme a code names one concept, so two live terms with the same notation in
+the same scheme warn as `integrity.term-notation-duplicate`; the graph's own scheme is named by its `meta.id`, so a
+declared scheme with that name is the same scheme. `kg_vocab.py lint` checks the codes written in labels and
+narratives against the vocabulary (chapter 5).
+
 `kg_vocab.py` lists the terms, resolves a text to its term, and exports to SKOS-XL and Apache Ossie (chapter 5).
 
 ```yaml
   - id: T_EAN
     node_type: entity
     plane: DEV
-    status: open
+    status: confirmed
     impact: 3
     confidence: 0.9
+    verified_at: "2026-10-22"
+    verified_against: "the data dictionary PDF downloaded on 2026-10-22"
+    provenance:
+      source: "https://dados.anvisa.gov.br/dados/TA_PRECO_MEDICAMENTO%20-%20Dicionario%20de%20Dados.pdf"
+      locator: "items 9, 10 and 11"
+      method: "reading: the downloaded PDF, entry by entry"
+      locality: web
     label: "EAN code: the 13-digit code that identifies the country, the maker and the product."
     x_term:
       pref: "Código EAN"
@@ -218,6 +237,10 @@ A retired term is the node with `status: superseded` and a `SUPERSEDES` edge fro
 
 The whole example, from the open data dictionary of the Brazilian drug price regulator, is in
 [`spec/vocab-examples/cmed-dictionary.kg.yaml`](../../spec/vocab-examples/cmed-dictionary.kg.yaml).
+
+A term in force is `confirmed` with the `provenance` of the source it was adopted from, like any other fact. Leave it
+`open` only while the definition is still being negotiated: `kg_vocab.py` resolves an open term the same way, but the
+queue of open nodes (`kg_query --open`) would list a settled definition as pending work.
 
 ### `x_mirror`, `x_doc_cycle` and `x_questionnaire`
 

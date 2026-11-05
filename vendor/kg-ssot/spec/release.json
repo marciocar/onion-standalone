@@ -1,6 +1,6 @@
 {
-  "version": "4.22.0",
-  "tag": "kg-ssot-v4.22.0",
+  "version": "4.43.0",
+  "tag": "kg-ssot-v4.43.0",
   "contract": {
     "must": "spec/kg-contract-v4.schema.json",
     "should": "spec/kg-contract-v4.should.schema.json"
@@ -27,6 +27,15 @@
     "spec/vocab.schema.json",
     "spec/criterion.schema.json",
     "spec/audit.schema.json",
+    "spec/trace.schema.json",
+    "spec/projection.schema.json",
+    "spec/decision.schema.json",
+    "spec/revisit.schema.json",
+    "spec/digest.schema.json",
+    "spec/groups.schema.json",
+    "spec/edges.schema.json",
+    "spec/chains.schema.json",
+    "spec/examples/",
     "spec/vocab-examples/",
     "spec/conformance/README.md",
     "spec/conformance/README.pt-BR.md",
@@ -46,6 +55,15 @@
     "tools/kg_vocab.py",
     "tools/kg_criterion.py",
     "tools/kg_audit.py",
+    "tools/kg_trace.py",
+    "tools/kg_vector.py",
+    "tools/requirements-vector.txt",
+    "tools/requirements-rdf.txt",
+    "tools/kg_site.py",
+    "tools/requirements-site.txt",
+    "zensical.toml",
+    "skills/kg-ssot/",
+    ".claude-plugin/",
     "tools/kg_release_notes.py",
     "tools/kg_mcp.py",
     "tools/kg_migrate.py",
@@ -78,9 +96,17 @@
       "tools/kg_i18n.py",
       "locale/",
       "tools/kg_validate.py",
+      "tools/kg_query.py",
+      "tools/kg_trace.py",
+      "tools/kg_vector.py",
+      "tools/requirements-vector.txt",
+      "spec/trace.schema.json",
       "tools/kg_gate.py",
       "tools/kg_vendor.py",
       "tools/requirements.txt"
     ]
-  }
+  },
+  "mirror_only": [
+    "docs/demo/"
+  ]
 }

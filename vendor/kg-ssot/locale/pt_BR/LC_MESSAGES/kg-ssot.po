@@ -8,26 +8,6 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
-#: packaging/npm/cli.mjs
-msgid "--corpus without a directory"
-msgstr "--corpus sem diretório"
-
-#: packaging/npm/cli.mjs
-msgid "ERROR"
-msgstr "ERRO"
-
-#: packaging/npm/cli.mjs
-msgid "WARNING"
-msgstr "AVISO"
-
-#: packaging/npm/cli.mjs
-msgid "unknown option: {option}"
-msgstr "opção desconhecida: {option}"
-
-#: packaging/npm/cli.mjs
-msgid "usage: kg-ssot-validate <file.kg.yaml|file.kg.json>... [--json] [--corpus DIR]"
-msgstr "uso: kg-ssot-validate <arquivo.kg.yaml|arquivo.kg.json>... [--json] [--corpus DIR]"
-
 #: tools/kg_conformance.py
 msgid "--proposals-schema and --proposals-should-schema go together"
 msgstr "--proposals-schema e --proposals-should-schema vão juntos"
@@ -348,9 +328,12 @@ msgid ""
 "writes with --accept-regression \"<reason>\", and the reason stays in the baseline. rc 2: broken input (not a git\n"
 "repository, unreadable or out-of-format baseline, missing baseline without --update, unreadable .kg.yaml).\n"
 "\n"
+"Run from a vendor brought by kg_vendor.py update --ref (the bench before a tag; the stamp says unreleased), the gate\n"
+"fails (rc 1) unless --allow-unreleased is given, and it never writes the baseline from one.\n"
+"\n"
 "Usage:\n"
 "  kg_gate.py [--repo DIR] [--baseline FOLDER|FILE.json] [--exclude GLOB ...] [--no-default-excludes]\n"
-"             [--strict-identity] [--update [--accept-regression REASON] [--granularity graph|node]]\n"
+"             [--strict-identity] [--allow-unreleased] [--update [--accept-regression REASON] [--granularity graph|node]]\n"
 msgstr ""
 "O gate do adotante: os grafos de um repo contra o contrato, com catraca POR GRAFO.\n"
 "\n"
@@ -370,9 +353,12 @@ msgstr ""
 "--accept-regression \"<motivo>\", e o motivo fica na base. rc 2: entrada quebrada (não é repo git, base ilegível ou\n"
 "fora do formato, base ausente sem --update, .kg.yaml ilegível).\n"
 "\n"
+"Rodando de um vendor trazido pelo kg_vendor.py update --ref (a bancada antes da tag; o carimbo diz unreleased), o gate\n"
+"reprova (rc 1) sem --allow-unreleased, e nunca grava a base a partir de um.\n"
+"\n"
 "Uso:\n"
 "  kg_gate.py [--repo DIR] [--baseline PASTA|ARQ.json] [--exclude GLOB ...] [--no-default-excludes]\n"
-"             [--strict-identity] [--update [--accept-regression MOTIVO] [--granularity graph|node]]\n"
+"             [--strict-identity] [--allow-unreleased] [--update [--accept-regression MOTIVO] [--granularity graph|node]]\n"
 
 #: tools/kg_gate.py
 msgid "accepted regression out of format: each one is an object"
@@ -531,10 +517,6 @@ msgid "✗ --update refused: something got worse. Fix it, or accept it with --ac
 msgstr "✗ --update recusado: algo piorou. Corrija, ou aceite com --accept-regression \"<motivo>\" (fica na base)"
 
 #: tools/kg_gate.py
-msgid "✗ --update refused: the vendor contract differs from the stamp"
-msgstr "✗ --update recusado: o contrato do vendor diverge do carimbo"
-
-#: tools/kg_gate.py
 msgid "✗ WORSE  {what}"
 msgstr "✗ PIOROU  {what}"
 
@@ -549,6 +531,22 @@ msgstr "✗ contrato do vendor diverge do carimbo: {rel} (rode kg_vendor.py chec
 #: tools/kg_gate.py
 msgid "✗ vendor without a stamp: {stamp} is missing (run kg_vendor.py check; the gate has nothing to verify the contract against)"
 msgstr "✗ vendor sem carimbo: {stamp} ausente (rode kg_vendor.py check; o gate não tem contra o que conferir o contrato)"
+
+#: tools/kg_gate.py
+msgid "the bench before a tag: accepts a vendor brought by kg_vendor.py update --ref (never with --update)"
+msgstr "a bancada antes da tag: aceita um vendor trazido pelo kg_vendor.py update --ref (nunca com --update)"
+
+#: tools/kg_gate.py
+msgid "✗ --update refused: a bench vendor (unreleased) never writes the baseline; compare without --update"
+msgstr "✗ --update recusado: um vendor de bancada (unreleased) nunca grava a base; compare sem --update"
+
+#: tools/kg_gate.py
+msgid "✗ --update refused: the vendor does not pass its stamp (see above)"
+msgstr "✗ --update recusado: o vendor não passa no próprio carimbo (veja acima)"
+
+#: tools/kg_gate.py
+msgid "✗ bench vendor: {stamp} says unreleased (commit {commit}); a release comes from update --tag, and the bench passes --allow-unreleased"
+msgstr "✗ vendor de bancada: o {stamp} diz unreleased (commit {commit}); uma release vem do update --tag, e a bancada passa --allow-unreleased"
 
 #: tools/kg_mcp.py
 msgid "--allow-remote without --secret-env: outside the loopback, every request must carry the secret"
@@ -1126,7 +1124,7 @@ msgstr "o valor tem um caractere além de U+FFFF, que uma regex lê de outro jei
 msgid ""
 "Export the provenance of a .kg.yaml graph to PROV-O in JSON-LD.\n"
 "\n"
-"  kg_prov_export.py <graph.kg.yaml> [--base IRI]\n"
+"  kg_prov_export.py <graph.kg.yaml> [--base IRI] [--edges] [--full]\n"
 "\n"
 "Each node becomes a prov:Entity, with its label, type and status. A node with `provenance` gets prov:wasDerivedFrom\n"
 "to the source and a qualified prov:Derivation: the activity carries the `method`, and the `locator` and the\n"
@@ -1140,16 +1138,25 @@ msgid ""
 "Node IRIs are <base><meta.id>#<id>, with the base urn:kg-ssot:graph: by default; the kg: vocabulary lives at\n"
 "urn:kg-ssot:vocab#, outside the graph space, so a meta.id cannot collide with it.\n"
 "\n"
-"The edges (SUPPORTS, REFUTES, SUPERSEDES...) are NOT exported: derivation in PROV is a production relation, not\n"
-"evidential support. Exporting them as wasDerivedFrom would say something the graph does not say.\n"
+"By default the edges (SUPPORTS, REFUTES, SUPERSEDES...) are NOT exported: derivation in PROV is a production relation,\n"
+"not evidential support, and exporting them as wasDerivedFrom would say something the graph does not say. With --edges,\n"
+"every edge (from edges and external_edges) becomes a kg:Edge resource with kg:edgeType, kg:from, kg:to, the label and\n"
+"the other keys as kg:<key> (the key name percent-encoded), so the graph can be rebuilt without loss. Between two local nodes, SUPPORTS also gets the\n"
+"cito:supports triple, REFUTES cito:refutes and SUPERSEDES dcterms:replaces; the other types get no standard triple.\n"
+"An external end (<path>#<id>), and also an end that is not a valid node id, goes as the literal kg:fromRef or\n"
+"kg:toRef, and a missing end (the whole graph) as kg:fromGraph. No edge produces prov:wasDerivedFrom. With --full (which implies --edges), the whole document goes out:\n"
+"every field of every node and of meta as kg:<key> (text as a literal, anything else as JSON typed kg:json), with the\n"
+"meta keys and the top-level x_ keys on a kg:Graph resource at <base><meta.id>, so the loaded YAML can be rebuilt from\n"
+"the RDF.\n"
 "\n"
 "The exporter reads the graph with the reference reader's parser and does not validate it: run kg_validate.py first.\n"
-"Output: JSON-LD on stdout. rc: 0 ok, 2 broken input (an unreadable file, one that is not a single YAML document, or\n"
-"one with meta or nodes out of shape)."
+"Output: JSON-LD on stdout. rc: 0 ok, 2 input the exporter cannot carry (an unreadable file, one that is not a single\n"
+"YAML document, one with meta or nodes out of shape, or one with a value that does not fit in JSON, such as a !!set or a\n"
+"!!binary in an x_ key)."
 msgstr ""
 "Exporta a proveniência de um .kg.yaml para PROV-O em JSON-LD.\n"
 "\n"
-"  kg_prov_export.py <grafo.kg.yaml> [--base IRI]\n"
+"  kg_prov_export.py <grafo.kg.yaml> [--base IRI] [--edges] [--full]\n"
 "\n"
 "Cada nó vira uma prov:Entity, com o rótulo, o tipo e o status. Um nó com `provenance` ganha prov:wasDerivedFrom\n"
 "para a fonte e uma prov:Derivation qualificada: a atividade carrega o `method`, e o `locator` e a `locality` vão\n"
@@ -1162,12 +1169,20 @@ msgstr ""
 "As IRIs dos nós são <base><meta.id>#<id>, com base urn:kg-ssot:graph: por padrão; o vocabulário kg: mora em\n"
 "urn:kg-ssot:vocab#, fora do espaço dos grafos, para um meta.id não colidir com ele.\n"
 "\n"
-"As arestas (SUPPORTS, REFUTES, SUPERSEDES…) NÃO são exportadas: derivação em PROV é relação de produção, e não de\n"
-"suporte evidencial. Exportá-las como wasDerivedFrom diria algo que o grafo não diz.\n"
+"Por padrão, as arestas (SUPPORTS, REFUTES, SUPERSEDES…) NÃO são exportadas: derivação em PROV é relação de\n"
+"produção, e não de suporte evidencial, e exportá-las como wasDerivedFrom diria algo que o grafo não diz. Com --edges,\n"
+"toda aresta (de edges e de external_edges) vira um recurso kg:Edge com kg:edgeType, kg:from, kg:to, o rótulo e as\n"
+"outras chaves como kg:<chave> (o nome da chave com percent-encoding), o que permite a volta sem perda. Entre dois nós locais, SUPPORTS ganha também a tripla\n"
+"cito:supports, REFUTES a cito:refutes e SUPERSEDES a dcterms:replaces; os outros tipos não ganham tripla-padrão. A\n"
+"ponta externa (<caminho>#<id>), e também a que não é um id de nó válido, vai como o literal kg:fromRef ou kg:toRef, e\n"
+"a ponta ausente (o grafo inteiro) como kg:fromGraph. Nenhuma aresta gera prov:wasDerivedFrom. Com --full (que implica --edges), o documento inteiro vai:\n"
+"todo campo de cada nó e do meta como kg:<chave> (texto como literal, o resto como JSON tipado kg:json), as chaves do\n"
+"meta e as x_ do topo num recurso kg:Graph em <base><meta.id>, o que permite remontar o YAML carregado a partir do RDF.\n"
 "\n"
 "O exportador lê o grafo com o parse do leitor de referência e não o valida: rode kg_validate.py antes.\n"
-"Saída: JSON-LD em stdout. rc: 0 ok · 2 entrada quebrada (arquivo ilegível, que não é um documento YAML único, ou\n"
-"com meta ou nodes fora da forma)."
+"Saída: JSON-LD em stdout. rc: 0 ok · 2 entrada que o exportador não consegue levar (arquivo ilegível, que não é um\n"
+"documento YAML único, com meta ou nodes fora da forma, ou com um valor que não cabe em JSON, como um !!set ou um\n"
+"!!binary numa chave x_)."
 
 #: tools/kg_prov_export.py
 msgid "meta is not a mapping"
@@ -1185,6 +1200,22 @@ msgstr "o grafo .kg.yaml a exportar"
 msgid "the prefix of the node IRIs (default: urn:kg-ssot:graph:)"
 msgstr "prefixo das IRIs dos nós (default: urn:kg-ssot:graph:)"
 
+#: tools/kg_prov_export.py
+msgid "also export the edges, as kg:Edge resources and, where a standard term exists, cito:supports, cito:refutes or dcterms:replaces"
+msgstr "exporta também as arestas, como recursos kg:Edge e, onde há termo-padrão, cito:supports, cito:refutes ou dcterms:replaces"
+
+#: tools/kg_prov_export.py
+msgid "{key} is not a list"
+msgstr "{key} não é uma lista"
+
+#: tools/kg_prov_export.py
+msgid "export the whole document: every field of every node and of meta as kg:<key>, plus the edges (implies --edges)"
+msgstr "exporta o documento inteiro: todo campo de cada nó e do meta como kg:<chave>, mais as arestas (implica --edges)"
+
+#: tools/kg_prov_export.py
+msgid "{where}: a value that does not fit in JSON ({kind})"
+msgstr "{where}: um valor que não cabe em JSON ({kind})"
+
 #: tools/kg_query.py
 msgid "(outside the corpus)"
 msgstr "(fora do corpus)"
@@ -1194,12 +1225,12 @@ msgid ", showing {first} to {last}"
 msgstr ", mostrando {first} a {last}"
 
 #: tools/kg_query.py
-msgid "--around {ref}: the id exists in {n} graphs; use <path>#{ref}"
-msgstr "--around {ref}: o id existe em {n} grafos; use <caminho>#{ref}"
+msgid "{flag} {ref}: the id exists in {n} graphs; use <path>#{ref}"
+msgstr "{flag} {ref}: o id existe em {n} grafos; use <caminho>#{ref}"
 
 #: tools/kg_query.py
-msgid "--around {ref}: the node does not exist in the corpus"
-msgstr "--around {ref}: o nó não existe no corpus"
+msgid "{flag} {ref}: the node does not exist in the corpus"
+msgstr "{flag} {ref}: o nó não existe no corpus"
 
 #: tools/kg_query.py
 msgid "--cursor {cursor} is invalid: use the next_cursor of a previous query"
@@ -1225,9 +1256,6 @@ msgstr "--open e --status pedem status diferentes"
 msgid "--root {root} is not a directory"
 msgstr "--root {root} não é um diretório"
 
-#: tools/kg_query.py
-msgid "--sort must be corpus or impact"
-msgstr "--sort é corpus ou impact"
 
 #: tools/kg_query.py
 msgid "--text also searches the narrative"
@@ -1244,10 +1272,6 @@ msgstr "arquivos .kg.yaml ou .kg.json (ou --root)"
 #: tools/kg_query.py
 msgid "; next page: --cursor {cursor}"
 msgstr "; próxima página: --cursor {cursor}"
-
-#: tools/kg_query.py
-msgid "Query a corpus of .kg.yaml and .kg.json graphs and project the nodes for reading (release 4.17)."
-msgstr "A consulta e a projeção legível de um corpus de grafos .kg.yaml e .kg.json (release 4.17)."
 
 #: tools/kg_query.py
 msgid "UNREADABLE  and {n} more graph(s) (--format json shows the full list)"
@@ -1308,6 +1332,71 @@ msgstr "{file} (o grafo inteiro)"
 #: tools/kg_query.py
 msgid "· {total} node(s) in {graphs} graph(s)"
 msgstr "· {total} nó(s) em {graphs} grafo(s)"
+
+#: tools/kg_query.py
+msgid "no node has every word of --text in its label or narrative: try fewer words, or a term of the vocabulary (kg_vocab.py lookup)"
+msgstr "nenhum nó tem todas as palavras do --text no label nem na narrativa: tente menos palavras, ou um termo do vocabulário (kg_vocab.py lookup)"
+
+#: tools/kg_query.py
+msgid "no node has every word of --text in its label: try fewer words, --in-narrative, or a term of the vocabulary (kg_vocab.py lookup)"
+msgstr "nenhum nó tem todas as palavras do --text no label: tente menos palavras, o --in-narrative, ou um termo do vocabulário (kg_vocab.py lookup)"
+
+#: tools/kg_query.py
+msgid "· --text is the term {pref} ({file}#{id}): it also matched {forms}"
+msgstr "· o --text é o termo {pref} ({file}#{id}): casou também {forms}"
+
+#: tools/kg_query.py
+msgid "nodes match --text, but not the other filters: the zero comes from them"
+msgstr "há nós que casam o --text, mas não os outros filtros: o zero vem deles"
+
+#: tools/kg_query.py
+msgid "--model and --model-dir go with --semantic"
+msgstr "--model e --model-dir vão com --semantic"
+
+#: tools/kg_query.py
+msgid "--semantic needs the question as text"
+msgstr "--semantic precisa da pergunta em texto"
+
+#: tools/kg_query.py
+msgid "--semantic needs the vector ranker (kg_vector.py)"
+msgstr "--semantic precisa do ordenador vetorial (kg_vector.py)"
+
+
+#: tools/kg_query.py
+msgid "; model {model}; {indexed} node(s) from the index, {now} embedded now"
+msgstr "; modelo {model}; {indexed} nó(s) do índice, {now} embutido(s) agora"
+
+#: tools/kg_query.py
+msgid "; the order comes from --semantic alone"
+msgstr "; a ordem vem só do --semantic"
+
+#: tools/kg_query.py
+msgid "QUESTION"
+msgstr "PERGUNTA"
+
+#: tools/kg_query.py
+msgid "VECTOR UNAVAILABLE  {error}"
+msgstr "VETOR INDISPONÍVEL  {error}"
+
+#: tools/kg_query.py
+msgid "order by similarity to the question (needs the vector extra); with --text, fused by RRF"
+msgstr "ordena pela semelhança com a pergunta (precisa do extra vector); com --text, fundido por RRF"
+
+#: tools/kg_query.py
+msgid "the --semantic model (kg_vector.py models)"
+msgstr "o modelo do --semantic (kg_vector.py models)"
+
+#: tools/kg_query.py
+msgid "where the --semantic model lives (default: $KG_SSOT_MODEL_DIR or .cache/kg-ssot/models in the home folder)"
+msgstr "onde mora o modelo do --semantic (padrão: $KG_SSOT_MODEL_DIR ou .cache/kg-ssot/models na pasta pessoal)"
+
+#: tools/kg_query.py
+msgid "· order: --text and --semantic fused by RRF (k={k})"
+msgstr "· ordem: --text e --semantic fundidos por RRF (k={k})"
+
+#: tools/kg_query.py
+msgid "· order: similarity to --semantic"
+msgstr "· ordem: semelhança com o --semantic"
 
 #: packaging/npm/cli.mjs tools/kg_release_notes.py tools/kg_validate.py
 msgid "BROKEN INPUT"
@@ -2010,8 +2099,8 @@ msgid "UNSTAMPED"
 msgstr "SEM CARIMBO"
 
 #: tools/kg_validate.py
-msgid "Use the form '<class>: <detail>', with class medição, leitura, juízes, derivado, or testemunho."
-msgstr "Use a forma '<classe>: <detalhe>', com classe medição, leitura, juízes, derivado ou testemunho."
+msgid "Use the form '<class>: <detail>', with class measurement, reading, judges, derived, or testimony."
+msgstr "Use a forma '<classe>: <detalhe>', com classe measurement, reading, judges, derived ou testimony (ou o alias em português: medição, leitura, juízes, derivado ou testemunho)."
 
 #: tools/kg_validate.py
 msgid "Value differs from the required one in \"{field}\" {scope}."
@@ -2264,6 +2353,22 @@ msgstr "Ponha o sha256 entre aspas (um hash só de dígitos vira número) e dê 
 msgid "The criterion version, or a result's citation of it, cannot be checked: the version is not a map, its sha256 is not text, or it lacks exactly one of ref and text in text; or x_measured_under is not a map with a list of citation maps, or a citation of another graph has a sha256 that is not text."
 msgstr "A versão do critério, ou a citação dela num resultado, não se confere: a versão não é um mapa, o sha256 dela não é texto, ou falta exatamente um de ref e text em texto; ou o x_measured_under não é um mapa com uma lista de citações em mapa, ou uma citação de outro grafo tem sha256 que não é texto."
 
+#: tools/kg_validate.py
+msgid "Two live terms have the same notation in the same scheme: a code names one concept per scheme."
+msgstr "Dois termos vivos têm a mesma notation no mesmo esquema: um código nomeia um conceito só por esquema."
+
+#: tools/kg_validate.py
+msgid "Give one of them another notation, put them in different schemes (x_term.scheme), or retire the old term (status superseded, with SUPERSEDES from the new one)."
+msgstr "Dê a um deles outra notation, ponha os dois em esquemas diferentes (x_term.scheme) ou aposente o termo antigo (status superseded, com SUPERSEDES do novo)."
+
+#: tools/kg_validate.py
+msgid "Point trace: to where the file is now (it was moved or renamed?), or to the commit that had it."
+msgstr "Aponte o trace: para onde o arquivo está agora (foi movido ou renomeado?), ou para o commit que o tinha."
+
+#: tools/kg_validate.py
+msgid "The node's trace: points to a path that does not exist in the repository."
+msgstr "O trace: do nó aponta para um caminho que não existe no repositório."
+
 #: tools/kg_vendor.py
 msgid "--source {source} is not a git repository"
 msgstr "--source {source} não é um repositório git"
@@ -2289,10 +2394,16 @@ msgid ""
 "      that has the tag; the default is this script's repo, and it only works when that is the root of a\n"
 "      KG-SSOT clone (inside a vendor, pass --source).\n"
 "      --profile P brings only profile P from the tag's release.json: `gate` is the minimum to run the gate and\n"
-"      the check (contract, reader, gate, vendor, requirements, guide and license), without the suite. The stamp\n"
+"      the check (contract, reader, gate, vendor, language module, the trace check with the query module it\n"
+"      imports and its schema, the vector module and its requirements, requirements, guide and license), without the suite. The stamp\n"
 "      records the profile, check verifies only what the profile brought, and the next update INHERITS the\n"
 "      profile from the stamp; --profile full goes back to the whole release.\n"
-"  check [--dest DIR] [--index]\n"
+"  update --ref COMMIT [--dest DIR] [--source REPO] [--force] [--profile P]\n"
+"      Only for the bench before a tag (since 4.24): brings the tree of a commit that is not a release yet, with\n"
+"      whatever spec/release.json it has (its version may still be the previous one). The stamp says \"unreleased\"\n"
+"      in place of the tag and keeps the commit, and check refuses that vendor (rc 1) without --allow-unreleased:\n"
+"      a bench vendor never passes for a release in an adopter's CI.\n"
+"  check [--dest DIR] [--index] [--allow-unreleased]\n"
 "      Recomputes the sha256 values and compares them with the stamp: a file edited, missing or extra (including\n"
 "      bytecode in __pycache__ and symlinks) → rc 1. With --index, verifies the blobs in the git index (the stamp\n"
 "      is also read from the index) instead of the working tree: that is what the commit will carry, and it\n"
@@ -2325,10 +2436,16 @@ msgstr ""
 "      tem a tag; o default é o repo deste script, e só vale quando\n"
 "      ele é a raiz de um clone do KG-SSOT (dentro de um vendor, passe --source).\n"
 "      --profile P traz só o perfil P do release.json da tag: `gate` é o mínimo para\n"
-"      rodar o gate e o check (contrato, leitor, gate, vendor, requirements, guia e licença), sem a suíte. O carimbo\n"
+"      rodar o gate e o check (contrato, leitor, gate, vendor, módulo de língua, o check do trace com o módulo de\n"
+"      consulta que ele importa e o schema dele, o módulo vetorial e os requirements dele, requirements, guia e licença), sem a suíte. O carimbo\n"
 "      registra o perfil, o check confere só o que ele trouxe, e o update seguinte HERDA o perfil do carimbo;\n"
 "      --profile full volta à release inteira.\n"
-"  check [--dest DIR] [--index]\n"
+"  update --ref COMMIT [--dest DIR] [--source REPO] [--force] [--profile P]\n"
+"      Só para a bancada antes da tag (desde a 4.24): traz a árvore de um commit que ainda não é release, com o\n"
+"      spec/release.json que ele tiver (a versão dele pode ser a anterior). O carimbo diz \"unreleased\" no lugar da\n"
+"      tag e guarda o commit, e o check recusa esse vendor (rc 1) sem --allow-unreleased: um vendor de bancada nunca\n"
+"      passa por release no CI do adotante.\n"
+"  check [--dest DIR] [--index] [--allow-unreleased]\n"
 "      Recalcula os sha256 e compara com o carimbo: arquivo editado, faltando ou sobrando (inclusive bytecode em\n"
 "      __pycache__ e symlink) → rc 1. Com --index, confere os blobs do índice do git (o carimbo também lido do\n"
 "      índice) em vez da árvore de trabalho: é o que o commit vai levar, e pega antes do commit uma normalização\n"
@@ -2476,6 +2593,10 @@ msgid "{release} at {where}: must be an object"
 msgstr "{release} em {where}: tem de ser um objeto"
 
 #: tools/kg_vendor.py
+msgid "{release} at {where}: mirror_only must be a list of paths"
+msgstr "{release} em {where}: mirror_only tem de ser uma lista de caminhos"
+
+#: tools/kg_vendor.py
 msgid "{release} at {where}: profiles must map name → non-empty list of paths"
 msgstr "{release} em {where}: profiles tem de mapear nome → lista não vazia de caminhos"
 
@@ -2511,9 +2632,29 @@ msgstr "✗ faltando {path} (o carimbo da {version} foi gravado por um kg_vendor
 msgid "✗ symlink  {path}"
 msgstr "✗ symlink  {path}"
 
-#: tools/kg_vocab.py
-msgid "The domain vocabulary of a corpus: the terms of the x_term profile (contract v4.11)."
-msgstr "O vocabulário de domínio de um corpus: os termos do perfil x_term (contrato v4.11)."
+#: tools/kg_vendor.py
+msgid "--ref {ref}: give a commit"
+msgstr "--ref {ref}: dê um commit"
+
+#: tools/kg_vendor.py
+msgid "BENCH ONLY  the stamp says unreleased: check fails on this vendor without --allow-unreleased"
+msgstr "SÓ PARA BANCADA  o carimbo diz unreleased: o check reprova este vendor sem --allow-unreleased"
+
+#: tools/kg_vendor.py
+msgid "UNRELEASED VENDOR  {dest} came from commit {commit} (update --ref, the bench before a tag), not from a release: bring a tag with update --tag"
+msgstr "VENDOR FORA DE RELEASE  {dest} veio do commit {commit} (update --ref, a bancada antes da tag), não de uma release: traga uma tag com update --tag"
+
+#: tools/kg_vendor.py
+msgid "a commit that is not a release yet, only for the bench before a tag"
+msgstr "um commit que ainda não é release, só para a bancada antes da tag"
+
+#: tools/kg_vendor.py
+msgid "accepts a bench vendor (update --ref); without it, that vendor fails"
+msgstr "aceita o vendor de bancada (update --ref); sem isso, esse vendor reprova"
+
+#: tools/kg_vendor.py
+msgid "commit {ref} does not exist in {source}"
+msgstr "o commit {ref} não existe em {source}"
 
 #: tools/kg_vocab.py
 msgid "for lookup, the text first; then .kg.yaml or .kg.json files (or --root)"
@@ -2602,6 +2743,78 @@ msgstr "sinônimo APOSENTADO"
 #: tools/kg_vocab.py
 msgid "SUPERSEDED term; use {ids}"
 msgstr "termo SUBSTITUÍDO; use {ids}"
+
+#: tools/kg_vocab.py
+msgid "--baseline {file}: not a {version} file"
+msgstr "--baseline {file}: não é um arquivo {version}"
+
+#: tools/kg_vocab.py
+msgid "--baseline {file}: {error}"
+msgstr "--baseline {file}: {error}"
+
+#: tools/kg_vocab.py
+msgid "--external {spec}: write SCHEME=REGEX, with the scheme as a slug"
+msgstr "--external {spec}: escreva ESQUEMA=REGEX, com o esquema em forma de slug"
+
+#: tools/kg_vocab.py
+msgid "--update needs --baseline"
+msgstr "o --update pede --baseline"
+
+#: tools/kg_vocab.py
+msgid "; baseline written"
+msgstr "; base gravada"
+
+#: tools/kg_vocab.py
+msgid "; {new} new against the baseline"
+msgstr "; {new} novo(s) contra a base"
+
+#: tools/kg_vocab.py
+msgid "SCHEME=REGEX"
+msgstr "ESQUEMA=REGEX"
+
+#: tools/kg_vocab.py
+msgid "invalid regex: {error}"
+msgstr "regex inválida: {error}"
+
+#: tools/kg_vocab.py
+msgid "lint: codes of an outside system (SOC2, CVE, ISO) that resolve without a term (repeatable)"
+msgstr "lint: códigos de um sistema de fora (SOC2, CVE, ISO) que resolvem sem termo (repetível)"
+
+#: tools/kg_vocab.py
+msgid "lint: fail only on findings that are new or above this base"
+msgstr "lint: reprova só pelos achados novos ou acima desta base"
+
+#: tools/kg_vocab.py
+msgid "lint: the regex of a code in prose"
+msgstr "lint: a regex de um código na prosa"
+
+#: tools/kg_vocab.py
+msgid "lint: write the current findings to --baseline"
+msgstr "lint: grava os achados de agora na --baseline"
+
+#: tools/kg_vocab.py
+msgid "· {codes} code(s) in prose: {resolved} resolved, {external} external; {findings} finding(s)"
+msgstr "· {codes} código(s) na prosa: {resolved} resolvido(s), {external} externo(s); {findings} achado(s)"
+
+#: tools/kg_vocab.py
+msgid "--baseline {file} was written with another --pattern: run --update with this one"
+msgstr "a --baseline {file} foi gravada com outro --pattern: rode o --update com este"
+
+#: tools/kg_vocab.py
+msgid "--pattern, --external, --baseline, and --update belong to lint"
+msgstr "--pattern, --external, --baseline e --update são do lint"
+
+#: tools/kg_vocab.py
+msgid "The domain vocabulary of a corpus: the terms of the x_term profile, and the codes in prose checked against them (contract v4.14)."
+msgstr "O vocabulário de domínio de um corpus: os termos do perfil x_term, e os códigos da prosa conferidos contra eles (contrato v4.14)."
+
+#: tools/kg_vocab.py
+msgid "the regex {regex} matches the empty text"
+msgstr "a regex {regex} casa o texto vazio"
+
+#: tools/kg_vocab.py
+msgid ", {n} reclassified (no name yet ↔ ambiguous)"
+msgstr ", {n} reclassificado(s) (sem nome ↔ ambíguo)"
 
 #: tools/kg_criterion.py
 msgid "FILE"
@@ -2954,3 +3167,685 @@ msgstr "o x_measured_under não é um mapa com uma lista criteria"
 #: tools/kg_criterion.py
 msgid "an item of criteria has no criterion in text: {item}"
 msgstr "um item de criteria não tem criterion em texto: {item}"
+
+#: tools/kg_trace.py
+msgid "--external-root takes a relative prefix"
+msgstr "o --external-root pede um prefixo relativo"
+
+#: tools/kg_trace.py
+msgid "PREFIX"
+msgstr "PREFIXO"
+
+#: tools/kg_trace.py
+msgid "The trace that does not resolve: each node's trace: anchor against the files of the repository."
+msgstr "O trace que não resolve: a âncora trace: de cada nó contra os arquivos do repositório."
+
+#: tools/kg_trace.py
+msgid "a trace prefix that lives outside the repository (repeatable), counted apart"
+msgstr "um prefixo de trace que mora fora do repositório (repetível), contado à parte"
+
+#: tools/kg_trace.py
+msgid "also read the vendor and the fixtures"
+msgstr "lê também o vendor e as fixtures"
+
+#: tools/kg_trace.py
+msgid "paths to leave out (repeatable), added to the defaults"
+msgstr "caminhos que ficam de fora (repetível), somados aos padrões"
+
+#: tools/kg_trace.py
+msgid "the repository root (default: .)"
+msgstr "a raiz do repositório (padrão: .)"
+
+#: tools/kg_trace.py
+msgid "· no graph read: git tracks no .kg.yaml or .kg.json under {root} outside the excludes"
+msgstr "· nenhum grafo lido: o git não rastreia .kg.yaml nem .kg.json sob {root} fora dos excludes"
+
+#: tools/kg_trace.py
+msgid "· {judged} trace(s) judged: {resolved} resolve, {missing} missing; not judged (counted): {absolute} absolute or URL, {external} external root, {not_path} not a path, {not_text} not text"
+msgstr "· {judged} trace(s) julgado(s): {resolved} resolve(m), {missing} faltando; fora de julgamento (contados): {absolute} absoluto(s) ou URL, {external} raiz externa, {not_path} não caminho, {not_text} fora de texto"
+
+#: tools/kg_vector.py
+msgid "The model and the index of the kg_query --semantic search (release 4.26); needs the vector extra."
+msgstr "O modelo e o índice da busca --semantic do kg_query (release 4.26); precisa do extra vector."
+
+#: tools/kg_vector.py
+msgid "could not download {url}: {error}"
+msgstr "não deu para baixar {url}: {error}"
+
+#: tools/kg_vector.py
+msgid "index needs --root"
+msgstr "index precisa de --root"
+
+#: tools/kg_vector.py
+msgid "model {name} is not in {dir}: run kg_vector.py fetch (or put its files there)"
+msgstr "o modelo {name} não está em {dir}: rode kg_vector.py fetch (ou ponha os arquivos dele lá)"
+
+#: tools/kg_vector.py
+msgid "the corpus root (index): the graphs git tracks under it"
+msgstr "a raiz do corpus (index): os grafos que o git rastreia abaixo dela"
+
+#: tools/kg_vector.py
+msgid "the vector search needs the vector extra ({missing}): pip install \"kg-ssot[vector]\""
+msgstr "a busca vetorial precisa do extra vector ({missing}): pip install \"kg-ssot[vector]\""
+
+#: tools/kg_vector.py
+msgid "unknown model {name} (models: {models})"
+msgstr "modelo desconhecido {name} (modelos: {models})"
+
+#: tools/kg_vector.py
+msgid "where the model lives (default: $KG_SSOT_MODEL_DIR or .cache/kg-ssot/models in the home folder)"
+msgstr "onde o modelo mora (padrão: $KG_SSOT_MODEL_DIR ou .cache/kg-ssot/models na pasta pessoal)"
+
+#: tools/kg_vector.py
+msgid "{file} downloaded from {url} does not match the pinned sha256"
+msgstr "{file} baixado de {url} não confere com o sha256 fixado"
+
+#: tools/kg_vector.py
+msgid "{file} in {dir} does not match the pinned sha256: delete it and run kg_vector.py fetch"
+msgstr "{file} em {dir} não confere com o sha256 fixado: apague-o e rode kg_vector.py fetch"
+
+#: tools/kg_vector.py
+msgid "✓ index {dir}: {nodes} node(s), {embedded} embedded, {reused} reused, {removed} removed"
+msgstr "✓ índice {dir}: {nodes} nó(s), {embedded} embutido(s), {reused} reaproveitado(s), {removed} removido(s)"
+
+#: tools/kg_vector.py
+msgid "✓ model {name} in {dir} ({n} file(s) downloaded, sha256 checked)"
+msgstr "✓ modelo {name} em {dir} ({n} arquivo(s) baixado(s), sha256 conferido)"
+
+#: tools/kg_query.py
+msgid "  grade: strict {strict}, lenient {lenient}"
+msgstr "  grau: estrito {strict}, leniente {lenient}"
+
+#: tools/kg_query.py
+msgid "  origin: {id}, method {cls}, confidence {conf} (a separate axis)"
+msgstr "  origem: {id}, método {cls}, confiança {conf} (um eixo à parte)"
+
+#: tools/kg_query.py
+msgid "  weakest link: {conf} at {ids}"
+msgstr "  elo mais fraco: {conf} em {ids}"
+
+#: tools/kg_query.py
+msgid "--chain does not combine with --around, --text or --semantic"
+msgstr "--chain não se combina com --around, --text nem --semantic"
+
+#: tools/kg_query.py
+msgid "chain {n}: {status}"
+msgstr "corrente {n}: {status}"
+
+#: tools/kg_query.py
+msgid "chain: {status}"
+msgstr "corrente: {status}"
+
+#: tools/kg_query.py
+msgid "complete"
+msgstr "completa"
+
+#: tools/kg_query.py
+msgid "broken"
+msgstr "quebrada"
+
+#: tools/kg_query.py
+msgid "cycle"
+msgstr "ciclo"
+
+#: tools/kg_query.py
+msgid "too long"
+msgstr "longa demais"
+
+#: tools/kg_query.py
+msgid "strong"
+msgstr "forte"
+
+#: tools/kg_query.py
+msgid "acceptable"
+msgstr "aceitável"
+
+#: tools/kg_query.py
+msgid "weak"
+msgstr "fraco"
+
+#: tools/kg_query.py
+msgid "unknown"
+msgstr "desconhecido"
+
+#: tools/kg_query.py
+msgid "· more than {n} paths: the projection stops there"
+msgstr "· mais de {n} caminhos: a projeção para aí"
+
+#: tools/kg_query.py
+msgid "{id}  confidence={conf}  method={cls}"
+msgstr "{id}  confiança={conf}  método={cls}"
+
+#: tools/kg_query.py
+msgid "  the origin has no provenance.source: the chain may go on outside what the graph records"
+msgstr "  a origem não tem provenance.source: a corrente pode seguir fora do que o grafo registra"
+
+#: tools/kg_query.py
+msgid "edges not followed, the node declares its provenance: {ids}"
+msgstr "arestas não seguidas, o nó declara o seu provenance: {ids}"
+
+#: tools/kg_trace.py
+msgid "The node's provenance.locator is a JSON Pointer that does not resolve inside the JSON file it names."
+msgstr "O provenance.locator do nó é um JSON Pointer que não resolve dentro do arquivo JSON que ele nomeia."
+
+#: tools/kg_trace.py
+msgid "The JSON file that the node's provenance.locator points into does not read as JSON."
+msgstr "O arquivo JSON para onde o provenance.locator do nó aponta não se lê como JSON."
+
+#: tools/kg_trace.py
+msgid "A context page cites a node id that no graph of its projection_of has."
+msgstr "Uma página de contexto cita um id de nó que nenhum grafo do projection_of dela tem."
+
+#: tools/kg_trace.py
+msgid "Point the locator to where the value is now (was the key renamed or moved?), or retire the node if the value is gone."
+msgstr "Aponte o locator para onde o valor está agora (a chave foi renomeada ou movida?), ou aposente o nó se o valor sumiu."
+
+#: tools/kg_trace.py
+msgid "Fix the JSON file, or point the node to the file that holds the value."
+msgstr "Conserte o arquivo JSON, ou aponte o nó para o arquivo que guarda o valor."
+
+#: tools/kg_trace.py
+msgid "Fix the id, add the graph that has it to projection_of (a URL pinned to the commit for another repository), or list the name in projection_ignore if it is not a node id."
+msgstr "Corrija o id, ponha no projection_of o grafo que o tem (uma URL fixada no commit, se for de outro repositório), ou liste o nome em projection_ignore se ele não for id de nó."
+
+#: tools/kg_trace.py
+msgid "· {judged} JSON locator(s) judged: {resolved} resolve, {missing} missing, {unreadable} unreadable file; not judged (counted): {absolute} URL or absolute source, {nofile} with no JSON file of the repository"
+msgstr "· {judged} locator(es) JSON julgado(s): {resolved} resolvem, {missing} faltam, {unreadable} com arquivo ilegível; não julgados (contados): {absolute} com fonte por URL ou absoluta, {nofile} sem arquivo JSON do repositório"
+
+#: tools/kg_query.py
+msgid "--with takes PREFIX=FOLDER, the URL prefix before the commit and the local folder"
+msgstr "--with recebe PREFIXO=PASTA: o prefixo da URL antes do commit e a pasta local"
+
+#: tools/kg_query.py
+msgid "--with {folder} is not a directory"
+msgstr "--with {folder} não é uma pasta"
+
+#: tools/kg_query.py
+msgid "PREFIX=FOLDER"
+msgstr "PREFIXO=PASTA"
+
+#: tools/kg_query.py
+msgid "read from the working tree: the commit in the URL is not in that folder"
+msgstr "lido da árvore de trabalho: o commit da URL não está naquela pasta"
+
+#: tools/kg_trace.py
+msgid "PAGE.md"
+msgstr "PAGINA.md"
+
+#: tools/kg_trace.py
+msgid "projection: the pages to check (default: every tracked .md with projection_of)"
+msgstr "projection: as páginas a conferir (padrão: todo .md rastreado com projection_of)"
+
+#: tools/kg_trace.py
+msgid "GRAPH NOT READ  {page}  projection_of: {graph}"
+msgstr "GRAFO NÃO LIDO  {page}  projection_of: {graph}"
+
+#: tools/kg_trace.py
+msgid "· {page}  `{id}` is in a graph that projection_of does not list: {graphs}"
+msgstr "· {page}  `{id}` está num grafo que o projection_of não lista: {graphs}"
+
+#: tools/kg_trace.py
+msgid "· {pages} page(s), {cited} id(s) cited: {resolved} resolve, {elsewhere} elsewhere, {outside} in another repository not read (--with), {missing} missing; not judged (counted): {contract} contract words, {ignored} in projection_ignore"
+msgstr "· {pages} página(s), {cited} id(s) citado(s): {resolved} resolvem, {elsewhere} em outro grafo, {outside} em outro repositório não lido (--with), {missing} faltam; não julgados (contados): {contract} palavras do contrato, {ignored} no projection_ignore"
+
+#: tools/kg_trace.py
+msgid "{page}: the front matter does not read ({error})"
+msgstr "{page}: o frontmatter não se lê ({error})"
+
+#: tools/kg_trace.py
+msgid "{page}: projection_of and projection_ignore are lists of text"
+msgstr "{page}: projection_of e projection_ignore são listas de texto"
+
+#: tools/kg_trace.py
+msgid "{page}: the page does not read"
+msgstr "{page}: a página não se lê"
+
+#: tools/kg_trace.py
+msgid "{page}: the page is not UTF-8"
+msgstr "{page}: a página não está em UTF-8"
+
+#: tools/kg_trace.py
+msgid "· {url} read from the working tree: the commit in the URL is not in that folder"
+msgstr "· {url} lido da árvore de trabalho: o commit da URL não está naquela pasta"
+
+#: tools/kg_trace.py
+msgid "· {page} declares projection_of but cites no id between backticks: nothing was checked"
+msgstr "· {page} declara projection_of mas não cita id entre crases: nada foi conferido"
+
+#: tools/kg_query.py
+msgid "  (the node is a {kind}, not a decision)"
+msgstr "  (o nó é um {kind}, não uma decisão)"
+
+#: tools/kg_query.py
+msgid "  refuted by:"
+msgstr "  refutada por:"
+
+#: tools/kg_query.py
+msgid "  replaced by:"
+msgstr "  substituída por:"
+
+#: tools/kg_query.py
+msgid "  replaced:"
+msgstr "  substituiu:"
+
+#: tools/kg_query.py
+msgid "  rests on:"
+msgstr "  apoia-se em:"
+
+#: tools/kg_query.py
+msgid "  supported by:"
+msgstr "  apoiada por:"
+
+#: tools/kg_query.py
+msgid "--semantic orders by similarity: it does not combine with --sort impact or attention"
+msgstr "--semantic ordena por semelhança: não se combina com --sort impact nem attention"
+
+#: tools/kg_query.py
+msgid "--sort must be corpus, impact or attention"
+msgstr "--sort deve ser corpus, impact ou attention"
+
+#: tools/kg_query.py
+msgid "attention {value:g}"
+msgstr "atenção {value:g}"
+
+#: tools/kg_query.py
+msgid "decision: {line}"
+msgstr "decisão: {line}"
+
+#: tools/kg_query.py
+msgid "it is refuted and still live"
+msgstr "é refutada e segue viva"
+
+#: tools/kg_query.py
+msgid "the decision itself is due for review"
+msgstr "a própria decisão venceu a revisão"
+
+#: tools/kg_query.py
+msgid "the history of a decision: what it replaced, what replaced it, what refutes it and what it rests on, with the status of each"
+msgstr "a história de uma decisão: o que ela substituiu, o que a substituiu, o que a refuta e em que ela se apoia, com o status de cada um"
+
+#: tools/kg_query.py
+msgid "the live decisions to revisit, by attention: the version they were pinned to changed, what they rest on is due, they are due themselves, or they are contested"
+msgstr "as decisões vivas a revisitar, pela atenção: a versão que fixaram mudou, aquilo em que se apoiam venceu, elas mesmas venceram, ou são contestadas"
+
+#: tools/kg_query.py
+msgid "what it rests on is due for a re-check"
+msgstr "aquilo em que ela se apoia venceu a reconferência"
+
+#: tools/kg_query.py
+msgid "· {n} decision(s) to revisit on {date}; {m} wait for an event (reverify_on)"
+msgstr "· {n} decisão(ões) a revisitar em {date}; {m} esperam um evento (reverify_on)"
+
+#: tools/kg_query.py
+msgid "· {n} decision(s) have a cadence but no verified_at, so they never come due: {ids}"
+msgstr "· {n} decisão(ões) têm cadência mas não verified_at, e por isso nunca vencem: {ids}"
+
+#: tools/kg_validate.py
+msgid "Copy the passage again as it is in the file, or retire the node if the passage is gone."
+msgstr "Copie o trecho de novo como está no arquivo, ou aposente o nó se o trecho sumiu."
+
+#: tools/kg_validate.py
+msgid "Point the locator to where the passage is now (lines from 0 as boundaries in text, rows and columns from 1 in csv), or fix the scheme."
+msgstr "Aponte o locator para onde o trecho está agora (linhas a partir de 0, como fronteiras, em text; linhas e colunas a partir de 1 em csv), ou corrija o scheme."
+
+#: tools/kg_validate.py
+msgid "Read the source again and record the new hash, or cite the commit that has the version that was read."
+msgstr "Leia a fonte de novo e registre o hash novo, ou cite o commit que tem a versão que foi lida."
+
+#: tools/kg_validate.py
+msgid "The exact text of the node's provenance.locator (scheme quote) does not appear in the file it names."
+msgstr "O texto exato do provenance.locator do nó (scheme quote) não aparece no arquivo que ele nomeia."
+
+#: tools/kg_validate.py
+msgid "The node's provenance.locator, read by its scheme, points to a line, a character, a row, a column or a node that the file it names does not have."
+msgstr "O provenance.locator do nó, lido pelo scheme, aponta uma linha, um caractere, uma linha ou coluna de CSV, ou um nó que o arquivo nomeado não tem."
+
+#: tools/kg_validate.py
+msgid "The provenance.sha256 of the node differs from the hash of the file it names: the source changed after it was read."
+msgstr "O provenance.sha256 do nó difere do hash do arquivo que ele nomeia: a fonte mudou depois de lida."
+
+#: tools/kg_trace.py
+msgid "pages go with projection"
+msgstr "páginas vão com projection"
+
+#: tools/kg_trace.py
+msgid "read a file of another repository that a URL names, in the commit of the URL: the graph of projection_of, or the provenance.source of check"
+msgstr "lê um arquivo de outro repositório que uma URL nomeia, no commit da URL: o grafo do projection_of, ou o provenance.source do check"
+
+#: tools/kg_query.py
+msgid "--decision and --revisit are different questions: ask one at a time"
+msgstr "--decision e --revisit são perguntas diferentes: faça uma de cada vez"
+
+#: tools/kg_query.py
+msgid "--decision and --revisit do not combine with --around, --text, --semantic or --chain"
+msgstr "--decision e --revisit não se combinam com --around, --text, --semantic nem --chain"
+
+#: tools/kg_trace.py
+msgid "· {judged} source(s) read by scheme or sha256: {ok} ok, {failed} failed ({sha} sha256 checked); not judged (counted): {form} form only, {absolute} URL with no --with, {missing} source not found, {malformed} malformed scheme, locator or hash, {other} other"
+msgstr "· {judged} fonte(s) lida(s) pelo scheme ou pelo sha256: {ok} ok, {failed} com falha ({sha} sha256 conferido(s)); não julgado (contado): {form} só pela forma, {absolute} URL sem --with, {missing} fonte não achada, {malformed} scheme, locator ou hash malformado, {other} outro(s)"
+
+#: tools/kg_query.py
+msgid "  [now {status} at the head of the clone]"
+msgstr "  [agora {status} na ponta do clone]"
+
+#: tools/kg_query.py
+msgid "--with goes with --chain, --decision or --revisit"
+msgstr "--with vai com --chain, --decision ou --revisit"
+
+#: tools/kg_query.py
+msgid "with --chain, --decision or --revisit, read the graph of another repository that a provenance.source URL names, at the commit of the URL: the URL prefix before the commit, and the local folder of that repository (repeatable)"
+msgstr "com --chain, --decision ou --revisit, lê o grafo de outro repositório que uma URL do provenance.source nomeia, no commit da URL: o prefixo da URL antes do commit e a pasta local desse repositório (repetível)"
+
+#: tools/kg_query.py
+msgid "· {decision}: what it rests on changed upstream since the pinned commit: {support} was {pinned}, now {head}"
+msgstr "· {decision}: aquilo em que ela se apoia mudou na origem desde o commit fixado: {support} era {pinned}, agora {head}"
+
+#: tools/kg_query.py
+msgid "· {n} support(s) are outside the corpus and were not judged ({why}): {ids}"
+msgstr "· {n} apoio(s) estão fora do corpus e não foram julgados ({why}): {ids}"
+
+#: tools/kg_trace.py
+msgid "FILE MISSING  {ref}"
+msgstr "ARQUIVO AUSENTE  {ref}"
+
+#: tools/kg_query.py
+msgid "{changed}: the pinned node is no longer in {source}"
+msgstr "{changed}: o nó fixado não está mais em {source}"
+
+#: tools/kg_query.py
+msgid "· {n} pinned support(s) could not be checked ({why}): {ids}"
+msgstr "· {n} apoio(s) fixado(s) não puderam ser conferidos ({why}): {ids}"
+
+#: tools/kg_query.py
+msgid "the version it was pinned to has changed"
+msgstr "a versão que ela fixou mudou"
+
+#: tools/kg_query.py
+msgid "{changed}: {pin} {recorded} is now {current}"
+msgstr "{changed}: o {pin} {recorded} agora é {current}"
+
+#: tools/kg_query.py
+msgid "unreadable"
+msgstr "ilegível"
+
+#: tools/kg_trace.py
+msgid "UNREADABLE  {ref}  {code}"
+msgstr "ILEGÍVEL  {ref}  {code}"
+
+#: tools/kg_trace.py
+msgid "NOT FOUND  {ref}"
+msgstr "NÃO ACHADO  {ref}"
+
+#: tools/kg_trace.py
+msgid "NO CANONICAL FORM  {ref}"
+msgstr "SEM FORMA CANÔNICA  {ref}"
+
+#: tools/kg_validate.py
+msgid "two map keys are the same text once their surrogate pairs are combined"
+msgstr "duas chaves do mapa viram o mesmo texto quando os pares de surrogates se combinam"
+
+#: tools/kg_trace.py
+msgid "digest takes FILE#ID"
+msgstr "digest recebe ARQUIVO#ID"
+
+#: tools/kg_validate.py
+msgid "The provenance.node_sha256 of the node differs from the canonical hash of the node it cites: that node changed after it was read."
+msgstr "O provenance.node_sha256 do nó difere do hash canônico do nó que ele cita: esse nó mudou depois de lido."
+
+#: tools/kg_validate.py
+msgid "Read the cited node again and record its new hash (kg_trace.py digest FILE#ID), or cite the commit that has the version that was read."
+msgstr "Leia o nó citado de novo e registre o hash novo (kg_trace.py digest ARQUIVO#ID), ou cite o commit que tem a versão que foi lida."
+
+#: tools/kg_trace.py
+msgid "{path} is outside the root"
+msgstr "{path} está fora da raiz"
+
+#: tools/kg_query.py
+msgid "--where filters the node queries and --revisit, not --decision or --chain"
+msgstr "o --where filtra as consultas de nós e o --revisit, não o --decision nem o --chain"
+
+#: tools/kg_query.py
+msgid "--where takes at most {max} conditions"
+msgstr "o --where aceita no máximo {max} condições"
+
+#: tools/kg_query.py
+msgid "--where {item}: the key is empty or has an empty part"
+msgstr "--where {item}: a chave está vazia ou tem uma parte vazia"
+
+#: tools/kg_query.py
+msgid "--where {item}: write KEY=VALUE"
+msgstr "--where {item}: escreva CHAVE=VALOR"
+
+#: tools/kg_query.py
+msgid "KEY=VALUE"
+msgstr "CHAVE=VALOR"
+
+#: tools/kg_query.py
+msgid "· only the decisions where {where}"
+msgstr "· só as decisões em que {where}"
+
+#: tools/kg_query.py
+msgid "· only the nodes where {where}"
+msgstr "· só os nós em que {where}"
+
+#: tools/kg_query.py
+msgid "--group-by counts every node the filters find: it does not combine with --semantic or --cursor"
+msgstr "--group-by conta todos os nós que os filtros acham: não combina com --semantic nem com --cursor"
+
+#: tools/kg_query.py
+msgid "--group-by counts the node queries, not --decision, --chain or --revisit"
+msgstr "--group-by conta as consultas de nós, não --decision, --chain nem --revisit"
+
+#: tools/kg_query.py
+msgid "· {total} node(s) in {graphs} graph(s), in {groups} group(s) by {fields}"
+msgstr "· {total} nó(s) em {graphs} grafo(s), em {groups} grupo(s) por {fields}"
+
+#: tools/kg_query.py
+msgid "--count-distinct and --min-count count the groups of --group-by: give it too"
+msgstr "--count-distinct e --min-count contam os grupos do --group-by: dê ele também"
+
+#: tools/kg_query.py
+msgid "--edges counts edges: it does not combine with {flags}; filter the edges with --where (edge_type=…, from.status=…)"
+msgstr "--edges conta arestas: não combina com {flags}; filtre as arestas com --where (edge_type=…, from.status=…)"
+
+#: tools/kg_query.py
+msgid "--group-by counts every edge the filters find: it does not combine with --cursor"
+msgstr "--group-by conta todas as arestas que os filtros acham: não combina com --cursor"
+
+#: tools/kg_query.py
+msgid "--min-count must be an integer from 1"
+msgstr "--min-count tem de ser um inteiro a partir de 1"
+
+#: tools/kg_query.py
+msgid "with --group-by, count the distinct values of the field in each group instead of the rows (repeatable: the distinct combinations); null does not count"
+msgstr "com --group-by, conta os valores distintos do campo em cada grupo em vez das linhas (repetível: as combinações distintas); o null não conta"
+
+#: tools/kg_query.py
+msgid "with --group-by, keep only the groups with a count from N"
+msgstr "com --group-by, deixa só os grupos com contagem a partir de N"
+
+#: tools/kg_query.py
+msgid "{flag} takes at most {max} fields"
+msgstr "{flag} aceita no máximo {max} campos"
+
+#: tools/kg_query.py
+msgid "{flag} {item}: the edge field is edge_type, scope, file, meta.<key>, or from.<field> and to.<field> (id, file, found, node_type, status, plane, layer, owner, an x_* field or provenance.<key>)"
+msgstr "{flag} {item}: o campo de aresta é edge_type, scope, file, meta.<chave>, ou from.<campo> e to.<campo> (id, file, found, node_type, status, plane, layer, owner, um campo x_* ou provenance.<chave>)"
+
+#: tools/kg_query.py
+msgid "{flag} {item}: the field is repeated"
+msgstr "{flag} {item}: o campo está repetido"
+
+#: tools/kg_query.py
+msgid "· only the edges where {where}"
+msgstr "· só as arestas em que {where}"
+
+#: tools/kg_query.py
+msgid "· only the groups with a count from {n}"
+msgstr "· só os grupos com contagem a partir de {n}"
+
+#: tools/kg_query.py
+msgid "· the count is of distinct {fields}"
+msgstr "· a contagem é de {fields} distintos"
+
+#: tools/kg_query.py
+msgid "· {total} edge(s) in {graphs} graph(s)"
+msgstr "· {total} aresta(s) em {graphs} grafo(s)"
+
+#: tools/kg_query.py
+msgid "· {total} edge(s) in {graphs} graph(s), in {groups} group(s) by {fields}"
+msgstr "· {total} aresta(s) em {graphs} grafo(s), em {groups} grupo(s) por {fields}"
+
+#: packaging/npm/cli.mjs
+msgid "--corpus without a directory"
+msgstr "--corpus sem diretório"
+
+#: packaging/npm/cli.mjs
+msgid "ERROR"
+msgstr "ERRO"
+
+#: packaging/npm/cli.mjs
+msgid "WARNING"
+msgstr "AVISO"
+
+#: packaging/npm/cli.mjs
+msgid "unknown option: {option}"
+msgstr "opção desconhecida: {option}"
+
+#: packaging/npm/cli.mjs
+msgid "usage: kg-ssot-validate <file.kg.yaml|file.kg.json>... [--json] [--corpus DIR]"
+msgstr "uso: kg-ssot-validate <arquivo.kg.yaml|arquivo.kg.json>... [--json] [--corpus DIR]"
+
+#: tools/kg_query.py
+msgid "(the whole graph)"
+msgstr "(o grafo inteiro)"
+
+#: tools/kg_query.py
+msgid "  status of the origin {id}: {status}"
+msgstr "  status da origem {id}: {status}"
+
+#: tools/kg_query.py
+msgid "--as-of goes with --revisit or --due"
+msgstr "--as-of vai com --revisit ou --due"
+
+#: tools/kg_query.py
+msgid "--chain takes at most {max} ids"
+msgstr "o --chain aceita no máximo {max} ids"
+
+#: tools/kg_query.py
+msgid "--due orders from the most overdue: it does not combine with --sort impact or attention, or with --semantic"
+msgstr "o --due ordena do mais atrasado para o menos: não se combina com --sort impact ou attention, nem com --semantic"
+
+#: tools/kg_query.py
+msgid "--due, --has and --missing filter the node queries, not --decision, --chain or --revisit"
+msgstr "--due, --has e --missing filtram as consultas de nós, não --decision, --chain nem --revisit"
+
+#: tools/kg_query.py
+msgid "--has and --missing ask for opposite things about {fields}: no node has and lacks a field"
+msgstr "--has e --missing pedem o oposto sobre {fields}: nenhum nó tem e não tem um campo"
+
+#: tools/kg_query.py
+msgid "--where {item}: the degree is a count: use = and a whole number (degree.in.SUPPORTS=0)"
+msgstr "--where {item}: o grau é uma contagem: use = e um número inteiro (degree.in.SUPPORTS=0)"
+
+#: tools/kg_query.py
+msgid "--where {item}: the key is owner, an x_* field (x_raci.responsible), provenance.<key> or degree.in, degree.out or degree.total, with an optional edge type"
+msgstr "--where {item}: a chave é owner, um campo x_* (x_raci.responsible), provenance.<chave> ou degree.in, degree.out ou degree.total, com o tipo de aresta opcional"
+
+#: tools/kg_query.py
+msgid "Query a corpus of .kg.yaml and .kg.json graphs without judging them: list and filter nodes or edges, count them by group, walk the neighborhood, follow transmission chains and decisions, and find what is due."
+msgstr "Consulta um corpus de grafos .kg.yaml e .kg.json sem julgá-los: lista e filtra nós ou arestas, conta por grupo, percorre a vizinhança, segue cadeias de transmissão e decisões, e acha o que venceu."
+
+#: tools/kg_query.py
+msgid "[due {due_on}, {days} day(s) late]"
+msgstr "[venceu em {due_on}, {days} dia(s) de atraso]"
+
+#: tools/kg_query.py
+msgid "count and list edges instead of nodes (internal and external): --where and --group-by take edge_type, scope, file, meta.<key>, and from.<field> and to.<field> (id, file, found, node_type, status, plane, layer, owner, an x_* field or provenance.<key>), also with ^= and *=; without --group-by, prints kg-ssot.edges/1"
+msgstr "conta e lista arestas em vez de nós (internas e externas): --where e --group-by aceitam edge_type, scope, file, meta.<chave>, e from.<campo> e to.<campo> (id, file, found, node_type, status, plane, layer, owner, um campo x_* ou provenance.<chave>), também com ^= e *=; sem --group-by, imprime o kg-ssot.edges/1"
+
+#: tools/kg_query.py
+msgid "count the nodes the filters find, by the value of the field (repeatable, up to 5): file, node_type, status, plane, layer, owner, label, narrative, an x_* field (with a dot for a nested key), meta.<key> of the node's graph, provenance.<key>, or the degree (degree.in, degree.out, degree.total, with an optional edge type); prints kg-ssot.groups/2, every group, without pages"
+msgstr "conta os nós que os filtros acham, pelo valor do campo (repetível, até 5): file, node_type, status, plane, layer, owner, label, narrative, um campo x_* (com ponto para chave aninhada), meta.<chave> do grafo do nó, provenance.<chave>, ou o grau (degree.in, degree.out, degree.total, com o tipo de aresta opcional); imprime o kg-ssot.groups/2, com todos os grupos, sem página"
+
+#: tools/kg_query.py
+msgid "only the nodes that have the field, any field, with a dot for a nested key (repeatable, up to 10); null counts as lacking it, and empty text and 0 count as having it"
+msgstr "só os nós que têm o campo, qualquer campo, com ponto para chave aninhada (repetível, até 10); null conta como faltar, e o texto vazio e o 0 contam como ter"
+
+#: tools/kg_query.py
+msgid "only the nodes that lack the field, or have it as null (repeatable, up to 10)"
+msgstr "só os nós a que falta o campo, ou que o têm como null (repetível, até 10)"
+
+#: tools/kg_query.py
+msgid "only the nodes where the key has the value (repeatable, all of them): owner, an x_* field, with a dot for a nested key (x_raci.responsible), provenance.<key>, or the degree derived from the internal edges of its own graph (degree.in, degree.out, degree.total, degree.in.SUPPORTS=0 for no internal edge of a type); KEY^=VALUE starts with and KEY*=VALUE contains, case-sensitive, text only; with --revisit, its decisions"
+msgstr "só os nós em que a chave tem o valor (repetível, todas valendo): owner, um campo x_*, com ponto para uma chave aninhada (x_raci.responsible), provenance.<chave>, ou o grau derivado das arestas internas do próprio grafo (degree.in, degree.out, degree.total, degree.in.SUPPORTS=0 para nenhuma aresta interna de um tipo); CHAVE^=VALOR começa com e CHAVE*=VALOR contém, distinguindo maiúsculas, só em texto; com --revisit, as decisões dele"
+
+#: tools/kg_query.py
+msgid "the batch stopped at {n} paths: ask this id in a smaller batch"
+msgstr "o lote parou em {n} caminhos: peça este id num lote menor"
+
+#: tools/kg_query.py
+msgid "the nodes of any type whose verified_at plus reverify_every is due by --as-of (default: today), the most overdue first, each with due_on and days_late; the sum is that of kg_validate --due, which also reports the profiles (x_term, x_mirror, x_doc_cycle)"
+msgstr "os nós de qualquer tipo cujo verified_at mais reverify_every venceu até o --as-of (o padrão é hoje), do mais atrasado para o menos, cada um com due_on e days_late; a conta é a do kg_validate --due, que também relata os perfis (x_term, x_mirror, x_doc_cycle)"
+
+#: tools/kg_query.py
+msgid "the transmission chain from the node back to its origin: the weakest link and the origin's strength, as separate axes, with a strict and a lenient grade; repeatable, up to 50 ids: more than one prints kg-ssot.chains/1, one chain per id, with the status of the origin"
+msgstr "a cadeia de transmissão do nó até a origem: o elo mais fraco e a força da origem, em eixos separados, com um grau estrito e um leniente; repetível, até 50 ids: mais de um imprime o kg-ssot.chains/1, uma cadeia por id, com o status da origem"
+
+#: tools/kg_query.py
+msgid "with --revisit or --due, the date that counts as today"
+msgstr "com --revisit ou --due, a data que conta como hoje"
+
+#: tools/kg_query.py
+msgid "{field}: the edge type {type} does not exist in the internal edges of the corpus, so it counts 0"
+msgstr "{field}: o tipo de aresta {type} não existe nas arestas internas do corpus, e por isso conta 0"
+
+#: tools/kg_query.py
+msgid "{flag} {item}: the degree is derived, not a field of the node: use --where degree.in=0"
+msgstr "{flag} {item}: o grau é derivado, não é campo do nó: use --where degree.in=0"
+
+#: tools/kg_query.py
+msgid "{flag} {item}: the field is empty or has an empty part"
+msgstr "{flag} {item}: o campo está vazio ou tem uma parte vazia"
+
+#: tools/kg_query.py
+msgid "{flag} {item}: the field is file, node_type, status, plane, layer, owner, label, narrative, an x_* field (x_raci.responsible), provenance.<key>, meta.<key>, or degree.in, degree.out or degree.total, with an optional edge type"
+msgstr "{flag} {item}: o campo é file, node_type, status, plane, layer, owner, label, narrative, um campo x_* (x_raci.responsible), provenance.<chave>, meta.<chave>, ou degree.in, degree.out ou degree.total, com o tipo de aresta opcional"
+
+#: tools/kg_query.py
+msgid "{n} node(s) have reverify_every without a readable verified_at, so they never come due: kg_validate --due lists them"
+msgstr "{n} nó(s) têm reverify_every sem verified_at legível, e por isso nunca vencem: o kg_validate --due os lista"
+
+#: tools/kg_query.py
+msgid "· only the nodes due by {as_of}, the most overdue first"
+msgstr "· só os nós vencidos até {as_of}, do mais atrasado para o menos"
+
+#: tools/kg_query.py
+msgid "· only the nodes that have {fields}"
+msgstr "· só os nós que têm {fields}"
+
+#: tools/kg_query.py
+msgid "· only the nodes that lack {fields}"
+msgstr "· só os nós a que falta {fields}"
+
+#: tools/kg_query.py
+msgid "· {done} of {n} chain(s) projected"
+msgstr "· {done} de {n} cadeia(s) projetada(s)"
+
+#: tools/kg_query.py
+msgid "--where {item}: {char} is not an operator: write KEY=VALUE, KEY^=VALUE or KEY*=VALUE"
+msgstr "--where {item}: {char} não é um operador: escreva CHAVE=VALOR, CHAVE^=VALOR ou CHAVE*=VALOR"
+
+#: tools/kg_query.py
+msgid "--where {field}: the edge type {type} does not exist in the internal edges of the corpus, and --revisit has no way to warn"
+msgstr "--where {field}: o tipo de aresta {type} não existe nas arestas internas do corpus, e o --revisit não tem como avisar"
+
+#: tools/kg_query.py
+msgid "{flag} {field}: no node of the corpus has this field with a value; check the spelling"
+msgstr "{flag} {field}: nenhum nó do corpus tem este campo com valor; confira a grafia"
+
+msgid "the degree counts only the internal edges of each node's own graph; an edge from another graph does not count: see --edges --where scope=external"
+msgstr "o grau conta só as arestas internas do grafo de cada nó; a aresta vinda de outro grafo não conta: veja --edges --where scope=external"
+
+msgid "--due takes no date: give the date with --as-of YYYY-MM-DD"
+msgstr "--due não recebe data: dê a data com --as-of AAAA-MM-DD"

@@ -64,7 +64,7 @@ Each code is a stable slug per layer, and the metaschema checks its shape.
 |---|---|---|
 | parse | `parse.<reason>` | `parse.yaml-error`, `parse.duplicate-key`, `parse.empty-document`, `parse.not-single-document`, `parse.root-not-mapping` |
 | form | `form.<kind>.<scope>.<field>` | `form.required.node.label`, `form.enum.node.node_type`, `form.range.node.impact`, `form.pattern.edge.to`, `form.type.node.item` |
-| integrity | `integrity.<rule>` | `integrity.duplicate-id`, `integrity.dangling-from`, `integrity.dangling-to`, `integrity.dangling-trigger`, `integrity.orphan-node` (MUST); `integrity.testimony-in-prod`, `integrity.verified-before-fact`, `integrity.untraced-decision`, `integrity.refutes-unreconciled`, and the five `integrity.criterion-*` and `integrity.measured-*` codes of v4.12 (SHOULD) |
+| integrity | `integrity.<rule>` | `integrity.duplicate-id`, `integrity.dangling-from`, `integrity.dangling-to`, `integrity.dangling-trigger`, `integrity.orphan-node` (MUST); `integrity.testimony-in-prod`, `integrity.verified-before-fact`, `integrity.untraced-decision`, `integrity.refutes-unreconciled`, the five `integrity.criterion-*` and `integrity.measured-*` codes of v4.12, and `integrity.term-notation-duplicate` of v4.14 (SHOULD) |
 | yaml | `yaml.<rule>` | `yaml.forbidden-key-on` (MUST), `yaml.unquoted-date` (SHOULD) |
 | semantic | `semantic.<rule>` | `semantic.contradiction` (MUST); `semantic.supersedes-unreconciled`, `semantic.answered-question-open`, `semantic.decision-done-dev`, `semantic.stale-missing`, `semantic.stale-old`, `semantic.review-overdue`, `semantic.testimony-unmarked`, and the `semantic.domain-*` codes of the domain layer (SHOULD), only in `optional/` |
 
@@ -90,7 +90,7 @@ What v4 changed in severity, and what it added:
 | `form.unknown-key.<scope>.<key>` (a key outside the grammar and without `x_`, at the top level, in meta, in a node, or in an edge) | SHOULD | **MUST** |
 | `form.pattern.<scope>.key` (a name that is not a slug, without `x_`) | SHOULD | **MUST** (with `x_`, still SHOULD) |
 | `form.pattern.node.provenance.source` (a placeholder `source`: whitespace only, `desconhecida`, `unknown`, `n/a`, `none`, `null`, `sem fonte`, `tbd`, hyphens, an em dash, `?`...) | — | **MUST** (an empty value still gives `form.range`) |
-| `form.pattern.node.provenance.method` (not in the form `'<class>: <detail>'`, with the class one of `medição` (measurement), `leitura` (reading), `juízes` (judges), `derivado` (derived), or `testemunho` (testimony)) | — | SHOULD (MUST in v5) |
+| `form.pattern.node.provenance.method` (not in the form `'<class>: <detail>'`, with the class one of `measurement`, `reading`, `judges`, `derived`, or `testimony`, or, since v4.16, their Portuguese aliases `medição`, `leitura`, `juízes`, `derivado`, `testemunho`) | — | SHOULD (MUST in v5) |
 | `form.unknown-key.node.provenance.<key>` (an unknown key inside `provenance`) | SHOULD | SHOULD |
 
 v4.1 adds four SHOULD warnings (no verdict changes; `latest/form/unanchored/` and `latest/integrity/coherence/`).
@@ -99,7 +99,7 @@ The three `integrity.*` codes cross fields or edges, so the reader computes them
 | Code | When it warns |
 |---|---|
 | `form.required.node.verified_against` | a `claim` with `verified_at` and without `verified_against`: a stamp with no target (the other node types already anchor themselves through another field) |
-| `integrity.testimony-in-prod` | a PROD node whose basis is testimony (`evidence_class: testimony` or a `method` of class `testemunho`) |
+| `integrity.testimony-in-prod` | a PROD node whose basis is testimony (`evidence_class: testimony` or a `method` of class `testimony` or its alias `testemunho`) |
 | `integrity.verified-before-fact` | `verified_at` earlier than `valid_from`, compared at the granularity of the shorter one (`YYYY`, `YYYY-MM`, `YYYY-MM-DD`); a date outside these forms is not compared |
 | `integrity.untraced-decision` | a `decision` that is neither `superseded` nor `refuted`, with no `trace`, no `provenance`, and no outgoing `TRACES_TO` edge |
 
@@ -239,6 +239,11 @@ v4.13 adds `role` to the `x_questionnaire` profile, in the SHOULD (`latest/form/
 tell those apart from a questionnaire item. Another value warns as
 `form.enum.node.x_questionnaire.role`, and nothing that passed fails.
 
+v4.14 adds `scheme` to the `x_term` profile (a slug; without it, the scheme is the graph) and the warning
+`integrity.term-notation-duplicate` (`latest/integrity/term/`): two live terms (status neither `superseded` nor
+`refuted`) with the same `notation` in the same scheme, between nodes of the same graph. The notation compares exactly.
+The corpus as a whole and the codes in prose belong to `kg_vocab.py lint`, which is not part of the suite.
+
 The same code can be MUST in one case and SHOULD in another, because severity belongs to the case, not to the code.
 
 ## Folders
@@ -263,7 +268,7 @@ Nothing gets ahead of an open decision.
 **Today's score.** The reference reader passes 100% of `latest/`: 438 cases against contract v4, 32 of them
 `.kg.json`. The groups from the v4 draft moved from `proposals/` to `latest/form/` (`provenance-required`,
 `placeholder-source`, `unknown-key`, `method-vocabulary`, `should-remains`), and the cases inherited from v3 whose
-verdict v4 changes became `bad-*` cases. Every case uses a canonical `method` (`medição: caso de conformidade`), so
+verdict v4 changes became `bad-*` cases. Every case uses a valid `method` (`medição: caso de conformidade`, the Portuguese alias), so
 the vocabulary warning shows up only where a case asks for it. `proposals/` is empty.
 
 ## Run

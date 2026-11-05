@@ -1,4 +1,4 @@
-<!-- translation-of: ADOPTING.md sha256:26887e82f5729581 -->
+<!-- translation-of: ADOPTING.md sha256:e8a07ae248c974cf -->
 # Adotar o contrato KG-SSOT
 
 [English](ADOPTING.md) | **Português (Brasil)**
@@ -24,7 +24,7 @@ A lista está em [`spec/release.json`](spec/release.json):
 - o servidor MCP de referência (`tools/kg_mcp.py`), para um modelo julgar e gravar grafos pelo contrato, por stdio ou
   HTTP local;
 - o exportador de proveniência para PROV-O em JSON-LD (`tools/kg_prov_export.py`);
-- as dependências fixadas (`tools/requirements.txt`: Python 3.11 ou mais com PyYAML e jsonschema). Cada arquivo traz o
+- as dependências fixadas (`tools/requirements.txt`: Python 3.12 ou mais com PyYAML e jsonschema). Cada arquivo traz o
   sha256, que o pip confere ao instalar; o `--require-hashes` faz a instalação falhar se um dia o arquivo perder os
   hashes;
 - a receita do pacote PyPI (`packaging/python/`): o script de build, o README do cadastro e as ferramentas de build
@@ -61,7 +61,9 @@ O adotante usa só `update` e `check`.
 > no carimbo do adotante. Nada mais muda: as tags antigas seguem existindo, e o próximo update só troca a string do
 > `--tag`.
 
-O repositório público é `https://github.com/marciocar/kg-ssot`: cada commit dele é uma release, com a tag. A
+O repositório público é `https://github.com/marciocar/kg-ssot`: cada commit dele é uma release, com a tag. Ele tem
+história própria, então uma tag aponta lá para um commit diferente do repositório de desenvolvimento, com os arquivos
+iguais byte a byte; o commit do carimbo do vendor é o do repositório público. A
 primeira vez, clone-o fora do seu repo e rode o vendor a partir da raiz do seu repo (o adotante):
 
 ```bash
@@ -87,8 +89,11 @@ As tags publicadas estão em `git ls-remote --tags https://github.com/marciocar/
   - um diretório sem carimbo, porque nunca apaga um diretório alheio;
   - um vendor que diverge do carimbo, a menos que venha `--force`. Isso evita que uma edição local suma em
     silêncio.
-- **Perfil mínimo:** quem só roda o gate e o check pode trazer o perfil `gate` com `--profile gate`. São 12 arquivos:
-  o contrato (MUST e SHOULD), o `release.json`, o leitor, o gate, o vendor, o módulo de língua e o catálogo dele
+- **Perfil mínimo:** quem só roda o gate e o check pode trazer o perfil `gate` com `--profile gate`. São 17 arquivos:
+  o contrato (MUST e SHOULD), o `release.json`, o leitor, o gate, o vendor, o check do trace com o módulo de consulta
+  que ele importa e o schema da saída dele (`tools/kg_trace.py`, `tools/kg_query.py` e `spec/trace.schema.json`, desde
+  a 4.25.1), o módulo vetorial que a consulta importa só para o `--semantic` e os requirements fixados dele (`tools/kg_vector.py` e
+  `tools/requirements-vector.txt`, desde a 4.26.0), o módulo de língua e o catálogo dele
   (`tools/kg_i18n.py` e `locale/pt_BR/LC_MESSAGES/kg-ssot.po`), o `requirements.txt`, o guia de adoção em inglês
   (`ADOPTING.md`), a `LICENSE` e o `NOTICE`. A suíte de conformidade fica de fora, e por isso o `kg_conformance.py` e o
   `spec/conformance/README.md` que este guia cita não vêm. O carimbo registra o perfil, o `check` confere só o que ele
@@ -232,7 +237,7 @@ jobs:
           python3 -I -B vendor/kg-ssot/tools/kg_gate.py
 ```
 
-Em outro CI, o passo é o mesmo: Python 3.11 ou mais, as dependências fixadas com `--require-hashes` e os dois comandos.
+Em outro CI, o passo é o mesmo: Python 3.12 ou mais, as dependências fixadas com `--require-hashes` e os dois comandos.
 
 **`check`** reprova (rc 1) quando um arquivo do vendor foi editado, apagado ou acrescentado. Isso inclui
 bytecode num `__pycache__`, que trocaria o leitor sem mudar a fonte, e symlink. Os scripts do kit não gravam
@@ -291,7 +296,11 @@ Sobre `--update`:
   - uma entrada da release não cobre nenhum arquivo, ou um membro da tag não é arquivo regular;
   - o carimbo está ausente, ilegível ou fora do formato;
   - no `update`: o destino não é um vendor, ou é um vendor editado sem `--force`, ou faltou `--source` dentro
-    de um vendor.
+    de um vendor, ou o `--ref` não nomeia um commit do `--source`.
+
+Desde a 4.24, o vendor trazido pelo `update --ref` (a bancada antes da tag) não é uma release: o `check` e o
+`kg_gate.py` dão **rc 1** nele sem o `--allow-unreleased`, e o gate nunca grava a base a partir de um. Deixe essa
+opção no comando da bancada, nunca no CI que guarda as suas releases.
 
 ## 4. Atualizar a tag
 
@@ -333,6 +342,148 @@ update de novo"). O segundo `update`, já com o kit novo, grava o arquivo sem pr
 `git add`, o `check --index` confirma que o índice guarda os bytes da release. Outra saída é rodar o update uma vez
 só, pelo clone da tag (`../kg-ssot/tools/kg_vendor.py update --tag kg-ssot-v4.8.1 --dest vendor/kg-ssot`). Uma regra
 própria para o vendor no `.gitattributes` da raiz (`vendor/kg-ssot/** -text`) continua valendo e pode ficar.
+
+Da `kg-ssot-v4.42.0` para a `kg-ssot-v4.43.0`, nada muda para um grafo ou um gate: o contrato (v4.18) e os vereditos
+são os mesmos, e a consulta que já funcionava imprime o mesmo `kg-ssot.query/1`. O `kg_query --due` é novo e imprime o
+`kg-ssot.query/2` (os campos `due_on` e `days_late`); o `--has`, o `--missing`, o grau e os operadores `^=` e `*=` no
+`--where`, e o `label` e a `narrative` no `--group-by` também são novos. O `--chain` repetido é novo, com uma saída nova, o
+`kg-ssot.chains/1`; um `--chain` só imprime o `kg-ssot.chain/1`, como antes. Quem repetia o `--chain` recebia só o último
+id, e agora recebe todos. A chave do `--where` que ainda termina em `^ * $ ! < > ~ |` depois de lido o operador respondia 0 e
+agora dá rc 2, e a ferramenta do MCP com `edges` não aceita mais `open`, `in_narrative` nem `narrative`.
+
+Da `kg-ssot-v4.41.0` para a `kg-ssot-v4.42.0`, nada muda para um grafo ou um gate: o contrato (v4.18) e os vereditos
+são os mesmos, e o `kg-ssot.query/1` não muda. O `kg_query --edges`, o `--count-distinct` e o `--min-count` são novos,
+com uma saída nova, o `kg-ssot.edges/1`. A saída agrupada passa do `kg-ssot.groups/1` ao `kg-ssot.groups/2` (os campos
+`subject` e `counted`); quem confere o `schema_version` deve aceitar o `/2`.
+
+Da `kg-ssot-v4.40.2` para a `kg-ssot-v4.41.0`, nada muda para um grafo ou um gate: o contrato (v4.18) e os vereditos
+são os mesmos, e o `kg-ssot.query/1` não muda. O `kg_query --group-by` e o `group_by` da ferramenta `kg_query` do MCP
+são novos, com uma saída nova, o `kg-ssot.groups/1` (`spec/groups.schema.json`).
+
+Da `kg-ssot-v4.40.1` para a `kg-ssot-v4.40.2`, nada muda para um grafo ou um gate: o contrato (v4.18), os schemas e
+os vereditos são os mesmos. O manual e o exemplo de vocabulário são novos: os termos do exemplo passam a `confirmed`,
+com `provenance`, e o manual mostra o `--fields owner` para a fila de cada dono.
+
+Da `kg-ssot-v4.40.0` para a `kg-ssot-v4.40.1`, nada muda para um grafo ou um gate: o contrato (v4.18), os schemas e
+os vereditos são os mesmos. O README, as descrições dos pacotes e o `--help` do `kg-query --revisit` são novos.
+
+Da `kg-ssot-v4.39.1` para a `kg-ssot-v4.40.0`, o contrato não muda (v4.18) e nenhum veredito muda. Duas saídas JSON
+sobem de versão de schema, porque um schema fechado ganhou valores: `kg-ssot.revisit/2` (o motivo `pin-changed`, com
+os campos dele, e os motivos `pin_malformed`, `pin_source_missing` e `pin_unchecked` em `unresolved`) e `kg-ssot.digest/2`
+(`file_missing`, `unreadable` para o arquivo não UTF-8, e o `node_sha256` amarrado ao `ok`). Quem confere o
+`schema_version` deve aceitar o `/2`. No texto do `digest`, o arquivo ausente sai `ARQUIVO AUSENTE` e não para mais o
+lote com rc 2.
+
+Da `kg-ssot-v4.39.0` para a `kg-ssot-v4.39.1`, o contrato não muda (v4.18) e nenhum veredito muda. No JSON do
+`kg-trace digest`, o grafo que não parseia sai `unreadable`, com um `code`, em vez de `not_found`, e a linha de texto
+diz `ILEGÍVEL ARQUIVO#ID CÓDIGO` em vez de `NÃO ACHADO`. Quem valida contra o schema da 4.39.0, ou trata o `status` num
+`switch` exaustivo, precisa aceitar o valor e o campo novos.
+
+Da `kg-ssot-v4.38.0` para a `kg-ssot-v4.39.0`, o contrato não muda (v4.18) e nenhum veredito muda. O JSON da consulta
+ganha `query.where`, e o do revisit ganha `where`, só quando o `--where` foi pedido.
+
+Da `kg-ssot-v4.37.0` para a `kg-ssot-v4.38.0` (contrato v4.18), nenhum veredito muda num grafo existente:
+o `provenance.node_sha256` é opcional e só alerta quando presente. A identidade do contrato muda, então o gate
+passa com o aviso `· identity`. O `kg_query --revisit` passa a devolver `upstream_changed`, e cada item de
+`unresolved` traz um `reason`: quem lê o JSON ganha uma chave nova e um campo novo.
+
+Da `kg-ssot-v4.36.0` para a `kg-ssot-v4.37.0` (contrato v4.17), nenhum veredito muda num grafo existente: os campos
+novos (`provenance.scheme` e `provenance.sha256`) são opcionais e só alertam quando presentes, então a
+dívida SHOULD fica igual. A identidade do contrato muda, então o gate passa com o aviso `· identity`, e o `--update`
+pode vir depois. O `kg_trace check` lê a fonte pelo esquema e pelo hash só nos nós que os declaram; um grafo que não
+declara nenhum dos dois não vê falha nova.
+
+Da `kg-ssot-v4.35.0` para a `kg-ssot-v4.36.0`, nada muda no contrato nem no veredito do gate: a versão acrescenta o
+`kg_query --sort attention`, o `--decision` e o `--revisit`, que só rodam se você os chamar.
+
+Da `kg-ssot-v4.34.0` para a `kg-ssot-v4.35.0`, nada muda no contrato nem no veredito do gate, mas o **piso do Python
+agora é 3.12**: um CI que ainda fixa o 3.11 precisa ir para o 3.12 ou mais antes do update. O `kg_trace check` pode
+agora reprovar um `provenance.locator` em JSON Pointer que não resolve; se os seus grafos têm esses locators, rode-o
+antes do update. O `kg_trace.py projection` é novo e só roda se você o chamar.
+
+Da `kg-ssot-v4.33.0` para a `kg-ssot-v4.34.0`, nada muda no contrato nem no gate: só a saída do `kg_query --chain`
+muda, como descreve o changelog.
+
+Da `kg-ssot-v4.32.0` para a `kg-ssot-v4.33.0`, nada muda no contrato nem no gate: a release acrescenta o
+`kg_query --chain`, e nenhum veredito nem a identidade mudam.
+
+Da `kg-ssot-v4.31.1` para a `kg-ssot-v4.32.0` (contrato v4.16), nenhum veredito muda num grafo existente: entram as
+classes em inglês de `provenance.method`, e as em português seguem aceitas sem aviso. A identidade do contrato muda,
+então o gate passa com o aviso `· identity`, e o `--update` pode vir depois. Um grafo que já escrevia `reading:` ou
+outra classe em inglês perde o aviso `form.pattern.node.provenance.method`, e a dívida SHOULD cai. Exceção: um nó PROD cujo method já começa com `testimony:` troca o aviso
+`form.pattern.node.provenance.method` por `integrity.testimony-in-prod`; essa dívida sobe e o gate reprova. Leve o nó
+para DEV, ou registre a mudança com `kg_gate.py --update --accept-regression "<motivo>"`.
+
+Da `kg-ssot-v4.31.0` para a `kg-ssot-v4.31.1`, nada muda para o adotante: só muda o `zensical.toml`, a configuração do
+site de documentação.
+
+Da `kg-ssot-v4.30.0` para a `kg-ssot-v4.31.0`, nada muda no gate nem nas ferramentas vendorizadas: a release
+acrescenta `tools/kg_site.py`, `tools/requirements-site.txt` e `zensical.toml`, que o `kg_vendor.py` traz junto e que
+nenhuma ferramenta do gate lê. A demo em `docs/demo/` sai só no repositório público e no site (a lista nova
+`mirror_only` do `spec/release.json`), e o vendor não cresce com o GIF dela.
+
+Da `kg-ssot-v4.29.1` para a `kg-ssot-v4.30.0`, nada muda no gate nem nas ferramentas vendorizadas: a release
+acrescenta `skills/kg-ssot/` e `.claude-plugin/`, que o `kg_vendor.py` traz junto e que nenhuma ferramenta lê.
+
+Da `kg-ssot-v4.29.0` para a `kg-ssot-v4.29.1`, nada muda num grafo válido: uma ponta de aresta que não é id de nó
+válido nem referência externa (entrada que o contrato recusa) vai agora para o RDF como literal, e não como IRI quebrada.
+
+Da `kg-ssot-v4.28.0` para a `kg-ssot-v4.29.0`, o contrato fica no v4.15, e o gate e o validador não mudam. O perfil
+completo traz um arquivo novo, o `tools/requirements-rdf.txt` (rdflib, com hash), para quem quer ler a exportação PROV
+em ferramentas RDF; o perfil `gate` não muda. O `kg_prov_export.py` ganha `--full`, que exporta o documento inteiro;
+sem ele, e com `--edges`, a saída é byte a byte a mesma.
+
+Da `kg-ssot-v4.27.0` para a `kg-ssot-v4.28.0`, o contrato fica no v4.15, e o gate e o validador não mudam. O
+`kg_prov_export.py` ganha `--edges`, desligado por padrão: sem ele, a saída é byte a byte a mesma.
+
+Da `kg-ssot-v4.26.0` para a `kg-ssot-v4.27.0`, o contrato vai ao v4.15 e só amplia: nada que passava reprova, e o
+gate não pede `--update` (mostra o aviso de identidade, porque os bytes do schema mudam). Uma ponta externa
+`<caminho>#<id>` pode começar por uma pasta com ponto (`.github/x.kg.yaml#ID`), nas duas pontas da aresta; `./` e
+`../` seguem reprovando. Quem usa o armazém git: ele passa a ler os grafos rastreados em pasta com ponto ao conferir a
+ponta externa. O `kg_trace.py check` sai com rc 3 quando não lê nenhum grafo: um script que trata como entrada
+quebrada todo rc diferente de 0 e 1 precisa aceitar o 3 como "corpus vazio", e, se o seu CI embrulha o check noutra
+ferramenta, atualize essa ferramenta antes.
+
+Da `kg-ssot-v4.25.1` para a `kg-ssot-v4.26.0`, o contrato não muda (segue o v4.14), e o gate não pede `--update`.
+Nada muda a menos que você queira a busca por sentido: instale o `tools/requirements-vector.txt` com
+`--require-hashes` (ou `pip install "kg-ssot[vector]"`), rode o `kg_vector.py fetch` uma vez e o
+`kg_vector.py index --root .` com os mesmos `--exclude` da consulta, e chame `kg_query --text <termo> --semantic
+"<pergunta>"`. Sem o extra, o `--semantic` sai com rc 3, para um script cair no `--text` e dizer isso. O cache
+`.kg-ssot/vector/` vem com o próprio `.gitignore`. Quem vendoriza o perfil `gate` recebe 17 arquivos no próximo
+`update`. O `kg_query`, o `kg_diff` e o `kg_migrate` passam a escrever UTF-8 para arquivo ou pipe também no Windows.
+
+Da `kg-ssot-v4.25.0` para a `kg-ssot-v4.25.1`, o contrato não muda (segue o v4.14), e o gate não pede `--update`. O
+JSON do `kg_trace.py check` ganha `resolved_targets`, com o `path` onde cada trace resolveu e o `kind` (`file` ou
+`dir`); o campo é aditivo, e quem lê a saída da 4.25.0 segue funcionando. Quem vendoriza o perfil `gate` recebe 15
+arquivos no próximo `update`: o `tools/kg_trace.py`, o `tools/kg_query.py` e o `spec/trace.schema.json` vêm junto, e o
+check do trace roda a partir do vendor mínimo.
+
+Da `kg-ssot-v4.24.0` para a `kg-ssot-v4.25.0`, o contrato não muda (segue o v4.14), e o gate não pede `--update`. O
+`kg_trace.py check --root .` confere o `trace:` de cada nó contra os arquivos do repositório e aponta
+`integrity.trace-target-missing`; ele julga só o que parece caminho do repositório e conta o resto à parte. Se os seus
+grafos ancoram numa pasta de fora do repositório, declare-a com `--external-root <prefixo>`. Para rodar no CI, ponha
+`python3 -I -B vendor/kg-ssot/tools/kg_trace.py check --root .` ao lado do gate.
+
+Da `kg-ssot-v4.23.0` para a `kg-ssot-v4.24.0`, o contrato não muda (segue o v4.14), e o gate não pede `--update`. O
+`kg_vendor.py update --ref <commit>` traz um commit que ainda não é release, para a bancada antes da tag; o `check` e
+o `kg_gate.py` dão rc 1 nesse vendor sem o `--allow-unreleased`, e o gate nunca grava a base a partir de um. Se você
+roda a bancada, passe a opção só no comando dela; o seu CI, sem ela, segue recusando o vendor de bancada.
+
+Da `kg-ssot-v4.22.0` para a `kg-ssot-v4.23.0`, o contrato vai ao v4.14, e só o nível SHOULD muda: nada que passava
+reprova, e o gate registra a identidade nova do contrato sem pedir `--update` enquanto nenhum veredito muda (medido nos
+185 grafos do core antes da tag). O que você pode ver e fazer:
+
+- O `x_term` ganha o `scheme`, o vocabulário a que o termo pertence (um slug; sem ele, o grafo, de nome `meta.id`).
+  Dois termos vivos com a mesma `notation` no mesmo esquema alertam como `integrity.term-notation-duplicate`.
+- Para dar nome legível aos seus códigos curtos (`A7`, `O1`, `r16`), escreva um nó com `x_term` por código: o código é
+  a `notation`, o nome é o `pref`, e o `scheme` é a família de códigos. O id do nó fica como está.
+- O `kg_vocab.py lint` confere os códigos escritos nos labels e nas narrativas. Comece pela catraca, para os códigos
+  que existem não travarem e os novos nascerem com nome:
+  `python3 -I -B vendor/kg-ssot/tools/kg_vocab.py lint --root . --baseline .kg-ssot/vocab-lint.json --update`, depois o
+  mesmo sem `--update` no CI. Declare um sistema de códigos de fora com `--external soc2='CC[0-9]+'`. A regex padrão
+  não pega `REGRA N`, `SAC-N` nem ids de nó, que têm mecanismo próprio; o `--pattern` a troca.
+- O `kg_query.py --text` agora compara sem acento e se expande pelo vocabulário; um script que contava com a busca
+  sensível a maiúscula, ou com o zero de uma grafia sem acento, vê mais resultados.
 
 Da `kg-ssot-v4.21.1` para a `kg-ssot-v4.22.0`, o contrato vai ao v4.13, e só o nível SHOULD muda: nada que passava
 reprova, e o gate registra a identidade nova do contrato sem pedir `--update` enquanto nenhum veredito muda (medido nos
@@ -687,6 +838,8 @@ O que muda no v4:
   `medição: <o que foi medido>; não reverificado na migração` (decisão do mantenedor em 2026-10-09).
   A prosa interna do adotante (um `docs/*.md` escrito por alguém do time) é `testemunho`, não `leitura`: é o relato
   de quem a escreveu, e assim o radar mostra quais `confirmed` só têm prosa por trás.
+  Desde o contrato v4.16 os nomes canônicos das classes são em inglês (`measurement`, `reading`, `judges`, `derived`,
+  `testimony`); as cinco palavras em português acima seguem aceitas como alias, sem aviso.
   **Atenção:** se o seu CI cobra que grafo novo saia limpo também no SHOULD, este alerta já reprova lá no v4, e não só
   no v5. Ajuste antes os geradores que escrevem `provenance`.
 
@@ -738,7 +891,7 @@ O que fazer com um nó `confirmed` ou PROD **sem fonte recuperável**:
 - **o padrão é rebaixar** o `status` para `unverifiable`, que não exige `provenance`: o que não se rastreia não
   está confirmado;
 - **quando a origem é uma pessoa ou sessão recuperável**, a `provenance` aponta essa origem, com `method` de
-  `testemunho`, e o nó segue `confirmed`;
+  `testimony`, e o nó segue `confirmed`;
 - **nunca um placeholder** em `source`: ele reprova.
 
 Trocar o `status` de um nó é decisão sobre a verdade do grafo, e fica com quem é dono dele. A migração pode

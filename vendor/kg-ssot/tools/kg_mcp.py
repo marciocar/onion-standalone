@@ -138,7 +138,14 @@ TOOLS = {
                          "open nodes; around returns the neighborhood of a node (name#id, or the unique id) by depth, "
                          "edge type and direction. Each node comes with its outgoing and incoming edges and the other "
                          "end resolved to its label (local or external, and whether it exists). Pages by cursor: repeat "
-                         "with next_cursor until it comes back null."),
+                         "with next_cursor until it comes back null. group_by counts the nodes by field instead of "
+                         "listing them: use it for how many, per graph or per status. semantic orders by similarity to a question (needs "
+                         "the vector extra on the server); with text, both orders are fused by RRF. where also takes "
+                         "KEY^=VALUE (starts with) and KEY*=VALUE (contains), case-sensitive and on text only, and the "
+                         "degree counted from the internal edges of the node's own graph: degree.in.SUPPORTS=0 finds the "
+                         "nodes with no incoming internal SUPPORTS edge; a SUPPORTS from another graph is not counted, so "
+                         "to complete it list edges=true with where edge_type=SUPPORTS and scope=external. has and missing test whether any field is there, and null counts as missing. due=true "
+                         "lists what is overdue, the most overdue first. chain follows up to 50 ids back to their origin."),
         "inputSchema": {"type": "object", "additionalProperties": False,
                         "properties": {
                             "ids": {"type": "array", "items": {"type": "string", "maxLength": 200}, "maxItems": 200},
@@ -152,6 +159,9 @@ TOOLS = {
                             "text": {"type": "string", "maxLength": 500,
                                      "description": P_("words the label contains, all of them, case-insensitive")},
                             "in_narrative": {"type": "boolean"},
+                            "semantic": {"type": "string", "minLength": 1, "maxLength": 1000,
+                                         "description": P_("a question: orders the nodes by similarity to it (the "
+                                                           "vector extra); with text, fused by RRF")},
                             "open": {"type": "boolean", "description": P_("the queue of open nodes (status open)")},
                             "verified_before": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
                                                 "description": P_("no verified_at, or verified before the date")},
@@ -165,7 +175,60 @@ TOOLS = {
                             "cursor": {"type": "string", "maxLength": 12},
                             "narrative": {"type": "boolean", "description": P_("includes the narrative of each node")},
                             "fields": {"type": "array", "items": {"type": "string", "maxLength": 64}, "maxItems": 20,
-                                       "description": P_("node keys that go out in extra, as globs: x_*, owner")}}},
+                                       "description": P_("node keys that go out in extra, as globs: x_*, owner")},
+                            "where": {"type": "array", "maxItems": 10,
+                                      "items": {"type": "string", "pattern": "^[^=]+=", "maxLength": 300},
+                                      "description": P_("KEY=VALUE conditions, all of them: owner, an x_* field (a dot "
+                                                        "for a nested key), provenance.<key>, or the degree over internal "
+                                                        "edges: degree.in, degree.out or degree.total, with an optional edge type, and a "
+                                                        "whole number (degree.in.SUPPORTS=0); owner=<session> is that "
+                                                        "session's queue; with edges, the edge fields. KEY^=VALUE starts "
+                                                        "with and KEY*=VALUE contains: case-sensitive, and null, numbers "
+                                                        "and booleans never match")},
+                            "has": {"type": "array", "minItems": 1, "maxItems": 10,
+                                    "items": {"type": "string", "minLength": 1, "maxLength": 200},
+                                    "description": P_("only the nodes that have these fields, any field, with a dot for "
+                                                      "a nested key (provenance.source); null counts as lacking it, and "
+                                                      "empty text and 0 count as having it")},
+                            "missing": {"type": "array", "minItems": 1, "maxItems": 10,
+                                        "items": {"type": "string", "minLength": 1, "maxLength": 200},
+                                        "description": P_("only the nodes that lack these fields, or have them as null")},
+                            "due": {"type": "boolean",
+                                    "description": P_("only the nodes of any type whose verified_at plus reverify_every "
+                                                      "is due, the most overdue first, each with due_on and days_late; "
+                                                      "does not combine with sort=impact or semantic")},
+                            "as_of": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                                      "description": P_("with due, the date that counts as today")},
+                            "chain": {"type": "array", "minItems": 1, "items": {"type": "string", "maxLength": 300},
+                                      "description": P_("the transmission chain from each id (name#id, or the unique id) "
+                                                        "back to its origin, up to 50 ids, by the edge types in "
+                                                        "edge_types (default TRACES_TO): one id gives kg-ssot.chain/1, "
+                                                        "more give kg-ssot.chains/1, one chain per id with the status "
+                                                        "of the origin. Takes only edge_types")},
+                            "group_by": {"type": "array", "minItems": 1, "maxItems": 5, "uniqueItems": True,
+                                         "items": {"type": "string", "minLength": 1, "maxLength": 200},
+                                         "description": P_("count the nodes the filters find, by the value of each "
+                                                           "field, instead of listing them (kg-ssot.groups/2, every "
+                                                           "group, without pages): graph name as file, node_type, "
+                                                           "status, plane, layer, owner, label, narrative (with "
+                                                           "min_count 2, the nodes with the same text), an x_* field "
+                                                           "(with a dot for a nested key), provenance.<key>, meta.<key> "
+                                                           "or the degree (degree.in, degree.out, degree.total, with an "
+                                                           "optional edge type)")},
+                            "edges": {"type": "boolean",
+                                      "description": P_("count and list edges instead of nodes (internal and external); "
+                                                        "where and group_by then take edge_type, scope, file, "
+                                                        "meta.<key>, and from.<field> and to.<field> (id, file, found, "
+                                                        "node_type, status, plane, layer, owner, an x_* field or "
+                                                        "provenance.<key>), also with ^= and *= (from.id^=D_)")},
+                            "count_distinct": {"type": "array", "minItems": 1, "maxItems": 5, "uniqueItems": True,
+                                               "items": {"type": "string", "minLength": 1, "maxLength": 200},
+                                               "description": P_("with group_by, count the distinct values (or "
+                                                                 "combinations) of these fields in each group; null "
+                                                                 "does not count")},
+                            "min_count": {"type": "integer", "minimum": 1,
+                                          "description": P_("with group_by, keep only the groups with a count from "
+                                                            "this")}}},
         "needs_store": True, "writes": False},
     "kg_terms": {
         "description": P_("Resolves a domain term in the vocabulary of the store (the x_term profile, contract v4.11): "
@@ -267,7 +330,8 @@ def _spec_home():
 
 
 SPEC_HOME = _spec_home()
-EXAMPLE = SPEC_HOME / "spec" / "conformance" / "fixtures" / "latest" / "form" / "minimal" / "valid-minimal.kg.yaml"
+# o exemplo que o modelo copia, em inglês e com a classe canônica de method (v4.16); fora da suíte, que é dado de teste
+EXAMPLE = SPEC_HOME / "spec" / "examples" / "minimal.kg.yaml"
 
 
 def schema_help():
@@ -405,6 +469,22 @@ class Server:
         self.store, self.author, self.read_only, self.max_bytes = store, author, read_only, max_bytes
         self.store_error = store_error if store is None else None
         self.max_graphs = max_graphs
+
+    def semantic_ranker(self):
+        """O ordenador do semantic (kg_vector), carregado uma vez por processo; sem o extra ou o modelo, ToolError com o
+        que fazer, nunca uma resposta só por texto. O modelo vem de $KG_SSOT_MODEL_DIR (ou do cache padrão)."""
+        if getattr(self, "_ranker", None) is None:
+            if __package__:
+                from . import kg_vector
+            else:
+                import kg_vector
+            try:
+                self._ranker = kg_vector.Ranker(None)
+            except kg_vector.Unavailable as exc:  # o detalhe (com o caminho do servidor) fica no log, não no cliente
+                print(f"kg_mcp: semantic unavailable: {exc}", file=sys.stderr)
+                raise ToolError(P_("semantic is not available on this server: the vector extra or the model is "
+                                   "missing (the operator runs kg_vector.py fetch)")) from None
+        return self._ranker
 
     def default_context(self):
         """O contexto fora do perfil 'atrás de proxy': o armazém e o --author do processo, sem envelope."""
@@ -607,12 +687,65 @@ class Server:
             return {"name": args["name"], "history": store.history(args["name"])}, False
         if name == "kg_query":
             corpus = kg_query.Corpus()
-            for gname, text in store._texts():
+            for gname, text in store.list_texts():  # a consulta vê o que kg_list e kg_get veem
                 corpus.add(gname, text)
             before = args.get("verified_before")
             day = kg_validate.iso_date(before) if before is not None else None
             if before is not None and day is None:
                 raise ToolError(P_("verified_before {value}: the date is YYYY-MM-DD").format(value=repr(before)))
+            if args.get("edges"):
+                node_only = sorted(k for k in ("ids", "id_prefix", "node_type", "status", "plane", "layer", "text",
+                                               "in_narrative", "open", "verified_before", "around", "depth",
+                                               "edge_types", "direction", "sort", "semantic", "narrative", "fields",
+                                               "has", "missing", "due", "as_of", "chain")
+                                   if args.get(k) not in (None, False, [], "", 1, "both", "corpus")
+                                   or (k == "depth" and args.get(k) not in (None, 1))
+                                   or args.get(k) is True)  # True == 1 na lista acima: o flag ligado também é filtro de nó
+                if node_only:
+                    raise ToolError(P_("edges counts edges: it does not combine with {keys}; filter the edges with "
+                                       "where (edge_type=…, from.status=…)").format(keys=", ".join(node_only)))
+                if (args.get("count_distinct") or args.get("min_count") is not None) and not args.get("group_by"):
+                    raise ToolError(P_("count_distinct and min_count count the groups of group_by: give it too"))
+                if args.get("group_by") and args.get("cursor") is not None:
+                    raise ToolError(P_("group_by counts every edge the filters find: it does not combine with cursor"))
+                try:
+                    res = kg_query.edge_query(corpus, where=args.get("where", ()), file=args.get("graph"),
+                                              group_by=args.get("group_by", ()),
+                                              count_distinct=args.get("count_distinct", ()),
+                                              min_count=args.get("min_count"), limit=args.get("limit", 50),
+                                              cursor=args.get("cursor"), max_bytes=self.max_bytes)
+                except ValueError as exc:
+                    raise ToolError(str(exc)) from None
+                if "groups" in res and self.max_bytes is not None and \
+                        len(json.dumps(res["groups"], ensure_ascii=False)) > self.max_bytes:
+                    raise ToolError(P_("{n} groups do not fit in one answer: narrow the filters or group by fewer "
+                                       "fields").format(n=len(res["groups"])))
+                return res, False
+            if args.get("chain") is not None:
+                others = sorted(k for k in args if k not in ("chain", "edge_types"))
+                if others:
+                    raise ToolError(P_("chain follows the ids: it takes only edge_types, not {keys}").format(
+                        keys=", ".join(others)))
+                try:
+                    res = kg_query.chain_request(corpus, args["chain"], args.get("edge_types", ()))
+                except ValueError as exc:
+                    raise ToolError(str(exc)) from None
+                if self.max_bytes is not None and len(json.dumps(res, ensure_ascii=False)) > self.max_bytes:
+                    raise ToolError(P_("the chains do not fit in one answer: ask fewer ids"))
+                return res, False
+            if args.get("group_by") and (args.get("semantic") is not None or args.get("cursor") is not None):
+                raise ToolError(P_("group_by counts every node the filters find: it does not combine with semantic "
+                                   "or cursor"))
+            if args.get("as_of") is not None and not args.get("due"):  # a ferramenta não tem o --revisit que a recusa de lá cita
+                raise ToolError(P_("as_of goes with due"))
+            try:  # a mesma recusa da linha de comando, antes de carregar o modelo do semantic
+                kg_query.check_due(args.get("due", False), args.get("as_of"), args.get("sort", "corpus"),
+                                   args.get("semantic"))
+            except ValueError as exc:
+                raise ToolError(str(exc)) from None
+            ranker = None
+            if args.get("semantic") is not None:
+                ranker = self.semantic_ranker()
             try:
                 res = kg_query.query(corpus, ids=args.get("ids", ()), id_prefix=args.get("id_prefix"),
                                      node_type=args.get("node_type"), status=args.get("status"), plane=args.get("plane"),
@@ -622,13 +755,22 @@ class Server:
                                      edge_types=args.get("edge_types", ()), direction=args.get("direction", "both"),
                                      sort=args.get("sort", "corpus"), limit=args.get("limit", 50),
                                      cursor=args.get("cursor"), narrative=args.get("narrative", False),
-                                     fields=args.get("fields", ()), max_bytes=self.max_bytes)
+                                     fields=args.get("fields", ()), max_bytes=self.max_bytes,
+                                     semantic=args.get("semantic"), ranker=ranker, where=args.get("where", ()),
+                                     group_by=args.get("group_by", ()),
+                                     count_distinct=args.get("count_distinct", ()), min_count=args.get("min_count"),
+                                     due=args.get("due", False), as_of=args.get("as_of"), has=args.get("has", ()),
+                                     missing=args.get("missing", ()))
             except ValueError as exc:
                 raise ToolError(str(exc)) from None
+            if "groups" in res and self.max_bytes is not None and \
+                    len(json.dumps(res["groups"], ensure_ascii=False)) > self.max_bytes:  # os grupos não têm página
+                raise ToolError(P_("{n} groups do not fit in one answer: narrow the filters or group by fewer "
+                                   "fields").format(n=len(res["groups"])))
             return res, False
         if name == "kg_terms":
             corpus = kg_query.Corpus()
-            for gname, text in store._texts():
+            for gname, text in store.list_texts():  # a consulta vê o que kg_list e kg_get veem
                 corpus.add(gname, text)
             as_of = datetime.date.today()
             if args.get("as_of") is not None:

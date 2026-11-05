@@ -794,32 +794,88 @@ check_kg_radar_integrity() {
 #   mandado — `--freshness-tsv` — cobre 2 dos 13 casos, nasceria vendo 15% e DECLARANDO
 #   cobertura; (2) o kg-radar tem ZERO acesso a filesystem, e essa pureza é o que o faz
 #   rodar sob `env -i` (portabilidade medida no M3) — embutir I/O custaria a propriedade
-#   para cobrir menos. Toda a lógica (duas raízes, 3 classes não-julgáveis, guarda de
-#   vacuidade) vive em kg-trace-resolve.sh.
+#   para cobrir menos.
+#   DESDE 2026-10-24 QUEM JULGA É O PRODUTO: o `kg_trace.py check` do kg-ssot (4.25,
+#   `kg-ssot.trace/1`), que é a gramática do resolvedor da casa promovida — paridade medida na
+#   main: 2.501/2.501/0. O kg-trace.sh só traduz o JSON do produto para o TSV abaixo e mantém a
+#   guarda de vacuidade; sem o produto (vendor < 4.25, python3 ausente) a regra DECLARA que não
+#   julgou (SOFT), nunca cala.
+#   DESDE A 4.35.0 (2026-10-27) ELA SEGUE TAMBÉM O LOCATOR: o provenance.locator em JSON Pointer
+#   (#/a/b) dentro do .json que a fonte do nó nomeia (integrity.trace-locator-missing|-unreadable).
+#   É a parte genérica que a REGRA 111 fazia por conta própria (o token que some do JSON com o
+#   arquivo presente). HARD no core, SOFT no derivado no 1º ciclo. E o rc 1 do produto sem achado
+#   traduzido vira ENTRADA-QUEBRADA: antes da tradução do locator, ele saía com TSV vazio e calava.
+#   DESDE A 4.37.0 (2026-10-28) ELA LÊ O `schemes` DO PRODUTO: a falha do provenance.scheme ou do
+#   provenance.sha256 sai com o nó e o código (integrity.trace-sha256-mismatch, -locator-out-of-range,
+#   -quote-missing), HARD no core e SOFT no derivado; o malformed, o missing_source e o unpinned do skipped
+#   saem SOFT. Teto: sem --with, a fonte por URL de outro repo não é julgada aqui (skipped absolute).
+#   Antes da tradução, a falha caía em ENTRADA-QUEBRADA sem nomear o nó.
+#   DESDE A 4.38.0 (2026-10-28, contrato v4.18): o provenance.node_sha256 (o hash JCS do nó citado, scheme
+#   kg-node) que não confere sai integrity.trace-node-sha256-mismatch com o nó, HARD no core e SOFT no
+#   derivado, com a cura própria (o digest do produto); o not_canonical do skipped sai no aviso SOFT.
 # ===========================================================================
 check_kg_trace_resolve() {
-  local helper="${SCRIPT_DIR}/kg-trace-resolve.sh"
+  local helper="${SCRIPT_DIR}/kg-trace.sh"
   [ -f "${helper}" ] || return 0
   if [ -n "${ONLY_PATH}" ]; then
     case "${ONLY_PATH}" in
-      *.kg.yaml|*/kg-trace-resolve.sh) : ;;
+      *.kg.yaml|*.kg.json|*.json|*/kg-trace.sh) : ;;   # .json: o alvo do locator (o token que sai do arquivo)
       *) return 0 ;;
     esac
   fi
-  local out g nid ntype target verdict
-  out="$(bash "${helper}" "${REPO_ROOT}" --format tsv 2>/dev/null || true)"
+  local out g nid ntype target verdict rc=0 err
+  err="$(mktemp)"
+  out="$(bash "${helper}" "${REPO_ROOT}" --format tsv 2>"${err}")" || rc=$?
+  if [ "${rc}" -eq 2 ]; then
+    # Sem o juiz não há veredito — e calar seria declarar verde. O rc 2 do helper é "produto ausente".
+    violation "SOFT" "${SCRIPT_DIR}/kg-trace.sh" \
+      "REGRA 55 (O \`trace:\` de um nó APONTA para alvo que EXISTE): [trace-resolve/NAO-JULGOU] o juiz é o kg_trace.py do vendor kg-ssot >= 4.25, e ele não rodou — ESTA REGRA NÃO VERIFICOU os traces. $(head -c 200 "${err}" | tr '\n' ' ')"
+    rm -f "${err}"; return
+  fi
+  rm -f "${err}"
   [ -n "${out}" ] || return 0
   while IFS=$'\t' read -r g nid ntype target verdict; do
     [ -n "${nid}" ] || continue
-    # VACUIDADE não é um nó com âncora quebrada — é o PARSER morto. Mensagem própria, senão o
-    # aviso sairia como "o nó PARSER aponta para (nenhum nó lido)", que confunde quem lê.
-    if [ "${verdict}" = "VACUIDADE" ]; then
-      violation "HARD" "${SCRIPT_DIR}/kg-trace-resolve.sh" \
-        "[trace-resolve/VACUIDADE] existe \`trace:\` no corpus e o parser não leu NADA — nem julgável, nem excluído. A guarda está cega: ela reportaria verde sem verificar coisa alguma (detalhe: bash .claude/validation/kg-trace-resolve.sh)"
-      continue
-    fi
+    case "${verdict}" in
+      VACUIDADE)
+        # Não é um nó com âncora quebrada — é o leitor que não leu NADA. Mensagem própria.
+        violation "HARD" "${SCRIPT_DIR}/kg-trace.sh" \
+          "[trace-resolve/VACUIDADE] existe \`trace:\` no corpus e o juiz não leu NADA — nem julgável, nem excluído. A guarda está cega: ela reportaria verde sem verificar coisa alguma (detalhe: bash .claude/validation/kg-trace.sh)"
+        continue ;;
+      ENTRADA-QUEBRADA|ILEGIVEL)
+        violation "HARD" "${REPO_ROOT}/${g}" \
+          "[trace-resolve/${verdict}] o kg_trace.py não leu ${g} ${target} — sem leitura não há veredito (detalhe: bash .claude/validation/kg-trace.sh)"
+        continue ;;
+      LOCATOR-MISSING|LOCATOR-ILEGIVEL)
+        # kg-ssot 4.35.0: o provenance.locator em JSON Pointer não resolve dentro do .json (o token que sumiu do
+        # arquivo de tokens, que até aqui só a REGRA 111 via). HARD no core; SOFT no derivado, no 1º ciclo, como
+        # a REGRA 111 era (os briefs e tokens dos adotantes ainda migram para grafo).
+        local _lsev="HARD" _lwhy; [ "${IS_DERIVED}" -eq 1 ] && _lsev="SOFT"
+        # o produto dá LOCATOR_MISSING também quando o ARQUIVO da fonte sumiu (achado 7 da passada adversarial)
+        if [ "${verdict}" = LOCATOR-ILEGIVEL ]; then _lwhy="o JSON não se lê (integrity.trace-locator-unreadable)"
+        elif [ -e "${REPO_ROOT}/${target%%#*}" ]; then _lwhy="a chave saiu do JSON? cite o ponteiro vivo (integrity.trace-locator-missing)"
+        else _lwhy="o arquivo da fonte ${target%%#*} não existe (integrity.trace-locator-missing)"; fi
+        violation "${_lsev}" "${REPO_ROOT}/${g}" \
+          "REGRA 55 (O \`trace:\` de um nó APONTA para alvo que EXISTE): [trace-resolve/${verdict}] ${nid}: o provenance.locator não resolve em '${target}' — ${_lwhy} (detalhe: bash .claude/validation/kg-trace.sh)"
+        continue ;;
+      SCHEME-FALHA:*)
+        # kg-ssot 4.37.0 (contrato v4.17): a fonte lida pelo provenance.scheme não tem o que o locator aponta, ou o
+        # provenance.sha256 não confere com os bytes dela. HARD no core; SOFT no derivado, como o locator.
+        # kg-ssot 4.38.0 (contrato v4.18): o provenance.node_sha256 é o hash do NÓ citado (JCS), não do arquivo, e a
+        # cura é outra: reler o nó e regravar o hash pelo digest do produto (nunca o sha256 do arquivo).
+        local _ssev="HARD" _scura; [ "${IS_DERIVED:-0}" -eq 1 ] && _ssev="SOFT"
+        _scura="a fonte mudou ou o locator saiu dela: releia a fonte e regrave o sha256 e o locator"
+        [ "${verdict}" != SCHEME-FALHA:integrity.trace-node-sha256-mismatch ] || _scura="o nó citado mudou: releia o nó e regrave o node_sha256 com python3 -I -B vendor/kg-ssot/tools/kg_trace.py digest <arquivo>#<id> (nó de outro repo: o digest lê a árvore, então rode-o sobre o arquivo do commit fixado no source)"  # a cura do node_sha256
+        violation "${_ssev}" "${REPO_ROOT}/${g}" \
+          "REGRA 55 (O \`trace:\` de um nó APONTA para alvo que EXISTE): [trace-resolve/SCHEME] ${nid}: a fonte não sustenta o que o nó declara em '${target}' — ${verdict#SCHEME-FALHA:} (${_scura}; detalhe: bash .claude/validation/kg-trace.sh)"
+        continue ;;
+      SCHEME-AVISO)
+        violation "SOFT" "${SCRIPT_DIR}/kg-trace.sh" \
+          "REGRA 55 (O \`trace:\` de um nó APONTA para alvo que EXISTE): [trace-resolve/SCHEME-AVISO] provenance.scheme ou sha256 declarados e NÃO julgados ${target} — malformed é scheme, locator ou hash fora da forma, missing_source é a fonte que não está no repo, unpinned é URL sem commit fixado lida pelo --with, not_canonical é o nó citado pelo node_sha256 que se repete ou não tem forma JCS (detalhe: bash .claude/validation/kg-trace.sh)"
+        continue ;;
+    esac
     violation "HARD" "${REPO_ROOT}/${g}" \
-      "[trace-resolve/${verdict}] ${nid} (${ntype}): \`trace:\` aponta para '${target}', que não existe — arquivo movido/renomeado? cite o caminho real (detalhe: bash .claude/validation/kg-trace-resolve.sh)"
+      "[trace-resolve/${verdict}] ${nid} (${ntype}): \`trace:\` aponta para '${target}', que não existe — arquivo movido/renomeado? cite o caminho real (detalhe: bash .claude/validation/kg-trace.sh)"
   done <<< "${out}"
 }
 
@@ -1063,7 +1119,7 @@ check_kg_backlog() {
 #   4 casos reais e contradiria a própria emenda.
 #   ESCOPO FECHADO, e é o que autoriza HARD com N=1: só julga run que DECLARA `ledger:` no
 #   frontmatter da SYNTHESIS. Repo sem nenhum (o adotante que nunca rodou /meta:kg-freshness)
-#   emite ISENÇÃO CONTADA. É a lição do vexame escrito em kg-trace-resolve.sh: aquela regra
+#   emite ISENÇÃO CONTADA. É a lição do vexame escrito no kg-trace-resolve.sh (removido em 2026-10-24): aquela regra
 #   varria TODOS os grafos e acusou 11 falsos no 1º adotante — "o CORE É O PIOR ORÁCULO DO QUE
 #   VIAJA". Aqui a superfície é fechada e conhecida.
 #   TETO DECLARADO: julga se o veredito virou ESCRITA no grafo, nunca se a medição estava
@@ -1421,6 +1477,7 @@ check_inventory_sync() {
 # ===========================================================================
 # REGRA 62 — Projeção GERADA em sincronia com a fonte (docs/backlog.md) [HARD]
 # previne: projeção gerada que envelhece calada — o item existe no grafo e some da superfície que as sessões leem
+# aplica-se: source
 #
 # Gatilho medido (2026-08-28, PR #700/#701): escrevi uma migalha de diário e não rodei o
 # `diary-index.sh`. A entrada existia no disco e NAO no index.md — o Tier-0 pointer que as
@@ -1436,8 +1493,12 @@ check_inventory_sync() {
 #
 # CORE-ONLY por desenho: um adotante não versiona docs/backlog.md nem o diário do core.
 # "O CORE É O PIOR ORÁCULO DO QUE VIAJA" — 11 falsos-positivos no 1o adotante ensinaram.
+# A PORTA standalone tem IS_DERIVED=0 e por isso a declaração `# aplica-se:` acima, medida em 2026-11-05: ela leva
+# o house-codes.tsv e o gerador, não os grafos de onde os termos vêm. O gerador saía rc 1 por esquema sem termo, e o
+# lint da porta reprovava uma projeção que ela não tem como regenerar. Ela recebe o arquivo pronto, do core.
 # ===========================================================================
 check_generated_projection_sync() {
+  _na_for_role && return 0
   [ "${IS_DERIVED}" -eq 1 ] && return 0
 
   # {arquivo rastreado | gerador | comando de regeneração p/ a mensagem}
@@ -1452,8 +1513,12 @@ check_generated_projection_sync() {
   #       para não ser.
   # Por isso Q_INDICE_DO_DIARIO_SEM_CATRACA segue ABERTO, com o gatilho refinado pelo que
   # se mediu, em vez de fechado por decreto. Ver o nó em guardas-revisao-2026-08.kg.yaml.
+  # O glossário da glosa (2026-10-23): as linhas `term` do house-codes.tsv são projeção dos x_term dos grafos
+  # (D_NOMES_NASCEM_CERTOS_NAS_TRES_CAMADAS_1023); o gerador regrava só o bloco entre os marcadores e mantém as
+  # linhas à mão. O hook não pode chamar o vendor (carga de milissegundos), por isso a projeção é versionada.
   local -a projections=(
     "docs/backlog.md|${SCRIPT_DIR}/kg-backlog-project.sh|/meta:backlog"
+    ".claude/validation/house-codes.tsv|${SCRIPT_DIR}/house-codes-gen.sh|bash .claude/validation/house-codes-gen.sh --write"
   )
 
   local row tracked gen fixcmd tmp
@@ -2603,16 +2668,18 @@ check_kg_edit_saw_confirmed() {
 # ===========================================================================
 check_kg_read_index_sync() {
   local idx="${REPO_ROOT}/docs/onion/kg-read-index.tsv"
-  local gen="${SCRIPT_DIR}/kg-trace-resolve.sh"
+  local gen="${SCRIPT_DIR}/kg-trace.sh"
   [ -f "${gen}" ] || return 0
-  if [ ! -f "${idx}" ]; then
-    violation "HARD" "docs/onion/kg-read-index.tsv" "REGRA 84 (Índice de leitura do KG em sincronia com os traces): índice AUSENTE — o hook da perna de leitura fica calado para o corpus inteiro. Gere: bash .claude/validation/kg-trace-resolve.sh . --emit-index > docs/onion/kg-read-index.tsv"
-    return
-  fi
+  # ⚠️ A AUSÊNCIA SÓ É JULGADA DEPOIS DO GERADOR (2026-10-24, troca para o `resolved_targets` da kg-ssot 4.25.1).
+  # Antes ela vinha primeiro, e o dia 1 do adotante passava só por acaso: o resolvedor antigo, sem grafo
+  # rastreado, imprimia "(nenhum .kg.yaml rastreado — nada a verificar)" no STDOUT com rc 0, e essa frase virava
+  # o índice do adotante. Com o produto, que não escreve prosa no stdout, o adotante nasceu sem índice e a regra
+  # deu HARD de AUSENTE num estado legítimo (adopter-shape (b) no CI). Agora: corpus sem trace de arquivo, sem
+  # índice ou com índice vazio, é SOFT; índice com linhas e gerador sem nenhuma é DIVERGÊNCIA, julgada abaixo.
   # ⚠️ O `2>/dev/null || true` DA 1a VERSAO COLAPSAVA DOIS MUNDOS, e o preco foi medido em 2026-09-24
   # adotando um repo novo: o gate do adotante BARROU O PRIMEIRO COMMIT dele por este HARD. A causa nao
   # era defeito nenhum do adotante — o corpus dele tem UM grafo (a semente da adocao) cujo `trace:` e
-  # PROSA, e prosa e LEGITIMA pelo contrato do proprio resolvedor (kg-trace-resolve.sh:33-34: "nao
+  # PROSA, e prosa e LEGITIMA pelo contrato do proprio resolvedor (o kg-trace-resolve.sh, removido em 2026-10-24; hoje o `not_path` do kg_trace.py, que julga a REGRA 55: "nao
   # parece caminho → nome solto, chave de config, comando, prosa. `trace:` aceita mais que arquivo").
   # Indice vazio ali e o estado NORMAL do dia 1, nao falha de ambiente.
   # E o gerador JA DISTINGUE os dois casos: sai 3 com "indice VAZIO (parser leu 0 nos com trace
@@ -2620,26 +2687,37 @@ check_kg_read_index_sync() {
   # Quem nao lia era esta guarda — ela jogava fora o rc E o stderr e chamava tudo de gerador quebrado.
   # E o modo-de-falha que a propria doutrina de adocao nomeia: gate que nasce reprovando o adotante no
   # dia 1 acaba DESLIGADO, e ai nenhuma regra vale.
-  local new_index gen_err gen_rc=0
+  local new_index gen_err gen_rc=0 _diverge=0
   gen_err="$(mktemp)"
   new_index="$(bash "${gen}" "${REPO_ROOT}" --emit-index 2>"${gen_err}")" || gen_rc=$?
   if [ -z "${new_index}" ]; then
     # `grep -F` com termo ASCII: o hook roda em locale C e acento nao casa classe multibyte (licao
     # `bancada-mede-no-locale-do-hook`). "VAZIO" e "resolv" bastam e sao ASCII.
-    if [ "${gen_rc}" -eq 3 ] && grep -qF 'VAZIO' "${gen_err}" && grep -qF 'resolv' "${gen_err}"; then
+    if [ "${gen_rc}" -eq 2 ] && { grep -qF 'kg_trace.py ausente' "${gen_err}" || grep -qF 'resolved_targets' "${gen_err}"; }; then
+      # Desde a kg-ssot 4.25.1 o gerador é o `resolved_targets` do PRODUTO. Vendor ausente (perfil `gate`) ou
+      # anterior à 4.25.1 (JSON sem o campo) não tem gerador, e isso é dito como não-julgado, nunca como defasado.
+      violation "SOFT" "docs/onion/kg-read-index.tsv" "REGRA 84 (Índice de leitura do KG em sincronia com os traces): [kg-read-index/NAO-JULGOU] o gerador é o \`resolved_targets\` do kg_trace.py do vendor kg-ssot >= 4.25.1, perfil completo, e ele está ausente ou é anterior — ESTA REGRA NÃO VERIFICOU o índice. Suba o vendor (/meta:adopt --update)."
+    elif [ "${gen_rc}" -eq 3 ] && grep -qF 'VAZIO' "${gen_err}" && grep -qF 'resolv' "${gen_err}" && [ -s "${idx}" ]; then
+      # O gerador não acha nenhum trace e o índice commitado tem linhas: não é o dia 1, é divergência (os traces
+      # sumiram, ou o commit é por pathspec e o índice do git é parcial). O veredito é o do diff, abaixo.
+      _diverge=1
+    elif [ "${gen_rc}" -eq 3 ] && grep -qF 'VAZIO' "${gen_err}" && grep -qF 'resolv' "${gen_err}"; then
       violation "SOFT" "docs/onion/kg-read-index.tsv" "REGRA 84 (Índice de leitura do KG em sincronia com os traces): [kg-read-index/CORPUS-SEM-TRACE-DE-ARQUIVO] o corpus nao tem NENHUM nó cujo \`trace:\` resolva para arquivo — índice vazio LEGÍTIMO (é o dia 1 de todo adotante: a semente da adoção tem trace em prosa, e prosa é válida). A perna de leitura nada tem a indexar ainda; ela liga sozinha quando o primeiro nó com trace de ARQUIVO nascer. Nada a corrigir."
     else
       violation "HARD" "docs/onion/kg-read-index.tsv" "REGRA 84 (Índice de leitura do KG em sincronia com os traces): o gerador devolveu vazio SEM declarar corpus-sem-trace (rc=${gen_rc}) — isto é falha de ambiente ou parser, não estado legítimo. NÃO regenere por cima (sobrescreveria o índice bom). stderr: $(head -c 200 "${gen_err}" | tr '\n' ' ')"
     fi
-    rm -f "${gen_err}"
-    return
+    [ "${_diverge}" -eq 1 ] || { rm -f "${gen_err}"; return; }
   fi
   rm -f "${gen_err}"
+  if [ ! -f "${idx}" ]; then
+    violation "HARD" "docs/onion/kg-read-index.tsv" "REGRA 84 (Índice de leitura do KG em sincronia com os traces): índice AUSENTE — o hook da perna de leitura fica calado para o corpus inteiro. Gere: bash .claude/validation/kg-trace.sh . --emit-index --out docs/onion/kg-read-index.tsv (escreve em temporário e só troca o índice com rc 0; redirecionar com > o esvaziaria antes de um erro)"
+    return
+  fi
   if ! printf '%s\n' "${new_index}" | LC_ALL=C diff -q - "${idx}" >/dev/null 2>&1; then
     # ⚠️ COMMIT COM PATHSPEC NÃO PODE SER JULGADO AQUI — sinal de campo de um adotante hub,
     # 2026-10-02, com causa VERIFICADA por ele: `git commit -- <pathspec>` monta um índice
     # TEMPORÁRIO só com os caminhos do pathspec. O hook roda o lint sob esse índice, e o
-    # `kg-trace-resolve.sh --emit-index` enumera o corpus por `git ls-files` — então todo `.kg.yaml`
+    # `kg-trace.sh --emit-index` enumera o corpus por `git ls-files` — então todo `.kg.yaml`
     # novo que ficou FORA do pathspec desaparece do corpus, o índice gerado fica menor que o
     # commitado, e a regra acusa DEFASADO. Ele mediu 4 de 4 tentativas reprovando com pathspec e
     # passando num commit único. O lint rodado à mão dava 0 HARD — ou seja, a guarda contradizia o
@@ -2663,7 +2741,7 @@ check_kg_read_index_sync() {
         violation "SOFT" "docs/onion/kg-read-index.tsv" "REGRA 84 (Índice de leitura do KG em sincronia com os traces): [kg-read-index/PATHSPEC-NAO-JULGAVEL] commit com pathspec usa índice TEMPORÁRIO (GIT_INDEX_FILE=${GIT_INDEX_FILE}), e o gerador enumera o corpus por \`git ls-files\` — um \`.kg.yaml\` novo fora do pathspec desaparece e o índice PODE parecer defasado sem estar. ESTA GUARDA NÃO VERIFICOU se há defeito — ela declara que NÃO PODE JULGAR aqui, e isso NÃO é \"sem divergência\". NÃO regenere sob este índice (encurtaria o índice bom): faça um commit ÚNICO, sem pathspec, que é onde o veredito vale."
         return ;;
     esac
-    violation "HARD" "docs/onion/kg-read-index.tsv" "REGRA 84 (Índice de leitura do KG em sincronia com os traces): índice DEFASADO vs os \`trace:\` do corpus — o hook de leitura está cego para os nós que faltam. Regenere: bash .claude/validation/kg-trace-resolve.sh . --emit-index > docs/onion/kg-read-index.tsv"
+    violation "HARD" "docs/onion/kg-read-index.tsv" "REGRA 84 (Índice de leitura do KG em sincronia com os traces): índice DEFASADO vs os \`trace:\` do corpus — o hook de leitura está cego para os nós que faltam. Regenere: bash .claude/validation/kg-trace.sh . --emit-index --out docs/onion/kg-read-index.tsv (escreve em temporário e só troca o índice com rc 0; redirecionar com > o esvaziaria antes de um erro)"
   fi
 }
 
@@ -4417,7 +4495,17 @@ ${_decl}"
         else
           violation "HARD" "${f#${REPO_ROOT}/}" "[vendor-scrub] nome da fonte privada de termos na superfície vendorizada (o termo não é impresso: o log do CI é público) — viaja p/ todo adotante; generalize. Para achar: a lista sai do modo --emit-declared do projection-safety.sh; case-a com grep -nioF contra ${f#${REPO_ROOT}/}"
         fi
-      done < <(grep -rilF -- "${term}" "${targets[@]}" 2>/dev/null | sort -u)
+      # `-I`: arquivo BINÁRIO (NUL que o GNU grep vê antes do casamento) fica fora da busca por SUBSTRING.
+      # MEDIDO 2026-10-27 (bancada da kg-ssot 4.31.0): um GIF de 837 KB vendorizado deu 1 HARD porque
+      # um termo privado de 3 letras aparecia POR ACASO nos bytes comprimidos — com -i, cada posição
+      # tem 8 grafias que casam, e a chance de colisão em ~800 mil posições é da ordem de 1. Acusação
+      # que o texto não sustenta é ruído, e a guarda que grita sem motivo é a que se desliga.
+      # Texto disfarçado de binário (SVG, JSON, HTML grande) NÃO tem NUL e continua coberto.
+      # TETO DECLARADO: texto legível DENTRO de binário (metadado EXIF/XMP, PDF sem compressão, .tar
+      # sem compressão, sqlite), texto com um NUL perdido e arquivo esparso não são vistos aqui — pede um
+      # passo PRÓPRIO de extração por formato, não substring em bytes crus. E o -I não é absoluto:
+      # binário SEM NUL, ou com o 1º NUL depois de MBs, ainda casa (passada adversarial, 2026-10-27).
+      done < <(grep -rilIF -- "${term}" "${targets[@]}" 2>/dev/null | sort -u)
     done <<< "${_list}"
   done
 
@@ -4950,13 +5038,50 @@ check_radar_staleness() {
   [ -f "${bl}" ] || return 0
   local stale_days="${RADAR_STALE_DAYS:-45}"
   local today_epoch; today_epoch=$(date +%s)
-  local axes=0 stale=0 axis="" lr=""
+  local axes=0 stale=0 axis="" lr="" nr="" has_nr=0 seen_lr=0 _t=""
+  # Eixo ABERTO E NUNCA RODADO (2026-10-26, abertura do E7 por decisão do maestro): até aqui o eixo sem
+  # data era pulado EM SILÊNCIO (o laço só contava linha com data) — medido: um eixo novo nascia invisível
+  # à regra. Agora cada eixo fecha na troca de `- id:` (ou no fim do arquivo): sem data, é SOFT nomeando o
+  # eixo, com o motivo declarado em `never_run:` quando há; data E `never_run:` juntos também é SOFT (o
+  # carimbo de nunca-rodado sobreviveu à 1ª rodada). Nunca HARD: eixo recém-aberto não é defeito do arquivo.
+  # Só o eixo DECLARADO nunca-rodado conta como legível: um arquivo cujos eixos perderam todos a data por
+  # erro de digitação (`lastrun:`) segue HARD "SEM eixos legíveis" (achado da passada adversarial).
+  _r65_flush() {
+    [ -n "${axis}" ] || return 0
+    if [ "${seen_lr}" -eq 0 ]; then
+      if [ "${has_nr}" -eq 1 ]; then
+        axes=$((axes+1))
+        violation "SOFT" "${bl}" "REGRA 65: eixo '${axis}' do radar de mundo NUNCA RODOU (declarado: ${nr}) — sem baseline não há percepção externa a cobrar pela idade; a 1ª rodada é do maestro: /meta:radar ${axis}"
+      else
+        violation "SOFT" "${bl}" "REGRA 65: eixo '${axis}' sem data de rodada e sem 'never_run:' declarado — a idade dele não é medida; declare 'never_run: <motivo>' ou rode /meta:radar ${axis}"
+      fi
+    elif [ "${has_nr}" -eq 1 ]; then
+      violation "SOFT" "${bl}" "REGRA 65: eixo '${axis}' tem data de rodada E 'never_run:' — o carimbo de nunca-rodado sobreviveu à rodada; remova o never_run"
+    fi
+    # `return 0` explícito: a função é chamada como comando solto sob `set -e`, e o rc dela não pode
+    # depender do último `violation` ou do `elif` que não casou (defesa; a morte medida na 1ª versão era
+    # outra, o `pinned_cc` abaixo).
+    return 0
+  }
   while IFS= read -r line; do
+    # linha de COMENTÁRIO não é chave: sem este corte, "# ... never_run: ..." ou "# last_run: ..." num
+    # comentário virava declaração (achado da passada adversarial, latente no arquivo vivo).
+    _t="${line#"${line%%[![:space:]]*}"}"
+    [ "${_t#\#}" = "${_t}" ] || continue
     case "${line}" in
-      *"- id: "*) axis="${line#*- id: }"; lr="" ;;
+      *"- id: "*) _r65_flush; axis="${line#*- id: }"; lr=""; nr=""; has_nr=0; seen_lr=0 ;;
+      *"never_run:"*)
+        has_nr=1
+        nr="${line#*never_run:}"; nr="${nr#"${nr%%[![:space:]]*}"}"
+        case "${nr}" in
+          \"*) nr="${nr#\"}"; nr="${nr%%\"*}" ;;     # entre aspas: o # de dentro é texto
+          \'*) nr="${nr#\'}"; nr="${nr%%\'*}" ;;
+          *)   nr="${nr%%#*}"; nr="${nr%"${nr##*[![:space:]]}"}" ;;
+        esac
+        [ -n "${nr}" ] || nr="(sem motivo)" ;;
       *"last_run: "*)
         lr="${line#*last_run: }"
-        axes=$((axes+1))
+        axes=$((axes+1)); seen_lr=1
         if ! grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' <<< "${lr}"; then
           violation "HARD" "${bl}" "REGRA 65: eixo '${axis}' com last_run ilegível ('${lr}') — baseline datada é o contrato; corrija ou remova o eixo"
           continue
@@ -4982,6 +5107,7 @@ check_radar_staleness() {
         ;;
     esac
   done < "${bl}"
+  _r65_flush
   if [ "${axes}" -eq 0 ]; then
     violation "HARD" "${bl}" "REGRA 65: arquivo de baselines presente mas SEM eixos legíveis — fail-loud, nunca conformidade por ausência"
   fi
@@ -4995,7 +5121,11 @@ check_radar_staleness() {
   # (pre-commit), a versão que importa é a do processo (CLAUDE_CODE_EXECPATH); e processo ≠ disco
   # é um 2º SOFT próprio, porque a cura é outra (reiniciar a sessão, não rodar o radar).
   local pinned_cc installed_cc disk_cc proc_cc exec_path
-  pinned_cc=$(grep -oE 'cc_version:[[:space:]]*"[0-9][0-9.]*"' "${bl}" | head -1 | grep -oE '[0-9][0-9.]*')
+  # `|| true` (medido 2026-10-26): sem `cc_version:` no arquivo o grep devolve 1, o pipefail propaga e o
+  # `set -e` MATAVA o lint aqui, depois de emitir os avisos de idade e antes do sumário. O arquivo vivo tem
+  # a chave e nunca disparou; toda fixture da bancada sem ela morria, e os casos que só olhavam a saída
+  # (o "silêncio" do eixo fresco) passavam mesmo assim.
+  pinned_cc=$(grep -oE 'cc_version:[[:space:]]*"[0-9][0-9.]*"' "${bl}" | head -1 | grep -oE '[0-9][0-9.]*' || true)
   exec_path="${ONION_CC_EXECPATH-${CLAUDE_CODE_EXECPATH:-}}"   # `-` e não `:-`: override DEFINIDO-vazio isola a bancada do vazamento da sessão
   [ -n "${exec_path}" ] && proc_cc=$(printf '%s' "${exec_path##*/}" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+' || true)
   if command -v "${ONION_CC_BIN:-claude}" >/dev/null 2>&1; then
@@ -5993,7 +6123,9 @@ check_adoption_graph_pin() {
   out="$(bash "${h}" "${REPO_ROOT}" --check 2>&1)" || rc=$?
   case "${rc}" in
     0) : ;;
-    1) violation "HARD" "docs/onion/graph/onion-adoption.kg.yaml" "${out#stamp-adoption-graph-pin: } — re-carimbe pelo escritor do pin: bash .claude/utils/kg/stamp-adoption-graph-pin.sh ." ;;
+    # se o escritor RECUSAR (rc 4: label ou narrative que ele não sabe refazer), re-rodá-lo recusa de novo; a mensagem diz
+    # o conserto à mão em vez de mandar o operador num laço (revisão adversarial do write-stamp, 2026-11-04, achado 8)
+    1) violation "HARD" "docs/onion/graph/onion-adoption.kg.yaml" "${out#stamp-adoption-graph-pin: } — re-carimbe pelo escritor do pin: bash .claude/utils/kg/stamp-adoption-graph-pin.sh . (se ele sair rc 4, RECUSADO, conserte à mão o label do ONION_INSTALLED como a mensagem dele pede e rode de novo)" ;;
     3) violation "SOFT" "docs/onion/graph/onion-adoption.kg.yaml" "${out#stamp-adoption-graph-pin: } — grave o x_pin com bash .claude/utils/kg/stamp-adoption-graph-pin.sh ." ;;
     *) violation "SOFT" "docs/onion/graph/onion-adoption.kg.yaml" "a guarda não pôde julgar (rc=${rc}): ${out:0:200}" ;;
   esac
@@ -6004,6 +6136,10 @@ check_adoption_graph_pin
 # ===========================================================================
 # REGRA 109 — CLAUDE.md não cresce sem tirar o equivalente ou citar um nó [HARD + SOFT]
 # previne: o arquivo que carrega em TODA sessão e compactação engordar sem ninguém decidir
+# aplica-se: source
+#   A PORTA tem CLAUDE.md próprio e curto, e a standalone tem IS_DERIVED=0: o teto é o número do CLAUDE.md do
+#   core, e o nó citado num `raise:` mora num grafo que não viaja. Medido em 2026-11-05: toda subida legítima do
+#   teto reprovava o lint da porta na publicação seguinte.
 #   DANO MEDIDO (2026-10-19): o CLAUDE.md do core foi de 17.041 B (2026-09-03) para 25.918 B (+52%) em ~20
 #   commits, depois do selo de 2026-09-25 que mandava medir antes de podar (D_PODA_INSTRUCTION_BLOAT_CLAUDE_MD_E_SKILLS);
 #   decisão do maestro de 2026-10-19: D_PODA_CATRACA_E_L2_DIRIGIDO_1019. Passar do `ceiling:` do baseline é HARD;
@@ -6011,6 +6147,7 @@ check_adoption_graph_pin
 #   Lógica em claude-md-size-check.sh; baseline em claude-md-size-ceiling.txt. Sem baseline, sem objeto.
 # ===========================================================================
 check_claude_md_size() {
+  _na_for_role && return 0
   local helper="${SCRIPT_DIR}/claude-md-size-check.sh"
   [ -f "${helper}" ] || return 0
   [ "${IS_DERIVED}" -eq 1 ] && return 0   # adotante/porta: o CLAUDE.md é do projeto dele, e o baseline não viaja
@@ -6074,6 +6211,172 @@ check_kb_index_counts() {
   return 0
 }
 check_kb_index_counts
+
+# ===========================================================================
+# REGRA 111 — Grafo do design-context: locator de token e ligação do brief [SOFT]
+# previne: o grafo do design-context citar um token que sumiu do JSON, ou o brief nascer sem ligação ao business-context
+#   DEFEITO MEDIDO (2026-10-27, laboratório da emenda F do estudo de setup de design da curadoria, um repo git
+#   por caso): o gate do contrato KG-SSOT pega a ligação QUEBRADA (integrity.dangling-external) e o arquivo
+#   de tokens que some (integrity.trace-target-missing) — por isso a integridade das ligações NÃO ganhou regra
+#   aqui. Sobraram dois buracos que só a vertical vê: o token citado só pelo grafo que some de dentro do JSON
+#   (kg_validate 0, kg_trace 0, lint de tokens 0) e o locator que aponta um GRUPO; e o brief SEM ligação
+#   nenhuma, que qualquer aresta interna tirava de órfão. A deriva do mesmo tipo medida pelo kg-ssot nos
+#   contextos dele: 2 de 6 ids citados no design-context não resolviam.
+#   1º CICLO = SOFT em todo papel: os briefs dos adotantes ainda não migraram para grafo, e o achado
+#   SEM-GRAFO é o aviso dessa migração. Sobe para HARD (`--strict`) quando os dois adotantes migrarem.
+#   rc 2 do helper é "não pude julgar" e sai SOFT nomeado — nunca verde calado.
+#   Lógica em design-context-check.sh + .py. DESDE A kg-ssot 4.35.0 (2026-10-27) o token que some do JSON é
+#   da REGRA 55 (o kg_trace check segue o locator em JSON Pointer, integrity.trace-locator-missing); aqui
+#   ficou só o que é de design: o destino ser token DTCG ($value), a forma do locator numa fonte de tokens,
+#   o arquivo .tokens que o produto não lê e a regra do brief.
+# ===========================================================================
+check_design_context_graph() {
+  local helper="${SCRIPT_DIR}/design-context-check.sh"
+  [ -f "${helper}" ] || return 0
+  if [ -n "${ONLY_PATH}" ]; then
+    case "${ONLY_PATH}" in
+      *design-context*|*/business-context/*.kg.yaml|*.tokens.json) : ;;
+      *) return 0 ;;
+    esac
+  fi
+  local _out _hrc=0 _err
+  _err="$(mktemp 2>/dev/null || echo /dev/null)"
+  if _out="$(bash "${helper}" "${REPO_ROOT}" --format tsv 2>"${_err}")"; then _hrc=0; else _hrc=$?; fi
+  if [ "${_hrc}" -ge 2 ] 2>/dev/null; then
+    violation "SOFT" "${helper}" "REGRA 111 (Grafo do design-context: locator de token e ligação do brief): a guarda NÃO RODOU (rc=${_hrc}: $(head -1 "${_err}" 2>/dev/null)) — isto não é aprovação"
+    [ "${_err}" = /dev/null ] || rm -f "${_err}"
+    return 0
+  fi
+  [ "${_err}" = /dev/null ] || rm -f "${_err}"
+  while IFS=$'\t' read -r _sev _code _path _msg; do
+    [ -n "${_path:-}" ] || continue
+    violation "${_sev:-SOFT}" "${REPO_ROOT}/${_path}" "REGRA 111 (Grafo do design-context: locator de token e ligação do brief): [${_code}] ${_msg}"
+  done <<< "${_out}"
+  return 0
+}
+check_design_context_graph
+
+# ===========================================================================
+# REGRA 112 — Página com projection_of cita ids que existem nos grafos dela [HARD + SOFT]
+# previne: a página de contexto que se declara projeção de grafos citar um id de nó que não existe mais
+#   DERIVA MEDIDA (2026-10-27): o kg-ssot mediu nos contextos dele 2 de 6 ids citados no design-context sem
+#   resolver, e promoveu o checador ao produto na 4.35.0 (`kg_trace.py projection`, `kg-ssot.projection/1`).
+#   No core, a 1ª medida, sobre o piloto do design (docs/design-context/brief.md, #1409), achou os 2 ids do
+#   business-context em `elsewhere`: o brief os cita e o projection_of não listava aquele grafo (curado).
+#   QUEM JULGA É O PRODUTO; o kg-projection.sh lê o rc e o JSON, nunca a prosa, e traduz para o TSV:
+#   HARD o id que não existe (integrity.projection-id-missing) e o grafo do projection_of não lido;
+#   SOFT a página sem nenhum id entre crases (`uncited`), o id em outro grafo, o grafo de outro repo não lido
+#   e o par --with sem clone ([PAR-SEM-CLONE]); o não fixado é HARD no core (--strict). No derivado, tudo SOFT no 1º ciclo, como a REGRA 111. rc 2 do helper (vendor anterior à
+#   4.35.0 com página para julgar, entrada quebrada, rc e JSON que discordam, raiz fora do git, o produto que
+#   julga 0 páginas com alguma no disco) é "não pude julgar" e sai SOFT nomeado, nunca verde calado. Repo sem
+#   nenhuma página com projection_of não é julgado, nem cobrado pelo juiz ausente.
+# ===========================================================================
+check_kg_projection() {
+  local helper="${SCRIPT_DIR}/kg-projection.sh"
+  [ -f "${helper}" ] || return 0
+  if [ -n "${ONLY_PATH}" ]; then
+    case "${ONLY_PATH}" in
+      *.md|*.kg.yaml|*.kg.json|*/kg-projection.sh) : ;;
+      *) return 0 ;;
+    esac
+  fi
+  local _out _hrc=0 _err _strict=()
+  _err="$(mktemp 2>/dev/null || echo /dev/null)"
+  # --strict no core: o grafo de outro repo lido fora do sha fixado (NAO-FIXADO) é HARD; no derivado, o 1º ciclo
+  # abaixo rebaixa tudo a SOFT. Os pares --with vêm do ambiente (ONION_KG_PROJECTION_WITH) e do members.yaml.
+  [ "${IS_DERIVED}" -eq 1 ] || _strict=(--strict)
+  if _out="$(bash "${helper}" "${REPO_ROOT}" --format tsv ${_strict[@]+"${_strict[@]}"} 2>"${_err}")"; then _hrc=0; else _hrc=$?; fi
+  # o aviso do par sem clone (o CI) não é "não pude julgar": sai SOFT nomeado, e a página segue FORA-DO-REPO
+  if [ "${_hrc}" -lt 2 ] 2>/dev/null && [ "${_err}" != /dev/null ]; then
+    while IFS= read -r _wl; do
+      violation "SOFT" "${helper}" "REGRA 112 (Página com projection_of cita ids que existem nos grafos dela): [PAR-SEM-CLONE] ${_wl#kg-projection: aviso: }"
+    done < <(grep '^kg-projection: aviso: ' "${_err}" 2>/dev/null || true)
+  fi
+  if [ "${_hrc}" -ge 2 ] 2>/dev/null; then
+    violation "SOFT" "${helper}" "REGRA 112 (Página com projection_of cita ids que existem nos grafos dela): [NAO-JULGOU] a guarda NÃO RODOU (rc=${_hrc}: $(head -1 "${_err}" 2>/dev/null)) — isto não é aprovação"
+    [ "${_err}" = /dev/null ] || rm -f "${_err}"
+    return 0
+  fi
+  [ "${_err}" = /dev/null ] || rm -f "${_err}"
+  while IFS=$'\t' read -r _sev _code _path _msg; do
+    [ -n "${_path:-}" ] || continue
+    [ "${_path}" = "-" ] && _path=".claude/validation/kg-projection.sh"
+    # 1º CICLO no derivado: SOFT, como a REGRA 111 e o locator da REGRA 55 (o /design:setup gera brief com
+    # projection_of nos adotantes, e eles ainda migram); HARD no core
+    [ "${IS_DERIVED}" -eq 1 ] && _sev="SOFT"
+    violation "${_sev:-SOFT}" "${REPO_ROOT}/${_path}" "REGRA 112 (Página com projection_of cita ids que existem nos grafos dela): [${_code}] ${_msg}"
+  done <<< "${_out}"
+  return 0
+}
+check_kg_projection
+
+# ─────────────────────────────────────────────────────────────────────────────
+# REGRA 113 — Sinal relayado a destino público só se commita revisado [HARD + SOFT]
+# previne: sinal de adotante entregue ao inbox de um repo PÚBLICO ser commitado verbatim, com o detalhe do projeto dele (cliente, pessoas, segredo, incidente), antes de a sessão do destino o revisar.
+#   DANO MEDIDO (2 casos em 3 dias, segurados só pela revisão do core, sem mecanismo): 2026-10-27/28, um sinal
+#   chegou ao inbox do core verbatim, com nome de cliente, plano, administradores, uma chave e achados de teste
+#   de invasão; 2026-10-29, uma resposta chegou numa v1 com incidente e exposição, e uma v2 que ainda permitia
+#   reconstruir o que importava. O carteiro (co-relay.sh) agora mede a visibilidade do destino, para sem
+#   --confirm-public e entrega o sinal com `reviewed_for_public: false` no frontmatter; esta regra barra o
+#   commit dele (o ÍNDICE, nunca a árvore: o untracked que o carteiro escreve não deixa o gate vermelho) até a
+#   sessão do destino revisar e gravar `true`. Lógica e teto (paráfrase, marca trocada sem reler, sinal fora
+#   do carteiro) em relay-public-review-check.sh. Sem índice git = SOFT NÃO-VERIFICADO.
+check_relay_public_review() {
+  local helper="${SCRIPT_DIR}/relay-public-review-check.sh"
+  [ -f "${helper}" ] || return 0
+  if [ -n "${ONLY_PATH}" ]; then
+    case "${ONLY_PATH}" in */docs/evolution/inbox/*|*/relay-public-review-check.sh) : ;; *) return 0 ;; esac
+  fi
+  local _R="REGRA 113 (Sinal relayado a destino público só se commita revisado)"
+  local _repo="${ONION_RELAY_REVIEW_REPO:-${REPO_ROOT}}"   # troca o repo julgado (bancada: o dispatcher sobre um índice de mktemp)
+  local _out _hrc=0 _err _sev _code _path _msg
+  _err="$(mktemp 2>/dev/null || echo /dev/null)"
+  if _out="$(LC_ALL=C bash "${helper}" "${_repo}" --format tsv 2>"${_err}")"; then _hrc=0; else _hrc=$?; fi
+  while IFS=$'\t' read -r _sev _code _path _msg; do
+    [ -n "${_code:-}" ] || continue
+    violation "${_sev:-HARD}" "${_repo}/${_path}" "${_R}: [${_code}] ${_msg}"
+  done <<< "${_out}"
+  if [ "${_hrc}" -eq 3 ]; then
+    violation "SOFT" "${helper}" "${_R}: [NAO-VERIFICADO] sem índice git — os sinais do inbox não foram julgados; isto não é aprovação"
+  elif [ "${_hrc}" -ne 0 ]; then
+    violation "HARD" "${helper}" "${_R}: a guarda NÃO RODOU (rc=${_hrc}: $(head -1 "${_err}" 2>/dev/null)) — isto não é aprovação"
+  fi
+  [ "${_err}" = /dev/null ] || rm -f "${_err}"
+  return 0
+}
+check_relay_public_review
+
+# ────────────────────────────────────────────────────────
+# REGRA 115 — Hooks rodam python em modo isolado [HARD + SOFT]
+# previne: um hook, ou o que ele executa, rodar python sem `-I` e importar de fora da instalação do interpretador
+#   DEFEITO MEDIDO (2026-11-04, grafo guard-hooks-python-isolated-2026-11): hook importando de fora da instalação
+#   do python, por módulo sombra no diretório de trabalho. O alvo é DERIVADO do settings.json e segue o que os hooks EXECUTAM,
+#   sem lista de arquivos. HARD no core; SOFT no derivado, onde um hook próprio do adotante cai no mesmo alcance e
+#   não deve deixar o gate dele vermelho por uma atualização (cláusula 5 da guard-doctrine). Sem settings.json não
+#   há alvo e não julga. Lógica e teto em python-isolated-check.sh; "não pôde julgar" (rc 2) sai SOFT nomeado.
+check_python_isolated() {
+  local helper="${SCRIPT_DIR}/python-isolated-check.sh"
+  local st="${REPO_ROOT}/.claude/settings.json"
+  [ -f "${helper}" ] && [ -f "${st}" ] || return 0
+  if [ -n "${ONLY_PATH}" ]; then
+    case "${ONLY_PATH}" in "${st}"|*/python-isolated-check.sh|"${REPO_ROOT}"/.claude/hooks/*) : ;; *) return 0 ;; esac
+  fi
+  local _R="REGRA 115 (Hooks rodam python em modo isolado)"
+  local _out _hrc=0 _err _sev _code _path _msg
+  _err="$(mktemp 2>/dev/null || echo /dev/null)"
+  if _out="$(LC_ALL=C bash "${helper}" "${REPO_ROOT}" --format tsv 2>"${_err}")"; then _hrc=0; else _hrc=$?; fi
+  while IFS=$'\t' read -r _sev _code _path _msg; do
+    [ -n "${_code:-}" ] || continue
+    [ "$(_role)" = "source" ] || _sev="SOFT"
+    violation "${_sev:-HARD}" "${REPO_ROOT}/${_path%:*}" "${_R}: [${_code}] ${_path##*:}: ${_msg}"
+  done <<< "${_out}"
+  if [ "${_hrc}" -ne 0 ]; then
+    violation "SOFT" "${helper}" "${_R}: [NAO-VERIFICADO] a guarda não pôde julgar (rc=${_hrc}: $(head -1 "${_err}" 2>/dev/null)) — isto não é aprovação"
+  fi
+  [ "${_err}" = /dev/null ] || rm -f "${_err}"
+  return 0
+}
+check_python_isolated
 
 # ===========================================================================
 # SUMÁRIO FINAL

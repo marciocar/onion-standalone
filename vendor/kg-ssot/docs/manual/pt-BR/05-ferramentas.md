@@ -1,4 +1,4 @@
-<!-- translation-of: docs/manual/05-tools.md sha256:501642872725376c -->
+<!-- translation-of: docs/manual/05-tools.md sha256:7c1f0d0a5a0f5d04 -->
 # 5. Ferramentas
 
 [English](../05-tools.md) | **Português (Brasil)**
@@ -7,7 +7,7 @@
 
 [← O contrato](04-contrato.md) · [Índice](README.md) · [Adoção e CI →](06-adocao-e-ci.md)
 
-As ferramentas que viajam na release ficam em `tools/`. Elas dependem só de Python 3.11 ou mais e das versões
+As ferramentas que viajam na release ficam em `tools/`. Elas dependem só de Python 3.12 ou mais e das versões
 fixadas, e com hash, em [`tools/requirements.txt`](../../../tools/requirements.txt) (PyYAML e jsonschema, mais as
 dependências do jsonschema).
 
@@ -126,7 +126,7 @@ python3 -I -B vendor/kg-ssot/tools/kg_validate.py --format json \
  "contract": {
   "must": "spec/kg-contract-v4.schema.json",
   "should": "spec/kg-contract-v4.should.schema.json",
-  "release": "kg-ssot-v4.22.0",
+  "release": "kg-ssot-v4.39.0",
   "sha256": { "must": "6a05cb1e…", "should": "04327d29…" }
  },
  "results": [
@@ -182,7 +182,7 @@ As últimas linhas:
 
 ```text
 —
-latest: 438/438 (reprova)
+latest: 512/512 (reprova)
 optional: 10/24 (só reporta)
 ```
 
@@ -292,9 +292,11 @@ python3 -I -B vendor/kg-ssot/tools/kg_vendor.py check --dest vendor/kg-ssot
 |---|---|
 | `--source REPO` | O repositório (caminho ou URL, como `https://github.com/marciocar/kg-ssot`) que tem a tag. Obrigatório quando você roda de dentro de um vendor |
 | `--dest DIR` | Onde fica o vendor (default `vendor/kg-ssot`) |
-| `--profile gate` | Traz só o mínimo para rodar o gate e o check (12 arquivos desde a 4.18.0, sem a suíte); `--profile full` volta à release inteira |
+| `--profile gate` | Traz só o mínimo para rodar o gate e o check (17 arquivos desde a 4.26.0, sem a suíte); `--profile full` volta à release inteira |
 | `--force` | Substitui um vendor editado localmente |
 | `--index` (no `check`) | Confere o índice do git em vez da árvore de trabalho |
+| `--ref COMMIT` (no `update`) | A bancada antes da tag (4.24): traz um commit que ainda não é release, de um repositório a que você chega. O carimbo diz `unreleased` |
+| `--allow-unreleased` (no `check` e no `kg_gate.py`) | Aceita um vendor de bancada. Sem ele, o check e o gate reprovam esse vendor (e o `kg_gate.py` nunca grava a base a partir de um) |
 
 **Por que `-B`?** Os scripts do kit não gravam bytecode, mas uma ferramenta sua que **importa** um módulo do kit
 grava o `.pyc` dentro do vendor, e o próximo `check` reprova. Rode tudo com `python3 -I -B`, ou com
@@ -328,8 +330,8 @@ if not r["written"]:
     print(r["reason"], r["verdict"])   # "gate", "conflict", "missing", or "not_judged"
 ```
 
-O gate julga mais que o candidato. A ponta externa de cada entrada de `external_edges` é conferida contra o próprio
-armazém, já com o candidato no lugar. Cada grafo que aponta para o nome gravado é julgado de novo, porque trocar ou
+O gate julga mais que o candidato. A ponta externa de cada entrada de `external_edges` é conferida contra o corpus
+do armazém (no `GitStore`, também os grafos rastreados em pasta com ponto, desde a 4.27.0), já com o candidato no lugar. Cada grafo que aponta para o nome gravado é julgado de novo, porque trocar ou
 apagar um grafo pode deixar a aresta externa de outro sem ponta. O armazém só grava com PASS em todos.
 
 Desde a 4.20.0, um objeto de armazém guarda, na memória, o veredito de cada grafo que já julgou, pela chave de tudo de
@@ -342,8 +344,12 @@ o custo inteiro.
 
 O corpus é o mesmo que o gate do repositório veria. No `GitStore`, isso quer dizer só o rastreado: um `.kg.yaml` que
 está no disco sem commit não conta, nem na lista, nem no julgamento, nem na trava (para a trava, o nome está livre, e
-a gravação substitui o arquivo). O `DiskStore` e o `VersionedStore` recusam uma raiz dentro de um repositório git,
-onde o gate leria o rastreado e o armazém leria o disco. E a cabeça só fica trocada com o registro feito: se o commit
+a gravação substitui o arquivo). Desde a 4.27.0 (contrato v4.15), o julgamento do `GitStore` lê também os grafos
+rastreados em pasta com ponto (`.github/`), como o gate: a ponta externa ali resolve, e uma mudança ali pode barrar
+uma gravação que a deixe sem ponta. O armazém continua sem escrever ali, e o `list()`, o `read()` e as ferramentas
+`kg_query` e `kg_terms` do servidor MCP veem só os nomes do próprio armazém. O `DiskStore` e o `VersionedStore`
+julgam só os nomes do armazém (a pasta com ponto fora do git não é lida), e recusam uma raiz dentro de um repositório
+git, onde o gate leria o rastreado e o armazém leria o disco. E a cabeça só fica trocada com o registro feito: se o commit
 ou o evento falha, ela volta ao que era, e a exceção chega a quem chamou.
 
 Para regenerar grafos que se citam, use `write_many` (desde a 4.14.0). Um a um, a troca do primeiro grafo deixaria a
@@ -513,7 +519,7 @@ produto não depende dele, e ele não depende de nenhum cliente específico.
 | `kg_get` | Lê um grafo, ou uma versão anterior com `ref` |
 | `kg_list` | Lista os grafos do armazém |
 | `kg_history` | As operações de um grafo, da mais nova para a mais antiga |
-| `kg_query` | A consulta e a projeção do `kg_query.py` sobre o armazém: filtros, a fila dos abertos, a vizinhança e `fields`, paginada por cursor |
+| `kg_query` | A consulta e a projeção do `kg_query.py` sobre o armazém: filtros, a fila dos abertos, a vizinhança e `fields`, paginada por cursor; desde a 4.43.0, também `due`, `as_of`, `has`, `missing` e `chain` |
 | `kg_terms` | Desde a 4.19.0: resolve um termo de domínio pelo nome preferido ou por um sinônimo (o perfil `x_term`), com a fonte, a versão e a data de conferência de cada sinônimo e o termo que substitui um termo substituído; sem `text`, lista os termos |
 | `kg_schema_help` | O contrato vigente, para um modelo: os schemas MUST e SHOULD inteiros, um exemplo mínimo que passa, as regras de integridade e a correção dos códigos mais comuns |
 
@@ -705,6 +711,21 @@ recusada ou um nome inexistente vem com `isError: true`, para o modelo corrigir 
   - **Medido com clientes oficiais:** o SDK Python `mcp` 2.3.0, que é o v2, na era nova, por stdio e por HTTP; e os
     SDKs TypeScript 1.30.0, o que o LibreChat usa, e 1.32.1 na era antiga. O CI roda os três.
 
+## `skills/kg-ssot/`: a skill de agente (4.30.0)
+
+A release traz uma skill no formato [Agent Skills](https://agentskills.io): um `SKILL.md` que diz a um agente de
+código como escrever um grafo que passa, como corrigir pelo código, como consultar e quando ler uma das referências
+(o contrato, as correções, o vocabulário de domínio, a aresta para outro grafo, o critério pré-registrado e o gate no
+CI). Ela não tem código próprio: aponta para as ferramentas desta página.
+
+- **Instale** com `npx skills add marciocar/kg-ssot -s kg-ssot`, que copia a pasta para o diretório de skills de cada
+  cliente que você escolher (Claude Code, Codex e outros).
+- **No Claude Code**, ela é também um plugin: `/plugin marketplace add marciocar/kg-ssot` e depois
+  `/plugin install kg-ssot@kg-ssot`.
+- **O que ela rende:** num teste pré-registrado de 24 execuções, os agentes com e sem a skill acertaram 12 de 12; com
+  ela, gastaram 45% dos tokens de saída e 54% das chamadas de ferramenta. Sem ela, leram os schemas dentro do pacote e
+  escreveram por tentativa.
+
 ## `kg_query.py`: a consulta e a projeção do corpus
 
 Lê muitos grafos de uma vez e seleciona nós, sem julgá-los (o veredito é do `kg_validate.py`). Cada nó sai
@@ -734,22 +755,331 @@ alvo.kg.yaml  EV_A  evidence/confirmed/DEV imp=3  A evidência sintética que su
 |---|---|
 | `--root DIR` ou arquivos | O corpus. Com `--root`, o vendor e as fixtures ficam de fora por padrão (`vendor/*`, `fixtures/*`, `*/fixtures/*`, `docs/materials/*` e, desde a 4.20.0, toda pasta com o carimbo `.kg-ssot-version`); `--exclude GLOB` (repetível) tira mais caminhos, e `--no-default-excludes` lê tudo. Um arquivo que você nomeia um a um nunca é excluído |
 | `--id`, `--id-prefix`, `--type`, `--status`, `--plane`, `--layer`, `--file` | Filtros, todos combinados em E |
-| `--text PALAVRAS` | Palavras que o label contém, todas, sem distinguir maiúscula; `--in-narrative` procura também na narrative |
+| `--text PALAVRAS` | Palavras que o label contém, todas, sem maiúscula nem acento (`verificacao` casa `Verificação`, desde a 4.23); `--in-narrative` procura também na narrative. Quando o texto inteiro é um termo do vocabulário (o `pref` ou um sinônimo de domínio atual, dobrados, ou a `notation`, exata), casam também o termo e todo nó que tenha qualquer forma dele como palavra inteira, e o `expanded` diz qual termo; o sinônimo de caso ou aposentado não expande. Nenhum nó dá um `hint`, que diz quando o zero vem dos outros filtros, para o zero não passar por "não há" |
+| `--semantic PERGUNTA` | Desde a 4.26, com o extra `vector`: ordena os nós que passam nos outros filtros pela semelhança com a pergunta (`--model`, `--model-dir`; ver o `kg_vector.py` abaixo). Sozinho, a ordem é a do vetor; com `--text`, a lista do texto (na ordem do corpus) e a do vetor se fundem por RRF (k=60), com o empate pela posição no vetor. Dê o termo curto ao `--text` e a pergunta inteira ao `--semantic`: é o que a bancada mediu (14 de 20 acertos, contra 12 do vetor e 9 do texto). Os filtros valem para os dois, as duas listas são completas, e o `--limit` só pagina a lista fundida; por isso, no híbrido, o `total` conta todos os candidatos, e o `semantic.text_matches` diz quantos casam o `--text`. O JSON ganha `semantic` (modo, modelo com revisão e sha256, e de onde veio cada vetor: o índice, embutido na hora, a memória do processo, ou sem texto) e um `rank` por nó; sem `--semantic` a saída não muda |
 | `--open` | A fila dos abertos (status `open`) |
+| `--group-by CAMPO` | Desde a 4.41.0: conta os nós por campo em vez de listá-los (`kg-ssot.groups/2` desde a 4.42.0). Veja "Quantos, por campo" e, para `label`, `narrative` e o grau, "Vencidos, grau, presença e texto" abaixo |
+| `--edges`, `--count-distinct CAMPO`, `--min-count N` | Desde a 4.42.0: as arestas como sujeito, a contagem de distintos e o mínimo. Veja "As arestas como sujeito" abaixo |
+| `--where CHAVE=VALOR` | Desde a 4.39.0: só os nós em que `owner`, um campo `x_*` ou (desde a 4.42.0) `provenance.<chave>` (com ponto para chave aninhada) tem o valor; repetível, e todas têm de valer. Veja "A fila de um dono" abaixo; desde a 4.43.0, também o grau e os operadores `^=` e `*=`, em "Vencidos, grau, presença e texto" abaixo |
+| `--due [--as-of AAAA-MM-DD]`, `--has CAMPO`, `--missing CAMPO` | Desde a 4.43.0: o que venceu, e se um campo está lá. Veja "Vencidos, grau, presença e texto" abaixo |
 | `--verified-before AAAA-MM-DD` | Os nós sem `verified_at`, ou conferidos antes da data |
 | `--around ID` | A vizinhança: `<caminho>#<id>`, ou um id único no corpus; `--depth`, `--edge-type` (repetível), `--direction out\|in\|both` |
-| `--sort corpus\|impact` | A ordem do corpus, ou o impacto declarado. A fórmula de atenção fica com o radar de quem a usa |
+| `--sort corpus\|impact\|attention` | A ordem do corpus, o impacto declarado ou a atenção (impacto × confiança × fator do status × (1 + grau), o valor do radar) |
 | `--limit N` e `--cursor C` | A página (até 1000) e o cursor da próxima, que vale para a mesma consulta sobre o mesmo corpus |
 | `--fields GLOB` | Chaves do nó que saem em `extra`, como estão no grafo: `--fields 'x_*'` |
 | `--narrative` | Inclui a narrative de cada nó |
-| `--format json` | O formato estável `kg-ssot.query/1` (`spec/query.schema.json`) |
+| `--format json` | O formato estável `kg-ssot.query/1`; o `kg-ssot.query/2` com `--due`, que acrescenta `due_on` e `days_late` (`spec/query.schema.json`) |
 
 O grafo que não parseia sai em `unreadable`, com o código `parse.*` dele, e não derruba a consulta. O label da outra
 ponta de cada aresta sai cortado em 200 caracteres: um nó de label longo citado por milhares de arestas não
-multiplica a resposta. rc 0 quando consultou, mesmo sem nó; 2 na entrada quebrada. No servidor MCP, a mesma consulta
+multiplica a resposta. rc 0 quando consultou, mesmo sem nó; 2 na entrada quebrada; 3 quando o `--semantic` não roda
+aqui (falta o extra `vector` ou o modelo), para quem chama cair no `--text` e dizer isso, nunca em silêncio. No servidor MCP, a mesma consulta
 é a ferramenta `kg_query`, sobre o armazém: a página para no teto de bytes do servidor (com ao menos um nó), e o
 `next_cursor` continua de onde ela parou. Cada chamada relê e reparseia o armazém da área, e num armazém de dezenas
 de MB a primeira chamada leva dezenas de segundos; o cache do julgamento vem na 4.19.
+
+### A cadeia de transmissão (`--chain`, 4.33.0)
+
+`--chain <id>` segue uma afirmação até a origem: de cada nó para aquele de onde ele veio, pelo fragmento `#<id>` do
+`provenance.source`, ou, num nó sem `provenance.source`, pelas arestas `TRACES_TO` que saem dele (outro tipo com
+`--edge-type`). Ela
+responde quem passou a afirmação para quem, onde a corrente é mais fraca e se ela quebra.
+
+```bash
+kg-query --root . --chain E_RELAY_B
+```
+
+```text
+chain: complete
+    E_RELAY_B  confidence=0.7  method=measurement  session B checked it against the repo
+    E_RELAY_A  confidence=0.7  method=testimony  session A relayed it
+    D_ORIGIN  confidence=0.9  method=testimony  the owner decided
+  weakest link: 0.7 at E_RELAY_B, E_RELAY_A
+  origin: D_ORIGIN, method testimony, confidence 0.9 (a separate axis)
+  grade: strict weak, lenient acceptable
+```
+
+- **Dois eixos, que nunca se somam:** o elo mais fraco é o menor `confidence` entre os repasses; a força da origem é a
+  classe do método dela e o `confidence` dela.
+- **O grau:** `strong` (≥ 0,85), `acceptable` (≥ 0,60), `weak` (abaixo). O grau leniente é a faixa do elo mais fraco.
+  O estrito leva também a origem, e uma origem que se apoia em `testimony` (ou que não tem `method`) conta como `weak`,
+  porque ninguém a mediu.
+- **A corrente quebrada** (um passo para um nó fora do corpus) termina ali, marcada `found: false`, e sai `weak` nos
+  dois modos. Uma corrente que bifurca sai com um caminho por ramo; um ciclo é cortado e marcado.
+- `--format json` dá a mesma projeção, como `kg-ssot.chain/1`.
+- **O passo pelo `provenance.source`:** um fragmento vira passo quando o que vem antes do `#` é vazio, é o caminho do
+  próprio arquivo, é uma URL que termina no `meta.id` do grafo, é um arquivo do corpus ou tem a extensão de um grafo.
+  Se o nó que ele nomeia não existe, a corrente sai quebrada. Qualquer outro fragmento (a seção de um README, uma URL
+  externa) é a origem, e nunca cai num nó local com o mesmo id.
+- **O caminho antes do `#`** é relativo à raiz do repositório, como na referência externa, e a query string sai. Um
+  nó cujo `source` nomeia a si mesmo é um ciclo.
+- **O `provenance` primeiro (4.34.0):** um nó com `provenance.source` segue só o fragmento dele, e um `source` que não
+  nomeia nó de grafo (uma pessoa, uma URL, um README) faz do nó a origem, quaisquer que sejam as arestas que saem dele.
+  A aresta diz o que o nó responde ou em que se apoia; o `source` diz de onde ele veio. Uma decisão selada pelo dono que
+  `TRACES_TO` a pergunta que responde é a origem, não o primeiro elo da história da pergunta.
+- **Uma origem sem `provenance.source`** sai com `declared: false`, e a saída diz que a corrente pode seguir fora do que
+  o grafo registra. Uma corrente que termina nela sai `weak` nos dois modos, de qualquer comprimento, e um `source` só
+  com `#` não declara nada. As arestas que o provenance de um nó deixa de fora saem nomeadas (`edges_not_followed`),
+  para que um tipo pedido com `--edge-type` nunca seja pulado em silêncio.
+- **Uma afirmação repassada de outro repositório** grava a ponte no `provenance.source` como a URL daquele grafo, fixada
+  no commit que foi lido (`…/blob/<sha>/<caminho>.kg.yaml#<id>`), com method `testimony`. A corrente mostra esse elo
+  fora do corpus, visível e `weak`, nunca como uma corrente de um nó só em silêncio.
+- **`--with PREFIXO=PASTA` (4.35.0)** lê esse outro grafo de uma pasta local, e a corrente segue por ele. O prefixo é a
+  URL antes do commit (`https://github.com/acme/core/blob`). Quando a pasta é um repositório git que tem o commit da
+  URL, o grafo é lido naquele commit (o que foi citado, não o que está lá hoje); senão, é lido da árvore de trabalho, e o
+  elo sai com `pinned: false` e um aviso. Sem `--with`, ou com um prefixo que não casa, o elo fica fora do corpus. Um
+  caminho relativo dentro daquele grafo resolve naquele repositório, nunca no seu. O ref é o primeiro segmento depois
+  do prefixo, então um nome de branch com barra (`feature/x`) não resolve; `pinned: true` quer dizer "lido no ref da
+  URL", que só é um commit fixo quando a URL traz um sha. Quando o ref existe e o arquivo não está nele, o elo sai
+  quebrado: a árvore de trabalho nunca é lida no lugar. A pasta é só lida: um ref que começa com `-` é recusado.
+- **Um elo sem `confidence` numérico,** ou com um fora de [0, 1], é o mais fraco, mostrado com valor nulo, e o grau
+  leniente sai `weak`. Os elos contam por arquivo e id, e `weakest_link.at` dá o arquivo de cada um.
+- **Limites:** até 200 passos (além disso, `too_long`) e 1000 caminhos (além disso, `truncated`). Uma corrente
+  quebrada, em ciclo ou longa demais sai `weak` nos dois modos.
+- **O grau leniente deixa a origem de fora:** uma corrente de repasses fortes a partir de uma origem fraca sai
+  `strong` no leniente e `weak` no estrito. Um repasse que se apoia em `testimony` não é rebaixado pela classe, porque o
+  `confidence` dele já dá o preço do repasse; a origem é, porque é onde a afirmação nasce.
+
+A corrente é declarada por quem escreve o grafo: a projeção a mede, não prova quem de fato disse o quê.
+
+Desde a 4.43.0, o `--chain` é repetível, até 50 ids (acima disso, rc 2), e o id repetido conta uma vez. Um id só imprime o
+`kg-ssot.chain/1`, e o id que não se resolve dá rc 2. Mais de um imprime o `kg-ssot.chains/1`
+(`spec/chains.schema.json`), na ordem pedida: cada entrada traz o `kg-ssot.chain/1` inteiro em `chain` e, em `origins`,
+cada origem com o `status` do nó. O id que não existe, ou que existe em mais de um grafo, fica na entrada dele com
+`outcome: not_resolved` e o motivo em `error`, e o lote segue com rc 0. O lote para de abrir cadeias depois de 1000
+caminhos, o teto de uma cadeia: as que sobram saem com `outcome: not_run`, e o `truncated` fica true. Peça esses ids num
+lote menor. O `--edge-type` vale para o lote inteiro. No servidor MCP, o `chain` recebe uma lista de ids e, ao lado, só
+`edge_types`, e a resposta acima do teto de bytes do servidor é recusada, com o pedido de pedir menos ids.
+
+### A atenção e as decisões a revisitar (4.36.0)
+
+Uma decisão é um nó como os outros, e o grafo já guarda a história dela: a decisão nova `SUPERSEDES` a antiga, a
+refutação guarda o nó refutado, e nada é apagado. Três visões tornam essa história uma pergunta que se faz.
+
+- **`--sort attention`** ordena os nós pelo peso deles no radar: `impact × confidence × fator do status × (1 + grau)`,
+  em que o grau conta as arestas que tocam o nó e o fator do status é 1,0 para `open`, `confirmed` e `unverifiable`, 1,3
+  para `drifted`, 0,2 para `superseded`, 0,1 para `done` e 0 para `refuted`. O empate vai para o id em ordem
+  decrescente. É a mesma fórmula e o mesmo desempate do radar do framework onde o formato nasceu, então os dois dão a
+  mesma fila num mesmo grafo que passa no MUST. O grau fica no escopo do arquivo do nó, como no radar: a aresta conta
+  para as pontas locais do arquivo que a declara, o evento de um `trigger` também conta, e a aresta que chega de outro
+  arquivo não, então a atenção não muda com o `--root`. Cada nó da página traz a sua `attention`; a ordem usa o valor sem
+  arredondar.
+- **`--decision <id>`** dá a história de uma decisão: o que ela substituiu e o que a substituiu, em toda a linhagem de
+  `SUPERSEDES`, o que a refuta, o que a apoia e em que ela se apoia (as `SUPPORTS` que chegam nela, as `TRACES_TO` e
+  `DEPENDS_ON` que saem dela, e o passo do `provenance.source`; a `SUPPORTS` que sai dela diz o que ela apoia, não em
+  que ela se apoia), com o status de cada um. `--format json` dá `kg-ssot.decision/1`
+  (`spec/decision.schema.json`).
+- **`--revisit`** lista as decisões vivas (nem `superseded` nem `refuted`) que pedem revisão, pela atenção, cada uma com
+  os motivos: `pin-changed` (desde a 4.40.0: um apoio, ou o nó que ele cita pelo `kg-node`, a um salto, não bate mais
+  com a versão que fixou, pelo `provenance.node_sha256` ou pelo `provenance.sha256`; é a mesma conferência do
+  `kg_trace check`, e o item traz `changed`, `pin`, `source`, `recorded` e `current`), `evidence-due` (algo em que ela se apoia passou do `reverify_every`), `review-due` (a própria decisão passou do
+  `reverify_every`) e `contested` (ela recebe `REFUTES` e segue viva). A decisão com só `reverify_on` espera o evento e
+  sai à parte; a decisão com cadência e sem `verified_at` sai em `unstamped`, e o apoio fora do corpus em `unresolved`,
+  para nada sumir em silêncio. O apoio refutado ou substituído não é motivo:
+  inferido das arestas, deu 1 aviso útil em 10 no corpus do framework onde o formato nasceu, e por isso a queda aparece
+  no `--decision`, onde quem lê vê o status de cada apoio. `--as-of AAAA-MM-DD` muda a data; o padrão é hoje. `--format json` dá `kg-ssot.revisit/2`
+  (`spec/revisit.schema.json`; `/2` desde a 4.40.0, pelo motivo novo). A fixação que não se confere vai para
+  `unresolved`: `pin_malformed` (o hash não tem 64 hex minúsculos, ou um `node_sha256` não tem o esquema `kg-node`) ou
+  `pin_source_missing` (a fonte fixada não existe mais) ou `pin_unchecked` (a fonte é uma URL sem `--with`, um ref que
+  anda, fica fora da raiz ou não é caminho). O nó fixado que sumiu do documento também acende `pin-changed`, com o
+  `current` null. As fixações só se conferem com `--root`, e o apoio lido de outro repositório pelo `--with` ainda não
+  tem a fixação conferida, como no `kg_trace check`. É a aprovação de um documento controlado: a decisão é o
+  testemunho, e uma evidência que a `SUPPORTS` fixa a versão aprovada.
+
+```bash
+kg-query --root . --open --sort attention --limit 10
+kg-query --root . --decision D_RETRY_3
+kg-query --root . --revisit
+```
+
+As opções rejeitadas não pedem campo novo: escreva cada opção como um nó, e a decisão escolhida refuta ou substitui as
+outras, com o motivo na narrativa. Um detector automático de contradições foi medido para esta versão e ficou de fora:
+ele achava afirmações irmãs, não contradições. A tensão é a refutação que alguém registra, e a atenção diz qual olhar
+primeiro.
+
+### Apoios em outro repositório (4.38.0)
+
+O `--with PREFIXO=PASTA` vale também com `--revisit` e com `--decision`, como no `--chain` desde a 4.35.0: o apoio dado
+por uma URL no `provenance.source` (`<prefixo>/<commit>/<caminho>#<id>`) é lido no commit fixado, de um clone local. O
+prefixo acaba logo antes do commit: no GitHub ele inclui o `/blob` (`https://github.com/acme/core/blob=../core`). Sem o
+`/blob`, a referência lida seria `blob`, que não fixa nada, e o apoio sai `unpinned`.
+
+- O `--revisit` julga só as decisões do corpus local; um grafo lido de outro repositório é apoio, não decisão a
+  revisitar. O apoio que não se resolve traz o motivo: `no_with`, `not_found`, `not_pinned_url` (uma fonte que não é URL
+  com commit, como `dono/repo@ref:caminho`), `unpinned` (lido sem fixação real: o commit não está no clone, a pasta não
+  é repositório git, ou a referência é branch ou tag) ou `outside_corpus`. O apoio sem fixação nunca é julgado pela
+  árvore de trabalho.
+- O `upstream_changed` lista, à parte e nunca como motivo de revisão, as decisões locais cujo apoio tem outro status, ou
+  sumiu, na ponta do clone: o commit fixado ficou para trás. Inferido das arestas, o apoio caído deu 1 aviso útil em 10
+  (4.36.0); esta lista diz outra coisa, que a fonte andou desde que foi lida.
+- O `--decision` mostra cada apoio externo com o status no commit fixado, `pinned` e, em `head_status`, na ponta. A ponta
+  é o `HEAD` local do clone: rode `git fetch` e o atualize antes, ou a lista fica vazia.
+
+```bash
+kg-query --root . --revisit --with https://github.com/acme/core/blob=../core
+```
+
+### A fila de um dono: `--where` (4.39.0)
+
+O `--where CHAVE=VALOR` deixa só os nós em que a chave tem o valor. A chave é `owner` ou um campo `x_*`, com ponto para
+uma chave aninhada (`x_raci.responsible`); um escalar casa pelo texto, uma lista quando um dos itens casa, e o nó sem a
+chave não casa. Repita para somar condições, e todas têm de valer. Vale com o `--open`, com os outros filtros e com o
+`--sort`, e com o `--revisit`, que então julga só as decisões que casam; a saída JSON ecoa as condições em `where`, e a
+saída humana diz que a lista está filtrada. Com o `--revisit`, todas as listas (as decisões, `on_event`, `unstamped`,
+`unresolved` e `upstream_changed`) ficam só com as decisões que casam. A ferramenta `kg_query` do MCP aceita o mesmo
+`where`. Uma chave fora de `owner` e `x_*`, ou uma condição sem `=`, é entrada quebrada (rc 2).
+Não é o `--where` do `kg_validate`, que mostra de que nó sai cada código. Um número do grafo casa pelo valor como o
+Python o escreve (`owner: 1e3` casa `owner=1000.0`), o texto é comparado em NFC, então a mesma palavra acentuada casa
+de qualquer jeito que foi digitada, e maiúscula e espaço contam. Uma lista de mapas não é percorrida, e um mapa nunca
+casa.
+
+É a fila com que uma sessão abre quando várias sessões dividem um grafo de coordenação, cada uma com o seu `owner`:
+
+```bash
+kg-query --root . --open --where owner=kg-ssot --sort attention
+kg-query --root . --revisit --where owner=core
+```
+
+A saída JSON não traz o `owner` sem pedir: o `--fields owner` o devolve no `extra` de cada nó, e é assim que se conta a
+fila de todos os donos numa consulta só. Uma página traz 50 nós por padrão e até 1000 com `--limit`; acima disso, siga
+o `next_cursor`. Nó sem `owner` não está na fila de ninguém; conte-o à parte.
+
+```bash
+kg-query --root . --open --fields owner --format json --limit 1000
+```
+
+### Quantos, por campo: `--group-by` (4.41.0)
+
+O `--group-by CAMPO` conta os nós que a consulta acha, pelo valor do campo, em vez de listá-los. O campo é `file` (o
+caminho do grafo), `node_type`, `status`, `plane`, `layer`, `owner`, um campo `x_*` (com ponto para chave aninhada, como
+no `--where`) ou `meta.<chave>`, um campo do `meta` do grafo do nó (`meta.id`, `meta.x_study_destination`). Repita para
+agrupar pela combinação, até 5 campos. O campo que falta vale `null` e forma o próprio grupo; a data sai em ISO, e a
+lista ou o mapa sai como o texto JSON dele, de modo que cada nó cai num grupo só e as contagens somam o `total`. Todos
+os grupos saem, sem página, da contagem maior para a menor. Os filtros valem antes. A saída JSON é o
+`kg-ssot.groups/2` (`spec/groups.schema.json`; o `/1` até a 4.41.0), e o `kg-ssot.query/1` não muda. Não combina com `--semantic` nem com
+`--cursor`, nem com `--decision`, `--chain` ou `--revisit` (rc 2). A ferramenta `kg_query` do MCP aceita os mesmos
+campos em `group_by`, onde `file` é o nome do grafo no armazém; os grupos não têm página, então a resposta maior que
+o teto de tamanho do servidor é recusada, com o pedido de estreitar os filtros. `true` e `1` são grupos separados, como no
+`--where`. Alguns valores caem num grupo só com o texto que os escreve: `1` e `1.0` são um grupo; uma data e a mesma
+data escrita como texto são um; uma lista ou um mapa e o texto do JSON dele são um; e `.nan` ou `.inf` e o texto `nan`
+ou `inf` são um. Na saída humana, o valor que não é texto sai em JSON (`true`, `1`, `null`), e o texto que é JSON
+válido, vazio, com espaço nas pontas, com dois espaços seguidos ou com caractere de controle sai entre aspas, de modo
+que dois grupos diferentes nunca saem iguais.
+
+```bash
+kg-query --root . --type decision --open --group-by file                  # decisões abertas por grafo
+kg-query --root . --group-by node_type --group-by status                  # a forma do corpus
+kg-query --root . --type evidence --status confirmed --group-by meta.id --format json
+```
+
+Contar é pergunta para o leitor do contrato, não para código sobre o YAML: o leitor pula o vendor e as fixtures, põe em
+`unreadable` o grafo que não parseia em vez de adivinhá-lo e aplica os mesmos filtros de toda consulta. O grau de entrada
+de um nó e as outras contagens de arestas estão em "As arestas como sujeito", abaixo.
+
+### As arestas como sujeito: `--edges` (4.42.0)
+
+O `--edges` faz a consulta contar e listar arestas em vez de nós: as internas (`edges`, escopo `internal`) e as externas
+(`external_edges`, escopo `external`), na ordem do corpus. O `--where` e o `--group-by` passam a aceitar os campos de
+aresta: `edge_type`, `scope`, `file` (o grafo que declara a aresta), `meta.<chave>` desse grafo, e `from.<campo>` e
+`to.<campo>`, em que o campo da ponta é `id`, `file`, `found` (se a ponta existe no corpus), `node_type`, `status`,
+`plane`, `layer`, `owner`, um campo `x_*` ou `provenance.<chave>`. A ponta fora do corpus guarda o `id` e o `file` e tem
+os campos de nó nulos. Sem `--group-by`, a saída é a lista paginada `kg-ssot.edges/1` (`spec/edges.schema.json`); com
+ele, o `kg-ssot.groups/2` com `subject: edges`. Os filtros de nó (`--type`, `--status`, `--text`, `--around`, `--chain` e
+semelhantes) não combinam com `--edges` (rc 2): filtre as arestas com o `--where`. No `--where` de arestas, a chave que
+falta casa `null`, como no grupo `null` (no `--where` de nós, a chave que falta nunca casa). A aresta externa sem `from`
+tem o grafo inteiro como origem: o `from.id` é null, e o `from.found` diz se esse grafo está no corpus. A aresta cujas
+pontas não são texto fica fora da contagem, como na leitura do grafo pelos outros comandos.
+
+Duas opções de contagem valem com o `--group-by`, para nós e para arestas:
+
+- O `--count-distinct CAMPO` conta, em cada grupo, os valores distintos do campo em vez das linhas; repita para contar
+  combinações distintas (um nó é `to.file` mais `to.id`). O valor null não conta, como no `count(DISTINCT)` do Cypher;
+  a combinação com algum null também não conta, como no `COUNT(DISTINCT a, b)` do SQL. A contagem pode então ser 0, e
+  o `counted` diz `distinct:<campos>`.
+- O `--min-count N` deixa só os grupos com contagem a partir de N, como o `HAVING` do SPARQL; as contagens deixam então
+  de somar o `total`.
+
+```bash
+kg-query --root . --edges --group-by edge_type --group-by scope                     # a forma das arestas
+kg-query --root . --edges --where scope=internal --group-by to.file --group-by to.id \
+  --count-distinct from.id --min-count 9                                            # grau de entrada de 9 origens distintas
+kg-query --root . --edges --where edge_type=SUPERSEDES --where from.status=confirmed \
+  --where to.status=superseded --group-by scope --count-distinct to.file --count-distinct to.id
+kg-query --root . --where provenance.locality=web --group-by file                  # 4.42.0: provenance também nos nós
+```
+
+Desde a 4.42.0, o `--where` e o `--group-by` de nós também aceitam `provenance.<chave>`. Perguntas de dois saltos (uma
+evidência que restringe uma decisão que leva a uma pergunta) ainda não saem de uma consulta só. A de ausência (um nó que
+não recebe `SUPPORTS`) sai, desde a 4.43.0, na próxima seção.
+
+### Vencidos, grau, presença e texto (4.43.0)
+
+O `--due` não recebe data, ao contrário do `kg_validate --due`. Ele lista os nós de qualquer tipo cujo `verified_at` mais `reverify_every` venceu até o `--as-of` (o padrão é hoje),
+do mais atrasado para o menos e, na mesma data, na ordem do corpus. Cada nó ganha `due_on` e `days_late` (0 é o que vence
+naquele dia). A conta é a do `kg_validate --due`, e por isso os dois concordam. O que aquele relatório traz de `x_term`,
+`x_mirror` e `x_doc_cycle` segue lá, e também a lista dos nós que só têm `reverify_on`. O nó com `reverify_every` e
+sem `verified_at` legível nunca vence, e o `hint` diz quantos são: isso inclui o `verified_at` com hora, que não é data no
+contrato. A cadência fora da forma também nunca vence, nos dois leitores. Em grafo que já reprova no contrato, as duas
+listas podem diferir: o id repetido sai uma vez aqui, o primeiro nó, e o id numérico não sai aqui, enquanto o
+`kg_validate --due` lista cada linha. O `--due` é um filtro: combina com os outros e com o
+`--group-by`, mas não com `--sort impact`, `--sort attention` nem `--semantic`, que pedem outra ordem (rc 2). A saída JSON é
+o `kg-ssot.query/2`, o `/1` mais esses campos; toda outra consulta segue em `/1`.
+
+O `--where` de nós tem estas formas, e todas as condições têm de valer:
+
+| Forma | Casa |
+|---|---|
+| `CHAVE=VALOR` | O texto do valor: `x_n=12` casa o número 12, `x_b=true` o booleano. A lista casa quando um item dela casa. A chave que falta não casa |
+| `CHAVE^=VALOR` | O texto que começa com o valor |
+| `CHAVE*=VALOR` | O texto que contém o valor |
+| `degree.in=N`, `degree.out=N`, `degree.total=N` | A contagem das arestas internas do nó, um número inteiro |
+| `degree.in.TIPO=N` (também `out` e `total`) | A mesma contagem, de um tipo de aresta |
+
+A chave é `owner`, um campo `x_*` (com ponto para chave aninhada), `provenance.<chave>` ou um grau; `label^=` é recusado
+(rc 2), porque o `--text` e o `--id-prefix` respondem a isso. O `--where` do `--edges` aceita `^=` e `*=` nos campos de
+aresta, como `from.id^=D_`, e lá o grau não existe. A chave que ainda termina em `^ * $ ! < > ~ |` depois de lido o operador
+é recusada (rc 2), em nós e em arestas: `x_n!=12` não é "diferente de", e esse operador não existe.
+
+- **Operadores de texto.** Distinguem maiúsculas, com os dois lados em NFC. Só texto casa: `null`, chave que falta, número,
+  booleano e `.nan` nunca casam, como no `STARTS WITH` e no `CONTAINS` do Cypher. A data é lida como o texto que a escreve,
+  como num `.kg.json`, e por isso `x_when^=2026-11` casa. Numa lista, basta um item de texto,
+  que é a regra do `=` aqui (no Cypher, a lista dá null). O valor vazio casa qualquer texto e nada mais. A chave termina no
+  primeiro `=`, e depois dele o valor é literal: `x_f^=a=b` procura `a=b`, e `owner=^a` procura `^a`.
+- **Grau.** Conta as arestas internas do próprio grafo do nó, linha por linha: a aresta repetida conta de novo, o laço conta
+  em `in` e em `out`, e por isso duas vezes em `total`, e a aresta cuja outra ponta falta conta para a ponta que existe. A
+  aresta externa não conta, nem a que vem de outro grafo. Não é o grau da fórmula da atenção, que segue o radar e conta
+  outras coisas. Se um grafo repete um id, as linhas se somam no primeiro nó, o único que a consulta guarda. O valor é um
+  número inteiro com `=`: `degree.in=x`, `degree.in=01` e `degree.in^=1` são recusados (rc 2). O tipo de aresta que nenhuma
+  aresta interna do corpus tem conta 0, e o `hint` avisa, porque o zero de um erro de grafia não pode passar por "não há".
+  O mesmo vale para o `--group-by` e o `--count-distinct`. No `--revisit`, cuja saída não tem `hint`, esse tipo é recusado
+  (rc 2). Toda resposta com o grau diz no `hint` que a aresta vinda de outro grafo não conta. Assim, `degree.in.SUPPORTS=0` quer dizer sem aresta interna `SUPPORTS` no próprio grafo, e nada além
+  disso: o `SUPPORTS` de outro grafo não conta, e `--edges --where edge_type=SUPPORTS --where scope=external` lista esses,
+  para completar a resposta.
+- **Presença.** O `--has CAMPO` e o `--missing CAMPO` aceitam qualquer campo do nó, com ponto para chave aninhada, até 10
+  de cada. O campo que falta e o `null` são o mesmo: faltam. O texto vazio, o `0`, o `false`, a lista vazia e o mapa vazio
+  têm valor, como no `IS NOT NULL` do Cypher. O caminho não entra em lista. O mesmo campo nos dois é recusado (rc 2), e
+  também todo caminho que começa com `degree`, porque o grau é derivado e não é campo do nó. O caminho que nenhum nó do
+  corpus tem com valor ganha um `hint`, porque o `--has trce` responderia 0 e o `--missing trce`, o corpus inteiro.
+- **Em que consultas.** O `--due`, o `--has` e o `--missing` filtram as consultas de nós: com `--edges`, `--decision`,
+  `--chain` ou `--revisit`, dão rc 2. O `--where` com grau ou operador também vale no `--revisit`.
+- **Agrupar por texto.** O `--group-by` aceita também `label` e `narrative`, com o texto inteiro, e `true` e `1` ficam em
+  grupos separados. Com `--min-count 2`, acham os nós com o mesmo texto. O grupo une texto em NFC e em NFD numa chave NFC, e
+  o nó segue como está. O nó sem o campo cai no grupo `null`, como em todo `--group-by`: o `--has narrative` o deixa de fora.
+- **Campos do agrupamento, em nós.** `file`, `node_type`, `status`, `plane`, `layer`, `owner`, `label`, `narrative`, um campo
+  `x_*`, `provenance.<chave>`, `meta.<chave>`, e `degree.in`, `degree.out` e `degree.total`, com o tipo de aresta opcional.
+
+```bash
+kg-query --root . --due --type evidence --where owner=ana                      # o que venceu, na mesa de um dono
+kg-query --root . --due --as-of 2027-01-01 --group-by file                     # o que vai vencer, por grafo
+kg-query --root . --type decision --status done --where degree.in.SUPPORTS=0   # decisões concluídas sem aresta interna SUPPORTS no próprio grafo
+kg-query --root . --group-by degree.total                                      # o histograma do grau
+kg-query --root . --type evidence --missing trace --has provenance.source      # evidência com fonte e sem trace
+kg-query --root . --group-by label --min-count 2                               # nós com o mesmo label
+kg-query --root . --edges --where from.id^=D_ --group-by edge_type             # o que sai das decisões, por um prefixo
+```
+
+A ferramenta `kg_query` do MCP aceita as mesmas formas em `where` e `group_by`, mais `due`, `as_of`, `has` e `missing`, com as
+mesmas recusas nas mesmas palavras.
 
 ## `kg_diff.py`: o diff por id entre revisões
 
@@ -801,8 +1131,8 @@ diferença, 1 com diferença, 2 na entrada quebrada.
 
 ## `kg_vocab.py`: o vocabulário de domínio
 
-Lê os termos do perfil `x_term` (capítulo 3) de um corpus, com `--root` ou com os arquivos, e faz três coisas: lista,
-resolve um texto para o termo e exporta.
+Lê os termos do perfil `x_term` (capítulo 3) de um corpus, com `--root` ou com os arquivos, e faz quatro coisas: lista,
+resolve um texto ou um código para o termo, exporta e confere contra eles os códigos escritos na prosa.
 
 ```bash
 python3 -I -B vendor/kg-ssot/tools/kg_vocab.py terms --root . --as-of 2027-05-01      # termos, sinônimos, o que vence
@@ -810,6 +1140,8 @@ python3 -I -B vendor/kg-ssot/tools/kg_vocab.py lookup "codigo de barras" --root 
 python3 -I -B vendor/kg-ssot/tools/kg_vocab.py lookup "cod barras" --case "edital 12" --root .
 python3 -I -B vendor/kg-ssot/tools/kg_vocab.py export --to skos --root . > vocab.ttl
 python3 -I -B vendor/kg-ssot/tools/kg_vocab.py export --to ossie --root . > vocab.ossie.json
+python3 -I -B vendor/kg-ssot/tools/kg_vocab.py lookup rodada:O1 --root .              # um código, qualificado pelo esquema
+python3 -I -B vendor/kg-ssot/tools/kg_vocab.py lint --root . --baseline .kg-ssot/vocab-lint.json --external soc2='CC[0-9]+'
 ```
 
 - **O `lookup` compara sem maiúscula, acento nem espaço repetido.** Casa o termo preferido ou um sinônimo. O sinônimo
@@ -831,7 +1163,33 @@ python3 -I -B vendor/kg-ssot/tools/kg_vocab.py export --to ossie --root . > voca
   `name` (o termo preferido), `description`, `ai_context.synonyms` (os sinônimos atuais de domínio) e uma entrada de
   `custom_extensions` do `KG_SSOT` com a proveniência de cada sinônimo, porque o Ossie não tem campo para ela. Você
   junta cada item à entidade do seu modelo semântico (dataset, field ou metric) pelo nome.
-- Com `--format json`, o `terms` e o `lookup` usam o formato `kg-ssot.vocab/1` (`spec/vocab.schema.json`). A ferramenta
+- **O esquema e o código (4.23, contrato v4.14).** O `terms` dá a cada termo o `scheme` efetivo (o `x_term.scheme`
+  declarado, ou o grafo) e o `scheme_declared`. O `lookup` casa também uma `notation`, exata (código é código: `o1` não
+  é `O1`), sozinha ou qualificada como `esquema:notation`. O `export --to skos` escreve o `skos:inScheme` de cada
+  conceito e cada esquema uma vez como `skos:ConceptScheme`.
+- **O `lint` confere os códigos da prosa contra o vocabulário.** Ele lê o label e a narrativa de todo nó, acha os
+  códigos por uma regex (`--pattern`; a padrão pega de uma a três maiúsculas e de um a três dígitos, como `A7`, `O1` e
+  `S14`, e `r` com dígitos, como `r16`; não pega `REGRA 87`, `SAC-234` nem ids de nó, que têm mecanismo próprio) e
+  aponta:
+  - `vocab.notation-duplicate`: a mesma notation em dois termos vivos do mesmo esquema, no corpus inteiro;
+  - `vocab.code-unresolved`: um código que não é notation de nenhum termo vivo (um `esquema:código` procura só naquele
+    esquema);
+  - `vocab.code-ambiguous`: um código sem esquema que é notation em dois ou mais esquemas do próprio grafo ou, sem
+    nenhum do próprio grafo, em dois ou mais esquemas do corpus. Escreva `esquema:código`.
+
+  Um código resolve nesta ordem: um termo do próprio grafo, depois um sistema de fora, depois o corpus. O esquema de um
+  `esquema:código` é um slug colado antes do código, com borda de palavra (`my_sa:T7` e `urn:kg:E5` não são
+  qualificados). O esquema declarado e o esquema do grafo (o `meta.id`) dividem um espaço de nomes, aqui, no export
+  SKOS e nos dois leitores. As regras da repetição são as do leitor, e o código do próprio termo resolve no label dele.
+
+  O `--external soc2='CC[0-9]+'` (repetível) declara os códigos de um sistema de fora (SOC 2, CVE, ISO), que resolvem
+  sem termo. A regex que casa o texto vazio é recusada. A catraca é a do gate: `--baseline <arquivo> --update` grava os achados de hoje, e daí em diante
+  `--baseline <arquivo>` reprova só pelo achado novo ou acima da contagem da base, para os códigos que já existem não
+  travarem e os novos nascerem com nome; a base gravada com outro `--pattern` é recusada. A ocorrência que a base já
+  tinha no outro estado do mesmo código (sem termo ↔ ambíguo, mesmo arquivo e código) sai como `reclassified` e não
+  reprova: nomear o primeiro termo de um código que colide muda o estado das menções antigas, e quem nomeia não paga
+  por elas. rc 1 com achado que reprova ou com grafo que não se lê, 2 com entrada quebrada.
+- Com `--format json`, o `terms`, o `lookup` e o `lint` usam o formato `kg-ssot.vocab/1` (`spec/vocab.schema.json`). A ferramenta
   não julga: o `x_term` fora do perfil é lido no que dá para ler, e o SHOULD acusa o resto.
 
 ## `kg_criterion.py`: o critério pré-registrado (4.21.0)
@@ -939,6 +1297,199 @@ python3 -I -B vendor/kg-ssot/tools/kg_audit.py --root . --format csv --view evid
   `--fail-on-gap`, quando um item tem lacuna ou algo foi pulado, e 2 com entrada quebrada. O `xlsx` pede `--output`. Dê o corpus com
   `--root`: a aresta para outro grafo se resolve pelo caminho a partir da raiz.
 
+## `kg_trace.py`: o trace que não resolve (4.25.0)
+
+O `trace:` de um nó diz onde mora o "porquê" dele. O leitor confere que ele está lá, nunca que ainda aponta para algo:
+o leitor não toca o disco, então roda em qualquer lugar, inclusive em JavaScript. Um `trace:` que aponta para um
+arquivo movido ou renomeado passa no gate e engana quem volta a ele. Esta ferramenta confere a âncora a partir da raiz
+do repositório, como o `kg_criterion.py` confere um `sha256`.
+
+```bash
+python3 -I -B vendor/kg-ssot/tools/kg_trace.py check --root .
+python3 -I -B vendor/kg-ssot/tools/kg_trace.py check --root . --external-root memory/ --format json
+```
+
+- **O que ele lê.** Os `.kg.yaml` e `.kg.json` que o git rastreia sob a raiz, fora do vendor, de `docs/materials/` e
+  das pastas de fixture (`fixture/`, `fixtures/`, `__fixtures__/`, `testdata/`, `__snapshots__/`, em qualquer nível). O
+  `--exclude` soma padrões, e o `--no-default-excludes` tira os padrões. Um trace que não é texto conta como
+  `not_text`; um nó com id repetido ou fora de texto, que o gate já reprova no MUST, não é lido aqui. Se os seus grafos
+  ancoram numa pasta de fora do repositório (a memória de uma sessão), o check fica vermelho até que você a declare com
+  `--external-root`. Sem nenhum grafo lido, ele avisa.
+- **O que é julgado.** O texto do trace até o primeiro `:` ou `#` (`arquivo:linha`, `arquivo#seção`), e só quando
+  parece caminho do repositório. Fora de julgamento, e contados à parte, nunca em silêncio:
+  - `absolute`: um caminho absoluto ou uma URL (outra máquina ou rede);
+  - `external_root`: um prefixo que você declara com `--external-root` (uma pasta que mora fora do repositório);
+  - `not_path`: um caractere fora de `[A-Za-z0-9_./-]` (um comando, prosa), um nome sem barra (palavra solta, chave de
+    configuração), ou o primeiro segmento com ponto e sem começar por ponto (um hostname, `support.example.com/...`).
+
+  Um nome sem barra só entra quando é um arquivo rastreado na raiz do repositório com o nome exato (`ARCHITECTURE.md`), e
+  nenhum arquivo de mesmo nome fica ao lado do grafo nem na pasta pai dele. `./x` e `x` são o mesmo alvo.
+- **Onde resolve.** Na raiz do repositório, na pasta do grafo ou na pasta pai do grafo (esta só quando o grafo não está
+  na raiz). Um alvo que sai da raiz (`../irmão/x`) não resolve: o clone do CI não o tem.
+- **Saída e rc.** Cada alvo que não resolve é `integrity.trace-target-missing`. `--format json` dá `kg-ssot.trace/1`
+  (`spec/trace.schema.json`). Desde a 4.25.1 ele lista também `resolved_targets`: para cada trace que resolve, o
+  arquivo e o id do nó, o alvo julgado, o `path` do que o check viu existir, relativo à raiz e com os links seguidos
+  (para que um link seguido de `..` não aponte para outro arquivo), e o `kind`, `file` ou `dir`, que é o que um índice
+  de leitura precisa. Quando o trace passa por um link, o `path` é o destino real, não o texto (no Windows o sistema resolve o `..` no
+  texto antes do link, e `link/../x` é julgado como `x`); o trace que cai na
+  própria raiz é o diretório `.`; o `path` nunca termina em barra, nem no diretório (o `kind` diz que é um); e o `path` guarda a caixa que o sistema de arquivos devolve. O campo é aditivo, e a saída da 4.25.0 segue válida. rc 0 quando todo trace
+  julgado resolve, 1 com um alvo faltando ou um grafo que não se lê,
+  2 com entrada quebrada, e 3 quando nenhum grafo foi lido (desde a 4.27: o corpus vazio não é "todo trace resolve"
+  para um CI que só olha o rc). Estas regras vêm do resolvedor de um adotante medido em milhares de traces; cada corte foi
+  pago por um falso positivo.
+
+### O locator JSON (4.35.0)
+
+Quando um nó aponta para dentro de um arquivo JSON, o `provenance.locator` dele pode ser um JSON Pointer em forma de
+fragmento (`#/color/brand/primary`, RFC 6901), e o `kg_trace check` o segue dentro do arquivo. Assim, um token ou uma
+chave que some do JSON é pego, e não só o arquivo.
+
+- **O que é julgado.** Um `provenance.locator` que é `#` ou começa com `#/`, contra um arquivo `.json` do repositório: o
+  caminho do `provenance.source` quando ele é caminho do repositório, senão o do `trace:`. Um caminho de fonte que não
+  existe mais já é `integrity.trace-locator-missing`: o locator nunca é julgado em outro arquivo. Na fonte, um nome
+  solto com extensão (`tokens.json`) é caminho, porque a fonte não é prosa; uma fonte que sai da raiz do repositório
+  (`../x.json`) é contada como `outside_root`, sem julgamento. O fragmento perde o
+  percent-encoding, depois `~1` vira `/` e `~0` vira `~`; objeto se segue por chave e lista por índice decimal sem zero à
+  esquerda.
+- **Não julgado, contado:** o locator que não é ponteiro (`not_pointer`), a fonte por URL ou caminho absoluto
+  (`absolute`) e o ponteiro sem arquivo `.json` do repositório para ler (`no_json_file`).
+- **Saída e rc.** O ponteiro que não resolve é `integrity.trace-locator-missing`, e o JSON que não se lê é
+  `integrity.trace-locator-unreadable`; os dois dão rc 1. A saída JSON ganha `locators`, aditivo e fora do `required`,
+  então a saída da 4.25 segue válida. Ponha o caminho também no `trace:`: é ele que diz que o próprio arquivo sumiu.
+
+### O locator pelo esquema, e o hash da fonte (4.37.0)
+
+Quando um nó declara `provenance.scheme` ou `provenance.sha256` (contrato v4.17), o `kg_trace check` abre a fonte e os
+confere.
+
+- **A fonte.** O arquivo do repositório que o `provenance.source` nomeia ou, com `--with PREFIXO=PASTA`, o arquivo que
+  uma URL nomeia no commit da URL (`<prefixo>/<commit>/<caminho>`), lido de um clone local do outro repositório com
+  `git show`. A pasta tem de ser a raiz de um clone git, e a referência da URL, o nome de um commit: o commit que o
+  clone não tem, ou a pasta que não é a raiz de um clone, é `missing_source`, e o nome de branch ou de tag (`main`,
+  `HEAD`) é `unpinned`, porque anda. Uma fonte fixada nunca é conferida contra outra versão. A URL sem `--with` que
+  case é contada como `absolute`.
+- **O hash.** O `provenance.sha256` contra o conteúdo da fonte como o git o guarda: o arquivo rastreado e sem mudança
+  desde o índice é lido do blob, então um checkout que troca as quebras de linha (`core.autocrlf`, o padrão do git no
+  Windows) dá o mesmo hash que no Linux, e o mesmo de `git show <commit>:<caminho> | sha256sum`. O arquivo com
+  mudança, ou fora do git, é lido do disco. A diferença é `integrity.trace-sha256-mismatch`, a fonte mudou depois de
+  lida.
+- **O locator.** `text` (o intervalo de linhas ou de caracteres existe, com os caracteres em code points e cada quebra
+  de linha contada como um, como pede a RFC 5147), `csv` (a linha, a coluna ou a célula existe, a coluna da célula
+  contra a linha dela), `quote` (o texto exato aparece, com os espaços em sequência contados como um), `kg-node` (o nó
+  existe no grafo) e `json-pointer` (ele resolve numa fonte `.json`, nas duas formas da RFC 6901). Fora do alcance é
+  `integrity.trace-locator-out-of-range`; a citação que não está lá, `integrity.trace-quote-missing`. Não julgado, e
+  contado, nunca como ok: `pdf`, `media` e `html` (`form_only`, julgados pela forma no schema), o locator fora da
+  gramática do esquema, o scheme fora da tabela ou o `sha256` fora da forma (`malformed`, que o schema já alerta), o
+  JSON Pointer numa fonte que não é JSON (`not_json`) e a fonte que não é UTF-8 (`not_text`). O ponteiro julgado aqui
+  não é julgado de novo em `locators`; o que não pôde ser julgado aqui (a fonte que sumiu, a âncora no `trace:`)
+  segue julgado lá, como na 4.35.0.
+- **Saída e rc.** Cada falha dá rc 1. A saída JSON ganha `schemes`, aditivo e fora do `required`.
+
+```bash
+kg-trace check --root . \
+  --with https://github.com/acme/core/blob=../core
+```
+
+### O hash de um nó citado, e o `digest` (4.38.0)
+
+Com `scheme: kg-node`, o `provenance.node_sha256` (contrato v4.18) é comparado com o hash canônico do nó citado, lido no
+commit fixado: a diferença é `integrity.trace-node-sha256-mismatch`, e a saída JSON conta `node_sha256_checked`. Uma
+mudança em outro nó do mesmo arquivo não mexe nele. O `kg_trace.py digest ARQUIVO#ID...` imprime o hash a registrar; o
+leitor JavaScript exporta `nodeCanonical(doc, id)`, a mesma string canônica, para o SHA-256 da plataforma. O hash cobre o nó citado inteiro, `verified_at` incluído, então recarimbar o nó citado
+derruba as pontes para ele, e é para isso que ele serve. O nó citado que se repete, ou que não tem forma JCS (um número
+de valor inteiro fora de ±(2^53−1)), não tem hash a conferir e conta como `not_canonical`. Quando a ponte leva os dois
+hashes, o `sha256` do arquivo é conferido antes e a mudança num vizinho ainda a derruba: numa ponte `kg-node`, deixe só
+o `node_sha256`. O `digest` lê a árvore de trabalho sob a raiz; para uma fonte fixada, leia antes o arquivo no commit
+(`git show <commit>:<caminho>`).
+
+```bash
+kg-trace digest docs/graph/seals.kg.yaml#D_RETRY_POLICY
+```
+
+Com `--format json` (4.39.0), o `digest` devolve `kg-ssot.digest/2` (`spec/digest.schema.json`; `/2` desde a 4.40.0):
+um resultado por referência, com o `node_sha256` e o `status` `ok`, `not_found`, `file_missing`, `unreadable` ou
+`no_canonical_form`, e o mesmo código de saída do texto. O `node_sha256` vem com `ok` e é null nos outros. Desde a
+4.40.0, o arquivo que não existe sai `file_missing` (no texto, `ARQUIVO AUSENTE`), e o que não é UTF-8 sai
+`unreadable` com o `code` `encoding.not-utf8` (ou `io.unreadable`, quando existe e não se lê): cada um é resultado
+da própria referência, e o lote segue. Desde a 4.39.1, o grafo que não parseia sai `unreadable`, com o `code` do leitor, e não mais
+`not_found`: o nó não foi procurado, então não está ausente. Leia o valor pelo campo, em vez de partir a linha de texto. Só a chamada quebrada para o lote antes de qualquer
+resultado, nos dois formatos, com rc 2: um caminho fora da raiz, ou uma referência sem `ARQUIVO#ID`.
+
+### O checador de projeção (`kg_trace.py projection`, 4.35.0)
+
+Uma página de contexto em Markdown (negócio, técnico, design) pode declarar que é projeção de grafos: o
+`projection_of` do frontmatter lista os grafos, e a página cita ids de nó entre crases. O checador torna essa
+disciplina verificável.
+
+```bash
+python3 -I -B vendor/kg-ssot/tools/kg_trace.py projection --root .
+python3 -I -B vendor/kg-ssot/tools/kg_trace.py projection --root . --with https://github.com/acme/core/blob=../core
+```
+
+```yaml
+---
+projection_of:
+  - docs/graph/product.kg.yaml
+  - https://github.com/acme/core/blob/<sha>/docs/graph/core.kg.yaml   # outro repositório, fixado no commit
+projection_ignore:   # nomes entre crases que não são id de nó
+  - BUILD_TOKEN
+---
+```
+
+- **O que é lido.** Todo `.md` rastreado cujo frontmatter tem `projection_of`, ou as páginas que você nomear. A página
+  nomeada sem `projection_of` conta como `no_projection`; na varredura, o frontmatter sem ele nem é lido.
+- **O que conta como id citado.** Texto entre crases na forma de id (`D_ALGO`, `E_X_1027`), na prosa ou dentro de um
+  bloco de código. Um id em texto corrido, fora de crases, não é lido; uma página que declara `projection_of` e não
+  cita id entre crases sai em `uncited`, com um aviso, porque nada foi conferido. As palavras do próprio
+  contrato (tipos de aresta como `TRACES_TO`, valores de enum) e os nomes do `projection_ignore` são contados à parte.
+- **Quatro baldes.** `resolved` (num grafo do `projection_of`); `elsewhere` (só em outro grafo do repositório: aviso,
+  não reprova); `outside` (o `projection_of` nomeia por URL um grafo de outro repositório que o `--with` não leu: não
+  julgado, contado); `missing` (`integrity.projection-id-missing`).
+- **`--with PREFIXO=PASTA`** lê esse outro grafo de uma pasta local, no commit da URL quando a pasta é um repositório
+  git que o tem, como no `kg_query --chain`. Uma URL que o `--with` cobre e que não se lê (ausente no ref, fora de
+  UTF-8, que não é grafo) é erro de grafo (rc 1), nunca `outside`. Um grafo lido da árvore de trabalho, porque o ref da
+  URL não está naquela pasta, sai em `unpinned`, com um aviso.
+- **Saída e rc.** `--format json` dá `kg-ssot.projection/1` (`spec/projection.schema.json`). rc 0 sem `missing` e com
+  todo grafo do `projection_of` lido; 1 caso contrário; 2 entrada quebrada (frontmatter que não se lê, `--root` que não
+  é pasta).
+
+## `kg_vector.py`: o modelo e o índice da busca por semelhança (4.26.0)
+
+O `kg_query --semantic` acha o nó quando a pergunta usa outras palavras que não as do label. É opcional: precisa do
+extra `vector` (`pip install "kg-ssot[vector]"`, que traz onnxruntime, tokenizers e numpy; no vendor, instale o
+`tools/requirements-vector.txt` com `--require-hashes`). Sem ele, o kit roda como sempre, e só o `--semantic` e este
+script recusam, com rc 3 e rc 2 e o que instalar. Nada aqui entra em veredito: o contrato, o gate e o `--text` não
+dependem do vetor.
+
+```bash
+python3 -I -B vendor/kg-ssot/tools/kg_vector.py fetch                 # o modelo, uma vez (cerca de 250 MB)
+python3 -I -B vendor/kg-ssot/tools/kg_vector.py index --root .        # o cache, refeito só onde um nó mudou
+python3 -I -B vendor/kg-ssot/tools/kg_query.py --root . --text "busca vetorial" --semantic "vale a pena adotar busca vetorial?"
+```
+
+- **O modelo** é um arquivo ONNX com a revisão e o sha256 fixados no script (`kg_vector.py models`): o padrão é o
+  modelo multilíngue que a bancada mediu (cerca de 50 línguas, 128 tokens). O `fetch` o baixa do Hugging Face para
+  `$KG_SSOT_MODEL_DIR` (ou `.cache/kg-ssot/models na pasta pessoal`) e confere o sha256 antes de pôr no lugar; cada carga confere de
+  novo, e a consulta nunca vai à rede. Sem rede, ponha os arquivos lá.
+- **O texto de um nó** é o label e a narrative, juntos por um espaço; o vetor é a média dos tokens, normalizada. Ele
+  reproduz o embedder da bancada: nos 403 nós dela, o menor cosseno foi 0,9999999.
+- **O índice** é um cache em `<raiz>/.kg-ssot/vector/<modelo>/index.npz`, com um `.gitignore` que o deixa fora do
+  git: um vetor por nó e o sha256 do texto que o gerou, num arquivo só, trocado de uma vez e conferido na carga (forma,
+  dimensão, valores finitos, chaves únicas); o índice que não passa na conferência é ignorado e refeito. O nó editado depois do índice não fica com o vetor velho: a consulta o
+  embute na hora e o conta em `embedded_now`, e o próximo `index` refaz só o que mudou. Sem índice, a consulta embute
+  todo candidato (nos 403 nós da bancada, cerca de 15 s; com o índice, cerca de 2 s). Num corpus de 6.385 nós, o
+  primeiro `index` levou cerca de 10 minutos em 8 núcleos, o seguinte 7 s, e uma consulta híbrida com o índice 7 s. Dê
+  ao `index` e à consulta os mesmos `--exclude`: o nó que o índice deixou de fora é embutido na hora a cada consulta.
+- **No servidor MCP**, o `kg_query` aceita `semantic` quando o servidor tem o extra e o modelo; senão a ferramenta
+  responde com um erro que diz o que falta, nunca só com o texto. O servidor não tem índice em disco: ele embute cada
+  nó uma vez por processo e guarda o vetor na memória pelo sha256 do texto, então a primeira chamada semântica num
+  armazém grande é a lenta.
+- **O nó sem texto** (sem label e sem narrative) vai para o fim da ordem do vetor: o vetor de um texto vazio não diz
+  nada sobre ele. O pacote MCPB, a imagem GHCR e o pacote npm não levam
+  o vetor: ele vem pelo pacote PyPI com o extra, ou pelo vendor com o `tools/requirements-vector.txt`.
+
+rc 0 feito; 2 com entrada quebrada, extra ou modelo ausente, arquivo que não confere, ou download que falhou.
+
 ## `kg_prov_export.py`: a proveniência em PROV-O
 
 Exporta um `.kg.yaml` para [PROV-O](https://www.w3.org/TR/prov-o/) em JSON-LD, para quem já usa ferramentas do
@@ -978,11 +1529,64 @@ Trecho da saída, o nó com `provenance`:
 
 O que ele **não** exporta, de propósito:
 
-- **As arestas.** `SUPPORTS`, `REFUTES` e as outras são relações de evidência, e derivação em PROV é relação de
-  produção. Exportá-las como `wasDerivedFrom` diria algo que o grafo não diz.
+- **As arestas, por padrão.** `SUPPORTS`, `REFUTES` e as outras são relações de evidência, e derivação em PROV é
+  relação de produção. Exportá-las como `wasDerivedFrom` diria algo que o grafo não diz. Com `--edges`, elas saem de
+  outro jeito, descrito abaixo.
 - **O carimbo como tempo de geração.** `verified_at` sai como `kg:verifiedAt` (tipado `xsd:date` quando é uma data),
   não como `prov:generatedAtTime`: em PROV, o tempo de geração marca quando a entidade passou a existir, não quando
   foi conferida.
+
+### As arestas, com `--edges`
+
+`--edges` exporta todas as arestas, de `edges` e de `external_edges`, sem perda e sem derivação falsa:
+
+- **Toda aresta vira um recurso `kg:Edge`.** Ele leva `kg:edgeType`, `kg:from`, `kg:to`, o rótulo como `rdfs:label`
+  e qualquer outra chave (`trigger`, `x_*`) como `kg:<chave>`, com o nome da chave em percent-encoding, para uma chave `x_` com espaço ainda dar uma IRI válida. Um valor que não é texto vai como JSON, tipado
+  `kg:json`. Assim, qualquer tipo, inclusive os da camada domain, volta inteiro a partir do RDF.
+- **A ponta externa** (`<caminho>#<id>`) vai como o literal `kg:fromRef` ou `kg:toRef`, porque a IRI de um nó de outro
+  grafo depende do `meta.id` daquele arquivo. Uma ponta que não é id de nó válido (entrada que o contrato recusa, como
+  um caminho absoluto) também vai como literal, para nunca virar uma IRI quebrada que cada leitor RDF lê de um jeito. Um `from` ausente (o grafo inteiro) vai como `kg:fromGraph true`.
+- **Entre dois nós locais, três tipos ganham também uma tripla-padrão:**
+  - `SUPPORTS` ganha `cito:supports`, da [CiTO](https://sparontologies.github.io/cito/current/cito.html);
+  - `REFUTES` ganha `cito:refutes`;
+  - `SUPERSEDES` ganha `dcterms:replaces`, dos [DCMI Terms](https://www.dublincore.org/specifications/dublin-core/dcmi-terms/).
+
+  Os outros tipos não ganham nenhuma, porque a PROV não tem par para nenhum dos três e não se achou termo-padrão para
+  o resto.
+- **Nenhuma aresta gera `prov:wasDerivedFrom`.**
+
+Sem a opção, a saída é byte a byte a de antes. Antes da release, o mapeamento foi medido em 213 grafos e 9.988 arestas,
+contra critérios registrados antes da medição. Todas as arestas voltaram a partir do RDF lido pelo rdflib, e o custo
+foi de 1,7 vez o da exportação simples.
+
+### O documento inteiro, com `--full`
+
+`--full` implica `--edges` e exporta também todo campo de cada nó e do `meta`. Assim, o YAML carregado pode ser
+remontado a partir do RDF:
+
+- **Todo campo de cada nó vai como `kg:<chave>`,** inclusive os que já saem por outro termo (`label`, `status`,
+  `provenance`…). Texto vai como literal simples, e qualquer outro valor (número, booleano, nulo, lista, mapa) vai como
+  JSON, tipado `kg:json`.
+- **Um recurso `kg:Graph` em `<base><meta.id>`** leva cada chave do `meta` como `kg:<chave>`, e cada chave extra do
+  topo (as `x_*`) como `kg:top-<chave>`.
+- **Um valor que não cabe em JSON** faz o exportador sair com rc 2, nomeando o campo.
+
+A ordem dos itens e a forma de superfície (aspas, comentários, estilo) não são guardadas. Antes da release, o `--full`
+foi medido em 209 grafos, 7.778 nós e 9.906 arestas, contra critérios registrados antes da medição. O YAML carregado
+voltou igual a partir do RDF em todos os grafos, e exportar o corpus inteiro do core levou 0,25 s e 19,7 MB num runner
+de CI.
+
+Para ler a saída em ferramentas RDF, instale o extra `rdf`: `pip install "kg-ssot[rdf]"` (rdflib) ou, no vendor, o
+`tools/requirements-rdf.txt` com `--require-hashes`. Ele fica fora do perfil `gate`, e o exportador em si não precisa
+dele. O CI lê com o rdflib a saída `--edges` da suíte inteira e dos grafos do repo, e reconstrói toda aresta só a
+partir do RDF:
+
+```python
+import rdflib, subprocess
+out = subprocess.run(["kg-prov-export", "--edges", "grafo.kg.yaml"], capture_output=True, text=True, check=True).stdout
+g = rdflib.Graph().parse(data=out, format="json-ld")
+print(len(g), "triplas")
+```
 
 O exportador não valida o grafo: rode o `kg_validate.py` antes. `--base IRI` troca o prefixo das IRIs dos nós (o
 default é `urn:kg-ssot:graph:`, e cada nó fica em `<base><meta.id>#<id>`); o vocabulário `kg:` mora em
@@ -1016,7 +1620,7 @@ python3 -I -B vendor/kg-ssot/tools/kg_migrate.py apply --profile kg-migrate.prof
 - **O perfil escolhe dentro do contrato e nunca o relaxa.** Toda proposta é conferida contra o schema MUST e o schema
   SHOULD de forma antes de virar proposta. A que reprovaria vai para revisão com o motivo, e o template que resolve
   para vazio também. Um aviso de coerência que a proposta acende não a barra, porque o aviso diz a verdade sobre o
-  nó. Por exemplo, um `testemunho` num nó PROD acende `integrity.testimony-in-prod`: a proposta segue, e o nó vai para
+  nó. Por exemplo, um `testimony` num nó PROD acende `integrity.testimony-in-prod`: a proposta segue, e o nó vai para
   quem revisa com o aviso nomeado.
 - **O `apply` grava arquivo por arquivo, por texto, e os comentários ficam.** Depois ele relê o arquivo e confere a
   invariância: cada nó fica igual ao de antes, fora as chaves que a ação autoriza, e o diff só acrescenta linhas,

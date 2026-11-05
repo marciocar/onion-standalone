@@ -1,4 +1,4 @@
-<!-- translation-of: docs/manual/03-format.md sha256:d32560d49c4e0e25 -->
+<!-- translation-of: docs/manual/03-format.md sha256:99dcaf26d6c806f9 -->
 # 3. Referência do formato
 
 [English](../03-format.md) | **Português (Brasil)**
@@ -109,7 +109,7 @@ No topo, no `meta`, no nó, na aresta e na aresta externa, qualquer outra chave 
 |---|---|---|
 | `source` | texto | obr. Não vazio e não marcador (`unknown`, `n/a`, `tbd`, `?`...) |
 | `locator` | texto | obr. Não vazio |
-| `method` | texto | obr. Não vazio. SHOULD: `<classe>: <detalhe>`, com a classe entre `medição`, `leitura`, `juízes`, `derivado` e `testemunho` |
+| `method` | texto | obr. Não vazio. SHOULD: `<classe>: <detalhe>`, com a classe entre `measurement`, `reading`, `judges`, `derived` e `testimony` (os em português, `medição`, `leitura`, `juízes`, `derivado`, `testemunho`, são alias aceitos desde o v4.16) |
 | `locality` | enum | opcional. `repo` `web` `host` `pessoa` `privado`; fora do enum alerta. Descreve onde está a cópia que você leu, não a classificação do documento |
 | `x_*` | qualquer | outra chave alerta, não reprova |
 
@@ -138,8 +138,9 @@ No topo, no `meta`, no nó, na aresta e na aresta externa, qualquer outra chave 
 | `x_*` | qualquer | |
 
 Uma referência externa é `<caminho>.kg.yaml#<id>`, ou `<caminho>.kg.json#<id>` desde o v4.7, com o caminho relativo
-à raiz do repositório e escrito com `/`. Cada segmento começa por letra, dígito ou `_`. Caminho absoluto, `..`, `\`
-e `:` reprovam.
+à raiz do repositório e escrito com `/`. Cada segmento começa por letra, dígito ou `_`, ou, desde o v4.15, por um
+ponto seguido de um deles (`.github/`, `.config/`). Caminho absoluto, os segmentos `.` e `..`, `\` e `:`
+reprovam.
 
 ## Perfis canônicos de `x_` (v4.11 e v4.12)
 
@@ -173,7 +174,8 @@ data em que foi conferido e quando conferir de novo.
 | `pref` | texto | obr. O termo preferido |
 | `lang` | texto | uma etiqueta BCP 47 (`pt-BR`, `en`) |
 | `definition` | texto | |
-| `notation` | texto | um código que identifica o termo (`GTIN`, um número de catálogo) |
+| `notation` | texto | um código que identifica o termo (`GTIN`, um número de catálogo, `O1`) |
+| `scheme` | slug | o vocabulário a que o termo pertence (v4.14): minúsculas, dígitos e hífen. Sem ele, o esquema é o grafo |
 | `labels` | lista | os sinônimos, cada um um objeto com as chaves abaixo |
 
 | Chave do sinônimo | Tipo | Regra |
@@ -193,13 +195,29 @@ O termo aposentado é o nó com `status: superseded` e uma aresta `SUPERSEDES` d
 `kg_vocab.py` lista os termos, resolve um texto para o termo dele e exporta para o SKOS-XL e o Apache Ossie
 (capítulo 5).
 
+**Um código curto com nome legível (v4.14).** Um código como `O1`, `V3` ou `r16` vale desde que tenha nome. Dê a ele um
+termo: o código é a `notation`, o nome é o `pref`, e o `scheme` diz a que vocabulário ele pertence, como o
+`skos:notation`, o `skos:prefLabel` e o `skos:inScheme` no SKOS. O id do nó continua curto e estável. O mesmo código
+pode querer dizer duas coisas em dois esquemas (a opção `O1` de uma decisão e a onda `O1` de uma recuperação): fora do
+grafo dele, cite como `esquema:código`. Dentro de um esquema, um código nomeia um conceito só, então dois termos vivos
+com a mesma notation no mesmo esquema alertam como `integrity.term-notation-duplicate`; o esquema do grafo tem o
+nome do `meta.id`, então um esquema declarado com esse nome é o mesmo esquema. O `kg_vocab.py lint` confere os
+códigos escritos nos labels e nas narrativas contra o vocabulário (capítulo 5).
+
 ```yaml
   - id: T_EAN
     node_type: entity
     plane: DEV
-    status: open
+    status: confirmed
     impact: 3
     confidence: 0.9
+    verified_at: "2026-10-22"
+    verified_against: "o PDF do dicionário de dados baixado em 2026-10-22"
+    provenance:
+      source: "https://dados.anvisa.gov.br/dados/TA_PRECO_MEDICAMENTO%20-%20Dicionario%20de%20Dados.pdf"
+      locator: "itens 9, 10 e 11"
+      method: "reading: o PDF baixado, verbete a verbete"
+      locality: web
     label: "Código EAN: o código de 13 dígitos que identifica o país, o fabricante e o produto."
     x_term:
       pref: "Código EAN"
@@ -222,6 +240,10 @@ O termo aposentado é o nó com `status: superseded` e uma aresta `SUPERSEDES` d
 
 O exemplo inteiro, tirado do dicionário de dados aberto da CMED/ANVISA, está em
 [`spec/vocab-examples/cmed-dictionary.kg.yaml`](../../../spec/vocab-examples/cmed-dictionary.kg.yaml).
+
+Um termo em vigor é `confirmed`, com a `provenance` da fonte de onde foi adotado, como qualquer outro fato. Deixe-o
+`open` só enquanto a definição ainda está em negociação: o `kg_vocab.py` resolve um termo aberto do mesmo jeito, mas a
+fila de nós abertos (`kg_query --open`) listaria uma definição assentada como trabalho pendente.
 
 ### `x_mirror`, `x_doc_cycle` e `x_questionnaire`
 

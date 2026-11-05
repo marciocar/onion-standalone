@@ -2,8 +2,8 @@
 
 <!-- mcp-name: io.github.marciocar/kg-ssot -->
 
-**A verifiable knowledge graph: every claim says where it came from, when it was verified, and what depends on it.
-Your CI rejects the claims that don't.**
+**The trust layer for a company brain: a knowledge graph where a confirmed claim says where it came from and can say
+when it was verified, and where a decision comes back for review when a source it pinned changes.**
 
 This package ships the formal KG-SSOT contract and the tools that enforce it:
 
@@ -17,7 +17,7 @@ This package ships the formal KG-SSOT contract and the tools that enforce it:
 - the **provenance exporter** to PROV-O in JSON-LD.
 
 The contract, the suite, and the verdict schema ship inside the package. The reader depends on no agent harness.
-It needs Python 3.11 or later, PyYAML, and jsonschema.
+It needs Python 3.12 or later, PyYAML, and jsonschema.
 
 ## Install
 
@@ -27,6 +27,9 @@ pip install kg-ssot
 
 To run the commands without installing them into your environment, use `pipx install kg-ssot` or
 `uvx --from kg-ssot kg-validate`.
+
+The search by meaning (`kg-query --semantic` and `kg-vector`) is optional: `pip install "kg-ssot[vector]"` adds
+onnxruntime, tokenizers, and numpy, and `kg-vector fetch` downloads the model, pinned by sha256.
 
 ## Quickstart
 
@@ -57,7 +60,7 @@ kg-conformance | tail -2
 ```
 
 ```text
-latest: 438/438 (gates the rc)
+latest: 512/512 (gates the rc)
 optional: 10/24 (report only)
 ```
 
@@ -77,6 +80,8 @@ Only `latest/` sets the exit code. The `optional/` cases are reported and never 
 | `kg-vocab` | The domain vocabulary (the `x_term` profile): lists the terms and what is due, resolves a text to its term, and exports to SKOS-XL and Apache Ossie |
 | `kg-criterion` | The pre-registered criterion: prints the `sha256` of a criterion version and checks each version against its text or file, and each citation of another graph |
 | `kg-audit` | The audit package by question: one row per questionnaire item, with the answer, the verdict, the dated evidence, the gaps, and the owner, in CSV, XLSX, or JSON |
+| `kg-trace` | The trace that does not resolve: each node's `trace:` anchor against the files of the repository, with what is not judged counted apart |
+| `kg-vector` | The model and the index of `kg-query --semantic`, the search by similarity; needs `pip install "kg-ssot[vector]"` |
 | `kg-prov-export` | Exports each node's provenance as `prov:Entity` and `prov:Derivation` in JSON-LD |
 
 As a library, the modules live under `kg_ssot`: `kg_ssot.kg_validate`, `kg_ssot.kg_store`, `kg_ssot.kg_mcp`, and the
