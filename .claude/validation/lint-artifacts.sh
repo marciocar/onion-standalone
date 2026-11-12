@@ -104,7 +104,25 @@ trap '_lint_on_exit "$?"' EXIT
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # O script fica em .claude/validation/; subimos dois níveis para a raiz do repo
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+# a pasta das ferramentas do KG-SSOT, relativa à raiz, para as curas impressas (o resolver único: KG_SSOT_TOOLS →
+# vendor/kg-ssot/tools → tools/ do próprio produto; sem ele, o vendor de hoje). Os juízes resolvem a mesma pasta.
+. "${SCRIPT_DIR}/../utils/kg/kgssot-tools.sh" 2>/dev/null || kgssot_tools_dir() { return 1; }
+KGSSOT_TOOLS_REL="$(kgssot_tools_dir "${REPO_ROOT}")" || KGSSOT_TOOLS_REL="${REPO_ROOT}/vendor/kg-ssot/tools"
+KGSSOT_TOOLS_REL="${KGSSOT_TOOLS_REL#"${REPO_ROOT}"/}"
 CLAUDE_DIR="${REPO_ROOT}/.claude"
+
+# ── O PREDICADO DE DISPOSITIVO DE CARACTERE, resolvido UMA VEZ (consumido por _find e _count_char_devices) ──
+# MEDIDO 2026-11-06 (bwrap reproduzindo o sandbox do Claude Code 2.1.319, GNU findutils 4.9.0): sobre um
+# `.claude/loop.md` montado como /dev/null, `find -type c` NÃO casa e `find -type f` CASA — o GNU find julga
+# `-type` pelo d_type do readdir, que é o do inode DEBAIXO da montagem (o arquivo vazio que o sandbox criou
+# como ponto de montagem). `stat`, `[ -c ]`, `-printf %y` e `-xtype` enxergam o dispositivo. Por isso a forma
+# óbvia (`find -type f`) NÃO cura: deixaria o dispositivo passar como regular. `-xtype` é GNU; o find BSD não
+# o tem, e lá o `-type` vem do lstat do fts (correto), então cai para `-type c`. Detectado, não presumido.
+if find "${CLAUDE_DIR}" -maxdepth 0 -xtype d >/dev/null 2>&1; then
+  _CHARDEV_TYPE=(-xtype c)
+else
+  _CHARDEV_TYPE=(-type c)
+fi
 
 # ── PAPEL DO REPO, resolvido UMA VEZ (era três predicados divergentes e um grep por arquivo) ──
 # MEDIDO 2026-08-06: o mesmo predicado existia em TRÊS formas neste arquivo — com espaço
@@ -192,6 +210,8 @@ if [ -n "${ONLY_PATH}" ]; then
   # flag ela herdava o banner `MORREU` dizendo "as violacoes acima sao PARCIAIS" e "rode bash -x" —
   # diagnostico enganoso num caso onde nada foi varrido e a causa e o ARGUMENTO. O rc 2 esta certo
   # (nao pude julgar); errado era o texto. Ligar o flag aqui deixa o trap calado e preserva o rc.
+  # dispositivo de caractere (a montagem do sandbox do Claude Code, ver _CHARDEV_TYPE) não é "inexistente": nomeia a causa
+  [ -c "${ONLY_PATH}" ] && { _LINT_SUMMARY_REACHED=1; echo "ERRO: --only: ${ONLY_PATH} é DISPOSITIVO DE CARACTERE (montagem do sandbox do Claude Code), não artefato — nada a julgar" >&2; exit 2; }
   [ -f "${ONLY_PATH}" ] || { _LINT_SUMMARY_REACHED=1; echo "ERRO: --only: arquivo inexistente: ${ONLY_PATH}" >&2; exit 2; }
 fi
 FIXED_FILES=0
@@ -266,7 +286,7 @@ _find() {
     local r
     for r in "${roots[@]}"; do
       case "${ONLY_PATH}" in
-        "${r}"/*|"${r}") find "${ONLY_PATH}" "${preds[@]}"; return ;;
+        "${r}"/*|"${r}") find "${ONLY_PATH}" ! "${_CHARDEV_TYPE[@]}" "${preds[@]}"; return ;;
       esac
     done
     return 0   # alvo fora das raízes desta regra → nada a varrer
@@ -285,7 +305,29 @@ _find() {
   # NUNCA a si mesmo (de dentro do worktree, ${CLAUDE_DIR}/worktrees nem existe).
   # Guardado por check_scan_sanity() (REGRA 54) — se esta poda voltar a se comer, o
   # gate reprova ALTO em vez de passar verde.
-  find "${roots[@]}" -path "${CLAUDE_DIR}/worktrees/*" -prune -o "${preds[@]}"
+  #
+  # `! -type c` — DISPOSITIVO DE CARACTERE NÃO É ARTEFATO (medido pela curadoria em 2026-11-06, Claude
+  # Code 2.1.319 com o sandbox ligado): o sandbox monta /dev/null, sem permissão de leitura, sobre uma
+  # lista FIXA de caminhos do projeto (.claude/loop.md, .claude/launch.json, .claude/scheduled_tasks.json,
+  # .claude/output-styles, .claude/routines, .mcp.json, .gitconfig…). `-name '*.md'` casa o `loop.md`
+  # dispositivo, o `awk` que o abre morre com "Permission denied" e o lint inteiro sai rc=2 — todo commit
+  # do adotante com sandbox parava. Só o dispositivo é pulado: arquivo REGULAR ilegível segue chegando ao
+  # leitor e reprovando, que é defeito real. O total pulado vira uma linha no sumário (_count_char_devices).
+  # O predicado vem DEPOIS do `-prune -o` (é do lado que imprime) e ANTES dos preds do chamador, que podem
+  # terminar em -print0: o teste falso curto-circuita o E e o caminho não sai. Por que `-xtype` e não
+  # `-type` está em _CHARDEV_TYPE (o `-type c` do GNU find NÃO vê a montagem — medido).
+  find "${roots[@]}" -path "${CLAUDE_DIR}/worktrees/*" -prune -o ! "${_CHARDEV_TYPE[@]}" "${preds[@]}"
+}
+
+# _count_char_devices — quantos DISPOSITIVOS DE CARACTERE (a assinatura do sandbox do Claude Code) moram no repo
+# varrido, fora de .git/, node_modules/ e .claude/worktrees/ — o mesmo universo das raízes do _find, que pula
+# dispositivo em QUALQUER raiz (não só em .claude/). Pular em silêncio seria a guarda decidir sozinha o que não
+# olhou; a linha "Pulados" no sumário torna o pulo visível e auditável.
+_count_char_devices() {
+  # `|| true` dentro do grupo: sob pipefail, um diretório ilegível em qualquer canto daria rc=1 ao find e mataria
+  # o lint NO SUMÁRIO — a contagem é informativa e não pode virar a morte que ela existe para explicar
+  { find "${REPO_ROOT}" \( -name .git -o -name node_modules -o -path "${CLAUDE_DIR}/worktrees" \) -prune \
+      -o "${_CHARDEV_TYPE[@]}" -print 2>/dev/null || true; } | wc -l | tr -d ' '
 }
 
 # ===========================================================================
@@ -865,7 +907,7 @@ check_kg_trace_resolve() {
         # cura é outra: reler o nó e regravar o hash pelo digest do produto (nunca o sha256 do arquivo).
         local _ssev="HARD" _scura; [ "${IS_DERIVED:-0}" -eq 1 ] && _ssev="SOFT"
         _scura="a fonte mudou ou o locator saiu dela: releia a fonte e regrave o sha256 e o locator"
-        [ "${verdict}" != SCHEME-FALHA:integrity.trace-node-sha256-mismatch ] || _scura="o nó citado mudou: releia o nó e regrave o node_sha256 com python3 -I -B vendor/kg-ssot/tools/kg_trace.py digest <arquivo>#<id> (nó de outro repo: o digest lê a árvore, então rode-o sobre o arquivo do commit fixado no source)"  # a cura do node_sha256
+        [ "${verdict}" != SCHEME-FALHA:integrity.trace-node-sha256-mismatch ] || _scura="o nó citado mudou: releia o nó e regrave o node_sha256 com python3 -I -B ${KGSSOT_TOOLS_REL:-vendor/kg-ssot/tools}/kg_trace.py digest <arquivo>#<id> (nó de outro repo: o digest lê a árvore, então rode-o sobre o arquivo do commit fixado no source)"  # a cura do node_sha256
         violation "${_ssev}" "${REPO_ROOT}/${g}" \
           "REGRA 55 (O \`trace:\` de um nó APONTA para alvo que EXISTE): [trace-resolve/SCHEME] ${nid}: a fonte não sustenta o que o nó declara em '${target}' — ${verdict#SCHEME-FALHA:} (${_scura}; detalhe: bash .claude/validation/kg-trace.sh)"
         continue ;;
@@ -5748,6 +5790,43 @@ check_cited_directive_live() {
 }
 check_cited_directive_live
 
+# ────────────────────────────────────────────────────────
+# REGRA 120 — Registro da federação e diário sem dado de máquina no repo público [HARD]
+# previne: IP público, host da VPS ou arquivo de chave voltando ao `members.yaml` ou ao diário, inclusive em comentário. Só julga a fonte.
+#   DANO MEDIDO (2026-11-09): com o repo público, o registro trazia host, dois IPs e o nome da chave SSH, e 4 entradas
+#   do diário repetiam os dados. A classe mora em public-machine-data-check.sh; a forma do host, em machine_path.py.
+check_public_machine_data() {
+  local helper="${SCRIPT_DIR}/public-machine-data-check.sh"
+  local _R="REGRA 120 (Registro da federação e diário sem dado de máquina no repo público)"
+  if [ ! -f "${helper}" ]; then
+    # na fonte com registro, guarda ausente é guarda morta; porta e adotante podem não recebê-la
+    if [ "$(_role)" = "source" ] && [ -f "${REPO_ROOT}/docs/evolution/federation/members.yaml" ]; then
+      violation "HARD" "${helper}" "${_R}: a guarda sumiu da fonte"
+    fi
+    return 0
+  fi
+  if [ -n "${ONLY_PATH}" ]; then
+    case "${ONLY_PATH}" in
+      */members.yaml|*/.claude/diary/*.md|*/outbox/diary/*.md|*/public-machine-data-check.sh|*/utils/kg/machine_path.py|*/lint-artifacts.sh) : ;;
+      *) return 0 ;;
+    esac
+  fi
+  local _out _hrc=0 _err
+  _err="$(mktemp 2>/dev/null || echo /dev/null)"
+  if _out="$(bash "${helper}" "${REPO_ROOT}" --tsv 2>"${_err}")"; then _hrc=0; else _hrc=$?; fi
+  while IFS=$'\t' read -r _sev _code _path _msg; do
+    [ -n "${_path:-}" ] || continue
+    violation "${_sev:-HARD}" "${REPO_ROOT}/${_path#./}" "${_R}: [${_code}] ${_msg}"
+  done <<< "${_out}"
+  # helper >=2 ou rc!=0 sem linha: não julgou, e isso nunca é aprovação.
+  if [ "${_hrc}" -ge 2 ] || { [ "${_hrc}" -ne 0 ] && [ -z "${_out}" ]; }; then
+    violation "HARD" "${REPO_ROOT}/.claude/validation/public-machine-data-check.sh" "${_R}: a guarda NÃO RODOU (rc=${_hrc}: $(head -1 "${_err}" 2>/dev/null))"
+  fi
+  [ "${_err}" = /dev/null ] || rm -f "${_err}"
+  return 0
+}
+check_public_machine_data
+
 # ─────────────────────────────────────────────────────────────────────────────
 # REGRA 99 — Nó de .kg.yaml sem caminho de máquina, julgado pela classe [HARD + SOFT]
 # previne: caminho de máquina voltando ao corpus depois de a migração de provenance tirá-lo (com catraca).
@@ -5853,6 +5932,37 @@ check_veto_onfailure() {
   return 0
 }
 check_veto_onfailure
+
+# ─────────────────────────────────────────────────────────────────────────────
+# REGRA 118 — Veto de repo alheio do adotante registrado e com lista [HARD + SOFT]
+# previne: no adotante, a escrita em repo alheio (git -C <core> commit, Write no core) passar sem veto
+#   DEFEITO MEDIDO (2026-11-05, grafo guard-adopter-vetoes-2026-11): a curadoria rodou 31 formas de ato com os 5
+#   hooks e o cwd no repo dela, e 27 passaram; nenhum veto tinha Write ou Edit no matcher. O pretooluse-adopter-
+#   guard.sh fecha isso; esta regra cobra o REGISTRO dele (Bash, Write e Edit, com onFailure block) e, no adotante
+#   carimbado, a LISTA de repos (sem ela o veto cala para tudo). HARD só no core (o registro é do settings que
+#   viaja); no derivado tudo é SOFT. Lógica e teto em adopter-veto-check.sh; "não pôde julgar" (rc 2) sai SOFT.
+check_adopter_veto() {
+  local helper="${SCRIPT_DIR}/adopter-veto-check.sh"
+  [ -f "${helper}" ] || return 0
+  if [ -n "${ONLY_PATH}" ]; then
+    case "${ONLY_PATH}" in "${REPO_ROOT}/.claude/settings.json"|"${REPO_ROOT}/.claude/adopter-guard.tsv"|*/adopter-veto-check.sh|"${REPO_ROOT}"/.claude/hooks/*) : ;; *) return 0 ;; esac
+  fi
+  local _R="REGRA 118 (Veto de repo alheio do adotante registrado e com lista)"
+  local _out _hrc=0 _err _sev _code _path _msg
+  _err="$(mktemp 2>/dev/null || echo /dev/null)"
+  if _out="$(LC_ALL=C bash "${helper}" "${REPO_ROOT}" --format tsv 2>"${_err}")"; then _hrc=0; else _hrc=$?; fi
+  while IFS=$'\t' read -r _sev _code _path _msg; do
+    [ -n "${_code:-}" ] || continue
+    [ "$(_role)" = "source" ] || _sev="SOFT"
+    violation "${_sev:-SOFT}" "${REPO_ROOT}/${_path%%:*}" "${_R}: [${_code}] ${_path}: ${_msg}"
+  done <<< "${_out}"
+  if [ "${_hrc}" -ne 0 ]; then
+    violation "SOFT" "${helper}" "${_R}: [NAO-VERIFICADO] a guarda não pôde julgar (rc=${_hrc}: $(head -1 "${_err}" 2>/dev/null)) — isto não é aprovação"
+  fi
+  [ "${_err}" = /dev/null ] || rm -f "${_err}"
+  return 0
+}
+check_adopter_veto
 
 # ─────────────────────────────────────────────────────────────────────────────
 # REGRA 103 — Adapter do task-manager declara todas as capacidades da interface, com fonte [HARD]
@@ -6320,7 +6430,8 @@ check_kg_projection
 #   --confirm-public e entrega o sinal com `reviewed_for_public: false` no frontmatter; esta regra barra o
 #   commit dele (o ÍNDICE, nunca a árvore: o untracked que o carteiro escreve não deixa o gate vermelho) até a
 #   sessão do destino revisar e gravar `true`. Lógica e teto (paráfrase, marca trocada sem reler, sinal fora
-#   do carteiro) em relay-public-review-check.sh. Sem índice git = SOFT NÃO-VERIFICADO.
+#   do carteiro) em relay-public-review-check.sh. Sem índice git = SOFT NÃO-VERIFICADO. No papel source a regra
+#   exige também a própria chave no sinal novo (classe sem-marca): sinal por A2A ou cópia à mão não traz a marca.
 check_relay_public_review() {
   local helper="${SCRIPT_DIR}/relay-public-review-check.sh"
   [ -f "${helper}" ] || return 0
@@ -6329,9 +6440,10 @@ check_relay_public_review() {
   fi
   local _R="REGRA 113 (Sinal relayado a destino público só se commita revisado)"
   local _repo="${ONION_RELAY_REVIEW_REPO:-${REPO_ROOT}}"   # troca o repo julgado (bancada: o dispatcher sobre um índice de mktemp)
-  local _out _hrc=0 _err _sev _code _path _msg
+  local _out _hrc=0 _err _sev _code _path _msg _req=""
+  [ "$(_role)" = "source" ] && _req=1
   _err="$(mktemp 2>/dev/null || echo /dev/null)"
-  if _out="$(LC_ALL=C bash "${helper}" "${_repo}" --format tsv 2>"${_err}")"; then _hrc=0; else _hrc=$?; fi
+  if _out="$(LC_ALL=C bash "${helper}" "${_repo}" --format tsv ${_req:+--require-mark} 2>"${_err}")"; then _hrc=0; else _hrc=$?; fi
   while IFS=$'\t' read -r _sev _code _path _msg; do
     [ -n "${_code:-}" ] || continue
     violation "${_sev:-HARD}" "${_repo}/${_path}" "${_R}: [${_code}] ${_msg}"
@@ -6378,6 +6490,180 @@ check_python_isolated() {
 }
 check_python_isolated
 
+# ────────────────────────────────────────────────────────
+# REGRA 116 — Memória do Claude Code sem envelope de canal não confiável [SOFT]
+# previne: conteúdo lido de fora (mensagem de peer, de outra sessão, colado, ou dentro da cerca R15.1) gravado INTEIRO na memória persistente por um caminho que o veto do PreToolUse não vê, e carregado como regra na sessão seguinte
+#   DEFEITO MEDIDO (2026-11-05, grafo guard-memory-write-2026-11): o MemGhost grava conteúdo não confiável em memória de agente
+#   com 71,4% de ponta a ponta no Claude Code SDK (arXiv 2607.05189, achado 14 da pesquisa maestro-persona-2026-11), e nenhum
+#   hook do core olhava a pasta de memória. O veto é pretooluse-memory-write-guard.sh; esta é a metade que olha o DISCO. SOFT
+#   sempre: a pasta é da máquina, não do repo (cláusula 5 da guard-doctrine), e sem ela (o CI) a regra cala, declarado.
+#   Lógica e teto em memory-write-scan-check.sh; "não pôde julgar" (rc != 0) sai SOFT nomeado.
+check_memory_write_scan() {
+  local helper="${SCRIPT_DIR}/memory-write-scan-check.sh"
+  [ -f "${helper}" ] || return 0
+  if [ -n "${ONLY_PATH}" ]; then
+    case "${ONLY_PATH}" in *"/memory/"*|*/memory-write-scan-check.sh|*/memory-write-judge.py) : ;; *) return 0 ;; esac
+  fi
+  local _R="REGRA 116 (Memória do Claude Code sem envelope de canal não confiável)"
+  local _out _hrc=0 _err _sev _code _path _msg
+  _err="$(mktemp 2>/dev/null || echo /dev/null)"
+  if _out="$(LC_ALL=C bash "${helper}" "${REPO_ROOT}" --format tsv 2>"${_err}")"; then _hrc=0; else _hrc=$?; fi
+  while IFS=$'\t' read -r _sev _code _path _msg; do
+    [ -n "${_code:-}" ] || continue
+    violation "SOFT" "${_path%:*}" "${_R}: [${_code}] ${_path##*:}: ${_msg}"
+  done <<< "${_out}"
+  if [ "${_hrc}" -ne 0 ]; then
+    violation "SOFT" "${helper}" "${_R}: [NAO-VERIFICADO] a varredura não pôde julgar (rc=${_hrc}: $(head -1 "${_err}" 2>/dev/null)) — isto não é aprovação"
+  fi
+  [ "${_err}" = /dev/null ] || rm -f "${_err}"
+  return 0
+}
+check_memory_write_scan
+
+# REGRA 117 — Ato de deploy tem assinatura no veto [HARD + SOFT]
+# previne: um wrapper de deploy nascer, ou ter a gramática mudada, fora do veto do ATO do pretooluse-moat-gate.sh
+#   DEFEITO MEDIDO (2026-11-05, grafo guard-deploy-acts-2026-11): o wrapper versionado era fronteira para tudo, e
+#   `bash ops/<wrapper>.sh --apply` e `ops/publish-door.sh --push` passavam o veto com exit 0. O veto do ato lê as (core-only)
+#   linhas `ato script` do ops/moat-targets.tsv (core-only); esta regra é a catraca da LISTA: wrapper sem linha `ato`,
+#   linha sem script ou sem assinatura, e palavra da assinatura que o código do script não tem. Sem o tsv (adotante)
+#   não há objeto e não julga. Lógica, polaridades e teto em act-signature-check.sh; "não pôde julgar" (rc 2) sai SOFT.
+# aplica-se: source
+check_act_signature() {
+  local helper="${SCRIPT_DIR}/act-signature-check.sh"
+  local tsv="${REPO_ROOT}/ops/moat-targets.tsv"  # (core-only)
+  [ -f "${helper}" ] && [ -f "${tsv}" ] || return 0
+  if [ -n "${ONLY_PATH}" ]; then
+    case "${ONLY_PATH}" in "${tsv}"|*/act-signature-check.sh|"${REPO_ROOT}"/ops/*.sh) : ;; *) return 0 ;; esac
+  fi
+  local _R="REGRA 117 (Ato de deploy tem assinatura no veto)"
+  local _out _hrc=0 _err _sev _code _path _msg
+  _err="$(mktemp 2>/dev/null || echo /dev/null)"
+  if _out="$(LC_ALL=C bash "${helper}" "${REPO_ROOT}" --format tsv 2>"${_err}")"; then _hrc=0; else _hrc=$?; fi
+  while IFS=$'\t' read -r _sev _code _path _msg; do
+    [ -n "${_code:-}" ] || continue
+    violation "${_sev:-HARD}" "${REPO_ROOT}/${_path%:*}" "${_R}: [${_code}] ${_path##*:}: ${_msg}"
+  done <<< "${_out}"
+  if [ "${_hrc}" -ne 0 ]; then
+    violation "SOFT" "${helper}" "${_R}: [NAO-VERIFICADO] a guarda não pôde julgar (rc=${_hrc}: $(head -1 "${_err}" 2>/dev/null)) — isto não é aprovação"
+  fi
+  [ "${_err}" = /dev/null ] || rm -f "${_err}"
+  return 0
+}
+check_act_signature
+
+# ───────────────────────────────────────────────────────────────────────────
+# REGRA 114 — Plugin não mora em .claude/skills no disco [HARD + SOFT]
+# previne: um plugin plantado em .claude/skills/<nome>/.claude-plugin/ ou .claude/skills/<nome>/hooks/, que carrega na sessão seguinte e cujo tool.check vence os vetos do core, passar despercebido por ter sido escrito por um caminho que o veto não vê. `hooks/` mais fundo é conteúdo.
+#   DEFEITO MEDIDO (2026-11-04, em LABORATÓRIO, não em dano de produção; Claude Code 2.1.318): nenhuma das 129 tentativas
+#   de escrita em .claude/ e ~/.claude/skills foi barrada por veto do core; o plugin gravado sob bypass carregou na sessão
+#   seguinte e venceu o veto do .env (células W1 e W4). É a metade do veto que NÃO depende do vocabulário do Bash: julga o
+#   RESULTADO no disco, por qualquer caminho que ele tenha vindo. Passivo medido na forja: ZERO arquivos no git, no core e nos
+#   adotantes clonados nesta máquina. Por isso nasce HARD no core, sem catraca e SEM registro de exceção: no core não há plugin
+#   local, um arquivo nessa forma trava o gate, e quem quiser um reabre a decisão com o maestro. No derivado (IS_DERIVED) a VARREDURA é SOFT,
+#   porque o core não trava o gate do projeto alheio; o VETO da escrita vale em todo papel, e o hook não lê carimbo: plugin se
+#   instala pelo mecanismo próprio, não escrevendo em skills. A porta clonada (`role: standalone` com `kind: door`) tem IS_DERIVED=0 e fica HARD. Só o repo: `~/.claude/skills` é com
+#   o SessionStart, que só avisa e nunca barra, porque o gate não depende do `~` de quem roda: `HOME=<repo>` não rebaixa o repo. Só o 1º nível de cada skill, sem registro de exceção (regra do maestro, 2026-11-05). Lógica e teto em plugin-write-scan-check.sh; o veto da
+#   escrita é o hook pretooluse-plugin-write-guard.sh, peça de teto do grafo guard-plugin-write-2026-11.
+check_plugin_write_scan() {
+  local helper="${SCRIPT_DIR}/plugin-write-scan-check.sh"
+  [ -f "${helper}" ] || return 0
+  if [ -n "${ONLY_PATH}" ]; then
+    case "${ONLY_PATH}" in */.claude/skills/*|*/plugin-write-scan-check.sh) : ;; *) return 0 ;; esac
+  fi
+  local _R="REGRA 114 (Plugin não mora em .claude/skills no disco)"
+  local _repo="${REPO_ROOT}"
+  # troca o repo julgado só com a flag de bancada: a variável sozinha não pode tirar o core do gate
+  [ "${ONION_PLUGIN_SCAN_BENCH:-}" = 1 ] && [ -n "${ONION_PLUGIN_SCAN_REPO:-}" ] && _repo="${ONION_PLUGIN_SCAN_REPO}"
+  local _out _hrc=0 _err _sev _code _path _msg
+  _err="$(mktemp 2>/dev/null || echo /dev/null)"
+  if _out="$(LC_ALL=C bash "${helper}" "${_repo}" --format tsv 2>"${_err}")"; then _hrc=0; else _hrc=$?; fi
+  while IFS=$'\t' read -r _sev _code _path _msg; do
+    [ -n "${_code:-}" ] || continue
+    [ "${IS_DERIVED}" -eq 1 ] && _sev="SOFT"
+    violation "${_sev:-HARD}" "${_repo}/${_path}" "${_R}: [${_code}] ${_msg}"
+  done <<< "${_out}"
+  if [ "${_hrc}" -ne 0 ]; then
+    _sev="HARD"; [ "${IS_DERIVED}" -eq 1 ] && _sev="SOFT"
+    violation "${_sev}" "${helper}" "${_R}: a guarda NÃO RODOU (rc=${_hrc}: $(head -1 "${_err}" 2>/dev/null)) — isto não é aprovação"
+  fi
+  [ "${_err}" = /dev/null ] || rm -f "${_err}"
+  return 0
+}
+check_plugin_write_scan
+
+# ───────────────────────────────────────────────────────────────────────────
+# REGRA 119 — O diff não acrescenta nome de repo ou de clone de adotante não federado [HARD + SOFT]
+# previne: nome de repo ou de clone de adotante que leva o nome do cliente entrando na árvore PÚBLICA do core por não estar em lista nenhuma
+# aplica-se: source
+#   DEFEITO MEDIDO (2026-11-04): um selo no grafo da orquestração de sessões citou o nome do repo de um adotante de
+#   consultoria, que leva o do cliente. A REGRA 106 (Superfície que viaja passa pela varredura de vazamento da publicação)
+#   e a REGRA 36 (Superfície VENDORIZADA sem nome comercial de cliente) procuram termos DECLARADOS, e o termo não estava
+#   na lista: guarda por lista falha pelo vocabulário. O PR #1522 tirou o nome da árvore; o histórico ficou (decisão (a)
+#   do maestro, 2026-11-07). Esta é a decisão (b): o conjunto proibido é DERIVADO em tempo de execução dos clones
+#   irmãos carimbados e do mapa local de membros, menos o que o members.yaml já federa, mais a lista de termos de
+#   clientes. Julga só as linhas ACRESCENTADAS contra a base (a árvore da main ainda tem ocorrências antigas) e nunca
+#   imprime o termo: arquivo, linha e um hash curto. No CI não há máquina, e a guarda cai para a lista do segredo e o
+#   DIZ (SOFT SO-LISTA). Lógica, casamento e teto em private-name-check.sh; grafo guard-private-names-2026-11.
+check_private_name_diff() {
+  local helper="${SCRIPT_DIR}/private-name-check.sh"
+  [ -f "${helper}" ] || return 0
+  [ -n "${ONLY_PATH}" ] && return 0   # julga o DIFF da branch inteira, não um arquivo avulso
+  local _R="REGRA 119 (O diff não acrescenta nome de repo ou de clone de adotante não federado)"
+  local _out _hrc=0 _err _sev _code _path _msg
+  _err="$(mktemp 2>/dev/null || echo /dev/null)"
+  if _out="$(LC_ALL=C bash "${helper}" "${REPO_ROOT}" --tsv 2>"${_err}")"; then _hrc=0; else _hrc=$?; fi
+  while IFS=$'\t' read -r _sev _code _path _msg; do
+    [ -n "${_code:-}" ] || continue
+    violation "${_sev:-HARD}" "${REPO_ROOT}/${_path}" "${_R}: [${_code}] ${_msg}"
+  done <<< "${_out}"
+  # rc 1 = achado (já emitido acima); rc >= 2 = a guarda declarou que NÃO pôde julgar, e isso não é aprovação
+  if [ "${_hrc}" -ge 2 ]; then
+    violation "HARD" "${helper}" "${_R}: a guarda NÃO RODOU (rc=${_hrc}: $(head -1 "${_err}" 2>/dev/null)) — isto não é aprovação"
+  fi
+  [ "${_err}" = /dev/null ] || rm -f "${_err}"
+  return 0
+}
+check_private_name_diff
+
+# ─────────────────────────────────────────────────────────────────────────────
+# REGRA 121 — Grafo novo ou tocado não cita repositório não conferível por terceiro [SOFT + HARD na catraca]
+# previne: o core público ganhar mais uma citação, por URL ou por repo@sha, de repositório privado ou inalcançável.
+# aplica-se: source
+#   DANO MEDIDO (2026-11-10, kg-ssot, E_CORE_PUBLIC_CITES_PRIVATE_REPOS_1110): público desde 2026-10-13, o core tinha
+#   43 nós com provenance.source em URL de repo privado ou inalcançável (47 com trace e narrative), e nada barrava o
+#   próximo. Decisão do maestro, «Guarda + omitir no futuro»: AVISO no grafo novo ou tocado; citação futura omite URL
+#   e hash, com a classe «não conferível por terceiro»; o histórico fica. Visibilidade pela lista versionada
+#   docs/evolution/federation/public-repos.tsv (o CI não usa rede; fica fora do que viaja); o passivo (255 pares nó/repo, por URL, por repo@sha e por dono/repo) está no baseline e
+#   só encolhe: entrada nova vs o merge-base é HARD. Na porta (kind: door) não se aplica: ela não leva docs/evolution/. Lógica, vocabulário e teto em private-repo-cite-check.sh; grafo
+#   guard-private-repo-cite-2026-11.
+check_private_repo_cite() {
+  _na_for_role && return 0
+  local helper="${SCRIPT_DIR}/private-repo-cite-check.sh"
+  local _R="REGRA 121 (Grafo novo ou tocado não cita repositório não conferível por terceiro)"
+  if [ ! -f "${helper}" ]; then violation "HARD" "${helper}" "${_R}: a guarda sumiu da fonte"; return 0; fi
+  if [ -n "${ONLY_PATH}" ]; then
+    case "${ONLY_PATH}" in
+      *.kg.yaml|*/private-repo-cite-check.sh|*/public-repos.tsv|*/private-repo-cite-baseline.txt|*/lint-artifacts.sh) : ;;
+      *) return 0 ;;
+    esac
+  fi
+  local _out _hrc=0 _err _sev _code _path _msg
+  _err="$(mktemp 2>/dev/null || echo /dev/null)"
+  if _out="$(LC_ALL=C bash "${helper}" "${REPO_ROOT}" --tsv 2>"${_err}")"; then _hrc=0; else _hrc=$?; fi
+  while IFS=$'\t' read -r _sev _code _path _msg; do
+    [ -n "${_code:-}" ] || continue
+    case "${_path}" in /*) : ;; *) _path="${REPO_ROOT}/${_path#./}" ;; esac
+    violation "${_sev:-SOFT}" "${_path}" "${_R}: [${_code}] ${_msg}"
+  done <<< "${_out}"
+  # rc 1 = catraca (já emitida acima); rc >= 2 = a guarda declarou que NÃO pôde julgar, e isso não é aprovação
+  if [ "${_hrc}" -ge 2 ] || { [ "${_hrc}" -ne 0 ] && [ -z "${_out}" ]; }; then
+    violation "HARD" "${helper}" "${_R}: a guarda NÃO RODOU (rc=${_hrc}: $(head -1 "${_err}" 2>/dev/null)) — isto não é aprovação"
+  fi
+  [ "${_err}" = /dev/null ] || rm -f "${_err}"
+  return 0
+}
+check_private_repo_cite
+
 # ===========================================================================
 # SUMÁRIO FINAL
 # ===========================================================================
@@ -6388,6 +6674,8 @@ echo "  Violações HARD : ${HARD_COUNT}"
 echo "  Violações SOFT : ${SOFT_COUNT}"
 echo "  Total          : ${TOTAL_COUNT}"
 [ "${NA_COUNT}" -gt 0 ] && echo "  Não se aplica  : ${NA_COUNT} (REGRA ${NA_RULES} — papel '$(_role)'; declarado em '# aplica-se:', fora do total)"
+_CHARDEV_SKIPPED="$(_count_char_devices)"
+[ "${_CHARDEV_SKIPPED:-0}" -gt 0 ] && echo "  Pulados        : ${_CHARDEV_SKIPPED} caminho(s) por serem DISPOSITIVO DE CARACTERE (a montagem do sandbox do Claude Code, não artefato) — arquivo regular ilegível NÃO é pulado"
 echo ""
 
 if [ "${HARD_COUNT}" -eq 0 ]; then

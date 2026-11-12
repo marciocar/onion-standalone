@@ -242,7 +242,7 @@ CATEGORIES = [
      [5, 6, 13, 14, 15, 22, 48, 60, 71, 74, 94, 98, 109]),
     ("Fronteiras & contratos de arquitetura",
      "Proibições estruturais, documentação no lugar certo e os contratos de conformance e de adoção.",
-     [7, 18, 20, 40, 53]),
+     [7, 18, 20, 40, 53, 118]),
     ("SDAAL — abstração de provider",
      "O consumidor fala com a abstração, nunca com o provider direto.",
      [10, 11, 103, 104, 105, 107]),
@@ -253,7 +253,7 @@ CATEGORIES = [
      "Conhecimento nasce no grafo e não morre em prosa; proveniência com catraca "
      "(por citação e por marcador autodeclarado); e frescor doutrinário — afirmação "
      "sensível-ao-tempo carimbada e dentro do TTL.",
-     [26, 29, 31, 32, 42, 43, 47, 49, 52, 55, 57, 58, 67, 68, 69, 78, 82, 87, 89, 93, 99, 111, 112]),
+     [26, 29, 31, 32, 42, 43, 47, 49, 52, 55, 57, 58, 67, 68, 69, 78, 82, 87, 89, 93, 99, 111, 112, 116, 121]),
     ("Automação Graduada",
      "Classes de ação (HUMAN→MONITORED→DYNAMIC→AUTO) sobem de degrau com gate de promoção alcançável — nenhum rung-jump forjado.",
      [44, 65, 97]),
@@ -264,7 +264,7 @@ CATEGORIES = [
      "O que pode sair para superfícies públicas ou vendorizadas — nome de cliente e "
      "deep-link privado nunca vazam; e o compose commitado nunca publica porta em "
      "0.0.0.0 nem sobe com segredo de fallback.",
-     [30, 33, 34, 35, 36, 45, 61, 64, 100, 106, 113]),
+     [30, 33, 34, 35, 36, 45, 61, 64, 100, 106, 113, 119, 120]),
     ("Processo com resíduo",
      "O trabalho PROPOSTO carrega rastro material de ter sido revisado — o gate cria a cadência, "
      "o worker testa a verdade.",
@@ -281,7 +281,7 @@ CATEGORIES = [
      "TODO PR e a mensagem culpava o código revisado. Gate que nunca olhou, acusando. "
      "A REGRA 101 entrou em 2026-10-11 pela versão do veto: o hook que nem roda (script "
      "ausente, rc=127) deixava a ação passar — veto que não executou, contado como veto.",
-     [54, 86, 88, 101, 115]),
+     [54, 86, 88, 101, 114, 115, 117]),
 ]
 
 seen = {}

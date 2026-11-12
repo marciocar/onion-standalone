@@ -10,6 +10,297 @@ Releases before 4.16.0 are described in [ADOPTING.md](ADOPTING.md).
 
 ## [Unreleased]
 
+## [4.50.0] - 2026-11-12
+
+No contract change (still v4.21), and no verdicts of the contract change. What changes for an adopter: the `kg-mcp`
+area policy, where a repeated key or a file larger than 1 MiB now makes the policy invalid; and `kg_gate.py --touched`,
+which no longer counts the `kg_migrate.py methods` swap as a touch.
+
+- `kg-mcp`: roles in the area policy, with a ceiling by role (item 1 of the first piece of the Company Brain). Two
+  optional keys in `--area-policy`: `roles` gives each role `read` (the shared areas it reads), `write` (only `[]` or
+  `["own"]`, the identity's own area: it restricts or declares, and never widens writing) and `ceilings` (a ceiling for
+  an area the role reads, equal to or below the ceiling of the area); `members` gives roles to an e-mail or to every
+  member of a group. A person's access is the union of the grants, and a group is the same as a role that reads the
+  area with the area's ceiling. When two grants give different ceilings to the same area, the higher one wins, never
+  above the ceiling of the area. With only `write: []` roles, `kg_write` and `kg_delete` leave the tool list and the
+  own area is not created. The five read tools apply the ceiling of each person, with the same answer as a graph that
+  does not exist. A malformed role (no area, an unknown level, a ceiling above the area's, a role that does not exist,
+  a wrong type, a key repeated in the same object, a file larger than 1 MiB) makes the policy invalid, which closes
+  reading as before; while it is closed, nobody writes if the last valid policy had `roles`. On load, stderr names each
+  member (by e-mail, personal data in the operator's log) for whom another grant overrides a role ceiling. Without
+  `roles`, the verdicts are those of 4.49.0 but one: a key repeated in the same object and a file larger than 1 MiB now
+  make a policy without roles invalid too. The server does not start with such a file, and one already running closes
+  on the next reload: check the policy before you update. No contract change.
+- `kg_gate.py --touched`: the `provenance.method` class swapped between a Portuguese alias and its canonical English
+  class (`medição`/`measurement`, `leitura`/`reading`, `juízes`/`judges`, `derivado`/`derived`,
+  `testemunho`/`testimony`), with the detail after `: ` byte for byte the same, no longer touches a node, as the
+  freshness stamp does not. A `kg_migrate.py methods apply` batch measured on a large corpus swapped 5,327 aliases and
+  failed on 718 old debts it did not create. Any other change still touches the node, in the method too: another
+  detail, another canonical class, a change of case, accent or spacing, or a provenance added or removed. The alias
+  map now lives in `kg_validate.py`, which both tools read. `kg_migrate.py methods apply --manifest-out FILE.tsv`
+  writes `graph`, `id`, `old` and `new` of each swap written, the receipt for the pull request. No contract change.
+- Docs: in a sandbox where the user cache (`.cache` in the home directory) is read-only, run `kg_vendor.py update --verify-attestation` with `XDG_CACHE_HOME`
+  pointing to a writable directory (ADOPTING and manual chapter 6).
+
+### Added
+
+- `kg_capture.py cloudevents`, in the maintainer's capture adapter, which is not part of the release: it reads
+  CloudEvents 1.0 in structured JSON (one object, an array or JSON Lines, UTF-8 with or without a BOM, up to 64 MiB,
+  from a file or from `-`, standard input) and writes PROV-JSON for `kg_capture.py prov`, which is still the step that
+  proposes nodes. Each event becomes the activity `ce:<source>#<id>`, with `type` as `prov:type` and `prov:label` and
+  `time` as `prov:startTime`; it used the `source`, the `subject` and the `dataschema`, when they come.
+  - Identity: the same raw (`source`, `id`) pair in a batch becomes one activity (the first one wins), and stderr gives
+    the count and, when the repeat differs in `type`, `time`, `subject` or a `--fields` value, the pair and what
+    differs. In the ids, `%`, `#`, `|`, `~` and control characters are percent-encoded (a newline becomes `%0A`), so
+    different parts never give the same id (the `dataschema` too). The userinfo, the query and the fragment leave the
+    `source`, and the id then carries a `~<8 hex>` suffix, an HMAC-SHA256 of the raw `source`, so sources that differ
+    only in what left stay apart. In labels, control characters become spaces.
+  - The HMAC key is local: `--key-file FILE` (which wins) or `KG_CAPTURE_KEY`, at least 32 bytes once the spaces at the
+    ends are trimmed and 16 distinct bytes (the error names the minimum, never the key; the minimum is about length and
+    variety, not entropy: generate the key with `secrets`, do not type it), kept by whoever runs the capture, outside
+    the graph and the repository. `--key-file` must be a regular file (a symlink is refused, not followed, and the file
+    opened must be the one checked, so a FIFO swapped in does not hang), at most 4 KiB, outside the git tree of the
+    working directory (the guard refuses only a file inside the git tree of the working directory; a file from another
+    repository or a hard link passes), and it warns when the group or others can read it; an unsalted short hash would
+    give a weak password or a short query back to a dictionary. Without a key, a batch where some `source` needs
+    cleaning is refused (rc 2, fail closed); with no such `source`, no key is needed. The same key gives the same
+    proposal; changing or losing it changes the suffix, and with it the ids of the next captures of those sources.
+  - Data minimization covers `data` only: only the top-level fields named in `--fields` go in (none by default; a dot
+    is part of the name, not a nested path), and only scalar values (up to 60 characters); an object or a list becomes
+    `<objeto omitido>` or `<lista omitida>`. The raw body, `data_base64` and extension attributes never go in;
+    `source`, `id`, `type`, `subject` and `dataschema` go in as they come.
+  - Rejecting the whole batch (rc 2), naming each event: a missing `specversion` "1.0", `id`, `source` or `type`; a
+    `source` that is not a URI-reference (its value is not echoed); a `subject`, `dataschema` or `time` that is not a
+    non-empty string; a `time` outside the RFC 3339 form or impossible on the calendar (second 60 is accepted; second 60
+    and the offset minute are checked only against the range that `datetime.fromisoformat` accepts, with no leap-second
+    table); an empty batch. The 64 MiB ceiling is checked with `stat` before reading a regular file, and standard input
+    or a FIFO is read up to the ceiling plus one byte and refused above it.
+  - The proposals keep the sealed rules: born `open`, method `derived: runtime capture`, and the label says the event
+    type and the source. A bench of 64 mutants, one per rule, all killed; the one for unindented lists needs the radar
+    in the checkout.
+- `kg_capture.py prov` writes the lists indented (`nodes:` / `  - id:`), the form the radar reads; a label that does
+  not fit keeps the activity's name and cuts a long id in the middle, keeping its tail, so two steps with similar ids
+  no longer get the same label. Text that is not valid UTF-8 (a lone surrogate) gives rc 2 in every subcommand,
+  instead of a traceback or an empty file, and `--out` is written as UTF-8 with LF line endings on every system.
+
+## [4.49.0] - 2026-11-11
+
+Contracts v4.20 and v4.21, SHOULD only: no graph that passed fails.
+
+### Contract v4.21
+
+The plan for the `provenance.method` vocabulary, agreed with the first adopter and its curation repository. Two new
+warnings, the same codes in both readers (Python and JavaScript), and 17 new cases in the suite (555 in `latest/`).
+
+- The Portuguese class of `provenance.method` (`medição`, `leitura`, `juízes`, `derivado`, `testemunho`) still passes,
+  and now warns as `form.deprecated.node.provenance.method`: write the class in English (`measurement`, `reading`,
+  `judges`, `derived`, `testimony`). `form.deprecated` is a new kind of form code: in the JSON Schema, a `not` with the
+  alias form and the `deprecated` keyword of the 2020-12 meta-data vocabulary, which only annotates. A value that
+  already fails the form (an embedded quote, a class outside the list, no `: <detail>`) keeps only
+  `form.pattern.node.provenance.method`, with no second warning, and `testemunho` still counts like `testimony` for
+  `integrity.testimony-in-prod`. The alias leaves in v5, not before 2027-03-31, and only when the measurement on the
+  first adopter and on its curation repository reaches zero.
+- Provenance always: an `evidence` node without `provenance`, in any status except `unverifiable`, and a `decision`
+  `done` without `provenance` warn as `form.required.node.provenance`, the code the MUST already gives a `confirmed` or
+  `PROD` node. Same field, same fix, and the code stays the same when v5 promotes the rule. The MUST does not change. On a node where the MUST already flags that
+  code, the reader does not repeat it as a warning; on another node of the same document it still warns, because
+  the deduplication is per occurrence (code and path), so paying the MUST debt does not show up as new SHOULD debt.
+- The suite fixtures that are not about the alias now write the class in English (293 files, only the `method` line
+  changes), and 45 fixtures gained a `provenance`, so each case keeps testing what it tested. The five alias cases are now `warn-method-alias-*`.
+- `kg_migrate.py plan` writes the English class when the profile still names the Portuguese one (`class:
+  leitura` becomes `reading: <detail>`): a proposal with the alias would carry the new warning and go to review.
+- The new debt, measured with `kg_validate` on the `.kg.yaml` graphs that the gate measures: on this repository (37
+  graphs), the alias in 0 graphs and 0 occurrences (the 1230 aliases went to the English class with
+  `kg_migrate.py methods apply`), and provenance always in 10 graphs and 102 nodes (98 `evidence`,
+  4 `decision` `done`); on the first adopter, at the version this repository pins (239
+  graphs), the alias in 205 graphs and 5318 occurrences, and provenance always in 60 graphs and 157 nodes (42 `evidence`,
+  115 `decision` `done`); on its curation repository (75 graphs), the
+  alias in 41 graphs and 433 occurrences, and provenance always in 29 graphs and 97 nodes (83 `evidence`, 14 `decision`
+  `done`). No other code changes on the three, and no MUST verdict changes.
+- **Your gate sees new debt.** When your graphs carry them, both are new SHOULD debt codes, so `kg_gate.py` fails
+  after the update, with a baseline per graph or per node (`--granularity node`). Accept them as baseline with the reason, which keeps the
+  ratchet against growth: `python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update --accept-regression "contract v4.21:
+  the Portuguese method alias and provenance always, debt that already existed"`, or your own gate's equivalent. To pay the alias
+  instead, `kg_migrate.py methods apply` swaps it for the English class. Demoting a node without giving it a source
+  (a `confirmed` `evidence` to `open`, a `decision` `done` out of PROD) trades the MUST for this SHOULD on the same
+  node and asks for `--accept-regression`; the path of the hints (`unverifiable`, or the decision's source as
+  `testimony`) passes clean.
+
+### Contract v4.20 and the rest
+
+- Contract: the canonical profile `x_classification`, in `meta` only and judged only when present. It is the
+  sensitivity level of the whole graph, as text in slug form (lowercase, digits, and hyphens), such as `confidential`.
+  Outside that form it warns as `form.pattern.meta.x_classification`, and a value that is not text as
+  `form.type.meta.x_classification`. The levels and their order belong to the organization and live in the policy of
+  the server, not in the graph; the TLP 2.0 of FIRST is an example of mapping in the manual, not the standard. On a node,
+  `x_classification` warns as `form.misplaced.node.x_classification`, a new kind of form code: the unit is the graph, and
+  a node more sensitive than its graph goes to a graph of its own. Both readers emit the same codes, and the suite has
+  14 new cases (538).
+- `kg-mcp`: the ceiling by area. The area policy takes three optional keys that come together: `levels` (the ordered
+  levels), `ceilings` (each shared area to its highest level), and `default_level` (the level of a graph without
+  `x_classification`). In an area with a ceiling, a graph above it, or with a level that `levels` does not know, leaves
+  `kg_list`, `kg_get` (with `ref` too, where the current and the asked version are both judged), `kg_history`,
+  `kg_query`, and `kg_terms`, and answers like a graph that does not exist; the edges and pointers to it leave with the
+  area filter's cut. The identity's own area has no ceiling, and without `ceilings` nothing changes. The label is a
+  marking the policy enforces, not access control node by node, and the git history still holds a node that was moved
+  to another file.
+- `kg_gate.py --sources`: the gate also runs the source check of `kg_trace.py check --strict-sources` on the `.kg.yaml`
+  graphs it measures, with its own excludes, and fails (rc 1) when a cited `sha256` or `node_sha256` does not match, a
+  locator read by its `scheme` is not found, or the cited file is gone from git. With `--touched`, only the changed graphs
+  and the nodes whose cited source changed. No network: a URL source is counted as not checked. Off by default, so
+  nothing changes for an adopter that does not turn it on.
+- Security fix in `kg_trace.py`: inside a git repository, a `provenance.source` is read only from the index. Before, a
+  node could name `.git/config/.` (where `actions/checkout` keeps the token), a file the CI created, or a tracked file the
+  CI rewrote, and a `quote` locator turned it into a yes or no in the log. Now what is read is the blob in the index, never
+  the disk, and a source that is not in the index is missing, whether or not the file exists on disk, with no look at the
+  history. A path with a `.git` segment in any case, or with a `.` or `..` segment, is counted in `outside_root`, and a
+  file in a submodule that is not checked out, or a tracked link that leaves the root or points into `.git`, is counted in
+  `schemes.skipped.untracked`; none of them is read, and the same goes for a JSON locator reached through `trace:`. The
+  `untracked` key appears only when it is above 0, so an output without one still validates against the 4.48 schema.
+  What a local user can see change: a cited source that has not gone through `git add` now counts as missing (rc 4 with
+  `--strict-sources`; before, it was read from the disk), a generated or ignored file counts as missing too (leave those
+  graphs out with `--exclude`), and a file edited without `git add` is judged by its version in the index, which also
+  applies to the pins that `kg_query --revisit` compares. Measured with the 4.48.0 `kg_trace check` against this one, with
+  and without `--strict-sources`: on this repository, with the default excludes and with `--no-default-excludes`
+  (1 source read, 30 missing, 5 JSON locators missing), and on the first adopter (4 JSON locators read), the rc and every
+  count are the same, because every cited source there is tracked and unchanged on disk. The check reads the index once
+  per run: on the first adopter it took 6.9 to 7.9 s against 6.4 to 6.8 s before.
+- `kg_migrate.py methods plan|apply`: swaps the Portuguese alias of the `provenance.method` class (`medição`,
+  `leitura`, `juízes`, `derivado`, `testemunho`) for the canonical English one, by text, so a graph pays the alias that contract v4.21 now
+  warns on. Only the class changes; the detail after `: ` stays byte for byte, and comments and quoting stay. The
+  tail (a value that starts with a quote inside the string, a class outside the list, no `: ` after the class,
+  uppercase in the class) is only pointed out. `apply` writes under the same checks as `keys`, and `--confirmed-out`
+  lists the `confirmed` nodes touched. No contract change, and no verdicts change.
+
+## [4.48.0] - 2026-11-09
+
+No contract change (still v4.19), and no verdicts change. Everything here applies only when you ask for it.
+
+- `kg-mcp`: the area filter (`--area-policy FILE`, on top of `--identity-header`). A JSON file outside the root names the
+  shared areas each identity reads: the canonical one and the groups it belongs to. Reading is the union of the identity's
+  own area and those areas, whose graphs appear as `@<area>/<graph>`, and only those areas are opened. An edge with an end
+  that no readable node resolves leaves `kg_get`, `kg_list`, `kg_history`, `kg_query`, and `kg_terms` whole, with no id, no
+  file, and no count, and so does a pointer to such a graph in `provenance`, `trace`, `verified_against`, `verified_scope`,
+  or `reverify_on`. Writing stays in the identity's own area. Without the flag, nothing changes. An id written in free text,
+  in an `x_` field, or in a commit message is not filtered.
+
+## [4.47.0] - 2026-11-09
+
+No contract change (still v4.19), and no verdict changes. What a consumer can see: `kg-mcp` may withhold a text, the
+default output of `kg_prov_export.py` now carries the value of `sealed_by` and `owner`, and the release assets gain the
+vendor manifest (`<tag>.vendor-manifest.json`). The other additions apply only when you ask for them.
+
+- `kg-mcp`: the content screen (`tools/kg_screen.py`). Every text returned by the tools that read users' content
+  is screened; a text with concealment and an instruction together is withheld, and anything found is listed in a new
+  `kg_screen` key. A `pass` does not cover homoglyphs, encoded payloads or other languages.
+- `kg_trace projection`: a page that declares `projection_faithful: true` has every prose block checked, and a block
+  that cites no node id (nor sits under a heading that cites one) is listed in `unanchored`
+  (`integrity.projection-unanchored`) and fails. Opt-in per page; additive in `kg-ssot.projection/1`.
+- `kg_prov_export.py` emits `prov:Agent`: `sealed_by` as `prov:wasAttributedTo` (role `kg:SealerRole`) and `owner` as
+  `prov:wasInfluencedBy` (role `kg:OwnerRole`), each with its qualified form. `owner` is not an attribution because
+  attribution in PROV implies taking part in generating the entity. The default output changes only for nodes with
+  those fields, and it now carries their values, which `--full` already did: keep `sealed_by` a role or a reference.
+- `kg_vendor.py update --verify-attestation`: the vendored tree must match a manifest the release attested
+  (`<tag>.vendor-manifest.json`, new in the release assets from this version on), or the update gives rc 2 and leaves
+  the vendor untouched. Optional, since it needs `gh` and the network; the stamp records it and the next update
+  inherits it.
+- `kg_gate.py --touched <base>`: a CI mode, with no baseline, that fails only when a node touched since the common
+  ancestor of `<base>` and `HEAD` carries `integrity.bare-decision` or `integrity.superseded-without-successor`. Old debt
+  stays accepted until someone works on that node, and re-stamping `verified_at` or `verified_against` alone does not count. Needs the git history (`fetch-depth: 0` on GitHub Actions).
+
+## [4.46.0] - 2026-11-09
+
+Contract v4.19, SHOULD only: nothing that passed fails, and no MUST verdict changes.
+
+- Two new warnings in both readers (Python and JavaScript), with 12 new cases in the suite (524 in `latest/`):
+  `integrity.bare-decision`, a decision `done` with no `narrative` and no `SUPPORTS` edge reaching it (closed without
+  saying why or on what it rests), and `integrity.superseded-without-successor`, a `superseded` node that no
+  `SUPERSEDES` edge reaches (the graph does not say what replaced it). Both count the edge declared in the graph
+  itself, local or in `external_edges` with an external `from`, with or without the corpus.
+- `kg_trace projection` lists `superseded_cited`: an id cited by a page that resolves only to `superseded` or
+  `refuted` nodes of its graphs. It is a warning, the rc does not change, and the key is additive in
+  `kg-ssot.projection/1`.
+- Six older suite fixtures gained a `narrative` or a successor, so each keeps testing what it tested.
+
+## [4.45.0] - 2026-11-07
+
+No contract change (still v4.18), and no verdict changes. Nothing that a reader, the gate or the store prints changes.
+
+- Every artifact of the release has an SBOM in CycloneDX 1.7 JSON: the wheel and the sdist on PyPI, the npm tarball, the
+  MCP Bundle and the OCI image. Each `<artifact>.cdx.json` is attached to the GitHub release and attested with the
+  CycloneDX predicate (`gh attestation verify <artifact> --repo marciocar/kg-ssot --predicate-type
+  https://cyclonedx.org/bom`); the image SBOM is also attested in the registry. It lists the dependencies that the
+  artifact declares, read from inside it, as external (`isExternal`, with the declared range in `versionRange`), with
+  the license, the tested version and the transitive dependencies of the environment where the suite passed. The
+  bundle SBOM lists every package of its `uv.lock`, with the hash of each file, and the image SBOM lists the base
+  image by digest, its Debian packages (with the source package in the purl `upstream` qualifier, which is how a scanner
+  finds the Debian advisory), the Python interpreter (with its CPE) and every installed Python distribution. A declared
+  range carries no purl: a purl without a version would match every version in a scanner. On grype 0.121.2 the image
+  SBOM gives the same 189 matches as syft's, and the wheel, sdist, npm and bundle SBOMs give none below the declared
+  range.
+- The build lockfile of the JavaScript reader moves `fast-uri` to 3.1.9, within ajv's range.
+- The generator is `packaging/sbom/sbom.py`, with the Python standard library only, and it ships in the release. It
+  refuses an artifact that embeds third-party code (`node_modules`, `site-packages`, a wheel inside a package): none
+  does today, and the SBOM's claim is checked on every release.
+- `SECURITY.md` is new: only the latest release gets security fixes, reports go through GitHub Private Vulnerability
+  Reporting on the public repository (no e-mail), with acknowledgement within 7 days, a first assessment within 14
+  and a fix within 90, the scope, and a 90-day coordinated disclosure.
+- The release hygiene fails a release without `SECURITY.md` (with its five sections and the private channel), without
+  the generator, or with a release workflow that does not generate, attach and attest the SBOM of each artifact.
+- The manual has a new section, "Verify a release: provenance and SBOM", in chapter 6.
+- **The recommended shape of `x_event`, not normative** ([manual, chapter 3](docs/manual/03-format.md#recording-an-external-event-recommended-shape-not-normative)).
+  An external event is an `evidence` node whose `x_event` uses the CloudEvents 1.0 core names (`id`, `source`, `type`,
+  `specversion: "1.0"`, and optionally `subject`, a quoted RFC 3339 `time`, `datacontenttype` and `dataref`). The
+  collector records the body as a file that `provenance.source` and `provenance.sha256` point to; `x_received_at` is
+  apart from `time` and `verified_at`; `source` + `id` is the idempotency key; without a checked signature the node
+  stays `open`. With a complete example that passes `kg_validate` and `kg_trace check`. The contract does not change
+  (still v4.18): with two adopters, or 50 real nodes in this shape, it becomes a canonical profile in the SHOULD.
+- **The recommended shape of `x_change`, not normative** ([manual, chapter 3](docs/manual/03-format.md#recording-a-planned-change-recommended-shape-not-normative)),
+  the sibling of `x_event`. A planned change to a system, a policy or a process is a `decision` whose `x_change` has
+  `state` (`planned`, `communicated`, `applied`, `verified`, `reverted`), `target`, a quoted RFC 3339 `window`,
+  `rollback_plan` (a pointer), and optionally `kind` (the ITIL 4 types), `ref` and `communicated_by` (the `evidence`
+  with the `x_event` of the notice). Each transition is an `evidence` with `x_change_transition` (`to`, `at`) that
+  `SUPPORTS` the decision; `verified` needs a `measurement`, and a reversion `SUPERSEDES` the application it undoes.
+  Who approved goes in `sealed_by`, by reference, never by name. `kg_query --where x_change.state=applied` lists the
+  changes by state. With a complete example that passes `kg_validate` and `kg_trace check`. The contract does not
+  change (still v4.18): with two adopters, or 50 real nodes in this shape, it becomes a canonical profile in the SHOULD.
+- Why: a buyer subject to the EU Cyber Resilience Act owes due diligence on the free components it integrates, and
+  will ask for an SBOM and a vulnerability policy. The maintainer of a free project outside commercial activity has no
+  legal duty here; the release ships both anyway.
+- **Personal data, LGPD and GDPR** ([ADOPTING.md](ADOPTING.md#personal-data-lgpd-and-gdpr)): a new section on erasure
+  by design, with no contract change. The adopter is the controller of the personal data in the graph and in its git
+  history, and the tools send the graph to no one on their own; a person enters by reference, with the table that maps
+  the reference to the person kept out of git, and the reference stays pseudonymous personal data while that table
+  exists, so `label` and `narrative` must not identify the person either; a `node_sha256` published over a node that
+  can identify a person is itself personal data and stays out of a public mirror (a salted hash is not in the contract
+  yet); no public mirror holds personal data; rewriting history breaks hash verification and does not reach forks or
+  archives; `owner` is a role; and an account handle or a machine path with a user name is personal data too.
+
+## [4.44.0] - 2026-11-05
+
+No contract change (still v4.18), and no verdict changes. `kg_query` prints the same, and `kg_trace check` without `--strict-sources` keeps its exit codes and, in a corpus without the form `repo#id@commit`, the same `kg-ssot.trace/1`.
+
+- `kg_refs.py` (`kg-refs`) is new, with a new output, `kg-ssot.refs/1` (`spec/refs.schema.json`). It reads a declared list of
+  local clones (`--repo NAME=FOLDER`, or `--repos FILE`), only from git objects, without network. `cited-by REPO:ID` says who
+  cites a node, in any node field and in which form, and `--at NAME=COMMIT` reads an earlier state. `pins` compares each
+  citation to another repository of the list, at its pinned commit, against the tip: `same`, `changed` (`status`, `text`,
+  `edges`, `file`, `stamp_only`, `other`, with the current status of the node), `gone`, `ambiguous` or `unchecked`, which also covers a graph that writes the id and does not read, and objects missing, as in a partial clone. `--from REPO`
+  and `--status gone,changed` only cut what it lists; the scan, `summary` and the rc stay those of the whole list, with `gone` and
+  `status` first.
+- It is a query, not an alarm: a change never alters the exit code, and no option makes it. Every output has `scanned` and
+  `not_scanned`, because an empty answer does not prove absence: rc 0 complete, rc 3 partial (a folder missing or unreadable, no graph read where one was needed, because the file rules took them all out, an `--at` read a state with none, the `cited-by` target has none or the whole scan has none, a pinned commit missing in any form, a `--known` repository with no folder, a name
+  cited with a commit outside the list), rc 4 only in `pins`, on a complete scan, when something is `ambiguous` or `unchecked`, and
+  rc 2 without a declared list. `--known NAME` declares the network, with a folder or without one: with it, the names outside go to
+  `mentioned_undeclared` and their citations with an id to `outside_citations`, without changing the rc. `cited-by` also lists who cites the whole file that contains the node
+  (`contains_file`).
+- `kg_trace check` counts `provenance.source` in the form `repo#id@commit`, without changing any rc: when the form occurs, a new line
+  in the human output and `schemes.repo_refs` in the JSON, which is then `kg-ssot.trace/2`. `--strict-sources` lists each source with a
+  scheme or a sha256 that is absent and gives its own rc, 4, with `kg-ssot.trace/2` too; a source with neither is not judged, and that
+  includes a URL with a commit and no hash.
+- The limit: it finds a wrong citation, not a missing one. It reads node fields and the folders you list, and it says nothing
+  about a repository you have no folder for; it has not been tried by a third party without access to them.
+  Why: the five losses measured in 157 citations across three repositories were an answer nobody looked up, not a broken file.
+
 ## [4.43.0] - 2026-11-04
 
 No contract change (still v4.18), and no verdict changes. A query that worked in 4.42.0 prints the same `kg-ssot.query/1`, except for the two new refusals at the end of this list.

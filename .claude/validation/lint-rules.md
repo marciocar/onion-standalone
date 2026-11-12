@@ -31,7 +31,7 @@ São as regras que o gate mecânico do Onion aplica a **todo repo da rede**: o m
 lint roda no core e em cada adotante. **HARD** bloqueia o merge; **SOFT** avisa, mas não
 bloqueia o CI.
 
-**106 regras** no total — **93 HARD**, **47 SOFT**.
+**113 regras** no total — **99 HARD**, **53 SOFT**.
 
 ## Frontmatter & conformidade de artefato
 
@@ -79,6 +79,7 @@ Proibições estruturais, documentação no lugar certo e os contratos de confor
 | 20 | Capability Contract: tier de conformance cumprido | HARD | componente reivindica um tier de conformance que não cumpre |
 | 40 | Adotante: .onion-version DEVE estar trackeado no git | HARD | adotante com .onion-version não-trackeado — 156 falso-HARD |
 | 53 | Regra path-scoped declara `paths:` que casa algo real | HARD | regra em .claude/rules/ que nunca carrega — instrução que o modelo jamais vê |
+| 118 | Veto de repo alheio do adotante registrado e com lista | HARD + SOFT | no adotante, a escrita em repo alheio (git -C <core> commit, Write no core) passar sem veto |
 
 ## SDAAL — abstração de provider
 
@@ -153,6 +154,8 @@ Conhecimento nasce no grafo e não morre em prosa; proveniência com catraca (po
 | 99 | Nó de .kg.yaml sem caminho de máquina, julgado pela classe | HARD + SOFT | caminho de máquina voltando ao corpus depois de a migração de provenance tirá-lo (com catraca). |
 | 111 | Grafo do design-context: locator de token e ligação do brief | SOFT | o grafo do design-context citar um token que sumiu do JSON, ou o brief nascer sem ligação ao business-context |
 | 112 | Página com projection_of cita ids que existem nos grafos dela | HARD + SOFT | a página de contexto que se declara projeção de grafos citar um id de nó que não existe mais |
+| 116 | Memória do Claude Code sem envelope de canal não confiável | SOFT | conteúdo lido de fora (mensagem de peer, de outra sessão, colado, ou dentro da cerca R15.1) gravado INTEIRO na memória persistente por um caminho que o veto do PreToolUse não vê, e carregado como regra na sessão seguinte |
+| 121 | Grafo novo ou tocado não cita repositório não conferível por terceiro | HARD + SOFT | o core público ganhar mais uma citação, por URL ou por repo@sha, de repositório privado ou inalcançável. |
 
 ## Automação Graduada
 
@@ -195,6 +198,8 @@ O que pode sair para superfícies públicas ou vendorizadas — nome de cliente 
 | 100 | Superfície que viaja não cita ops/ como se o destinatário o tivesse | HARD + SOFT | porta/adotante recebendo instrução que aponta para ops/, que não viaja (com catraca). |
 | 106 | Superfície que viaja passa pela varredura de vazamento da publicação | HARD + SOFT | id de adotante com prefixo onion- ou caminho de máquina entrando por PR verde e só sendo barrado no fim, pelo motor de publicação das portas. |
 | 113 | Sinal relayado a destino público só se commita revisado | HARD + SOFT | sinal de adotante entregue ao inbox de um repo PÚBLICO ser commitado verbatim, com o detalhe do projeto dele (cliente, pessoas, segredo, incidente), antes de a sessão do destino o revisar. |
+| 119 | O diff não acrescenta nome de repo ou de clone de adotante não federado | HARD + SOFT | nome de repo ou de clone de adotante que leva o nome do cliente entrando na árvore PÚBLICA do core por não estar em lista nenhuma |
+| 120 | Registro da federação e diário sem dado de máquina no repo público | HARD | IP público, host da VPS ou arquivo de chave voltando ao `members.yaml` ou ao diário, inclusive em comentário. Só julga a fonte. |
 
 ## Processo com resíduo
 
@@ -214,7 +219,9 @@ As demais categorias perguntam 'achei violação?'. Esta pergunta 'eu cheguei a 
 | 86 | Workflow de CI PARSEIA como YAML | HARD | workflow inexecutável passando por existente, e guarda morta por sintaxe |
 | 88 | Job de workflow que EXECUTA arquivo do repo faz checkout | HARD + SOFT | job sem `actions/checkout` invocando script versionado; o bash sai 127 e o `rc != 0` |
 | 101 | Veto PreToolUse por exit 2 declara onFailure: block | HARD + SOFT | veto que falha ABERTO quando o hook nem roda (script ausente sai 127 e a ação passa). |
+| 114 | Plugin não mora em .claude/skills no disco | HARD + SOFT | um plugin plantado em .claude/skills/<nome>/.claude-plugin/ ou .claude/skills/<nome>/hooks/, que carrega na sessão seguinte e cujo tool.check vence os vetos do core, passar despercebido por ter sido escrito por um caminho que o veto não vê. `hooks/` mais fundo é conteúdo. |
 | 115 | Hooks rodam python em modo isolado | HARD + SOFT | um hook, ou o que ele executa, rodar python sem `-I` e importar de fora da instalação do interpretador |
+| 117 | Ato de deploy tem assinatura no veto | HARD + SOFT | um wrapper de deploy nascer, ou ter a gramática mudada, fora do veto do ATO do pretooluse-moat-gate.sh |
 
 ## Aplicabilidade por papel
 
@@ -228,3 +235,6 @@ legítima de objeto não é aviso. Toda lista contém `source`, então no core t
 | 85 | Porta pública espelha o core, com catraca | source |
 | 92 | Papel da porta no registro concorda com o CARIMBO dela | source |
 | 109 | CLAUDE.md não cresce sem tirar o equivalente ou citar um nó | source |
+| 117 | Ato de deploy tem assinatura no veto | source |
+| 119 | O diff não acrescenta nome de repo ou de clone de adotante não federado | source |
+| 121 | Grafo novo ou tocado não cita repositório não conferível por terceiro | source |

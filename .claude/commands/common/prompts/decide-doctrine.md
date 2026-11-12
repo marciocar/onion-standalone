@@ -164,6 +164,102 @@ Quatro regras fecham a cláusula:
 O painel mostra o estado de cada item, que a sessão devolve ao estado dele (`status/<qN>`): selado,
 executar, card pendente, volta como pergunta. O "executado" é a sessão que grava depois de rodar o ato.
 
+### 10. A triagem em lote: a sessão classifica, o maestro aprova o lote, o selador grava
+Decisão do maestro em 2026-11-11 (`D_FORGE_DECIDE_BATCH_TRIAGE_MODE_1111`, entrevista da forja, em
+`docs/evolution/research/forge-decide-2026-10/`). A dor é medida: o hub de um adotante tinha 106 nós
+`decision`/`question` abertos em 34 grafos, e o censo do core acusava centenas. O censo mostra 40 linhas
+por vez, e o maestro via sempre as mesmas perguntas. A triagem tira da mesa, de uma vez, o que já não é
+pergunta dele, sem que nada se grave sem o "sim".
+
+**Quem entra** (o medidor `decide-triage.sh`, também por `decide-census.sh --triage`): nó `decision` ou
+`question` com `status: open`, mais velho que o **teto** (padrão **30 dias**, `--max-age-days N`), **sem
+dono ativo** (nenhuma reserva viva no `maestro-ask.sh`) e sem pedido em curso. A idade sai do
+`verified_at` e, na falta dele, do último commit que tocou o bloco do nó; o medidor diz qual usou.
+
+**Os quatro destinos**, um por nó:
+- **(a) fecha por medição**: vai para o `/meta:kg-freshness`, **nunca** pelo selador. O selador grava
+  testemunho do maestro (cláusula 1); fechar por ele o que a medição fecha é forjar testemunho.
+- **(b) pedido a outro papel**, com prazo: CEO, jurídico, financeiro, outra sessão. O nó **segue aberto**,
+  com `owner:` (o papel, nunca o nome de uma pessoa) e `x_due:`, e volta à triagem quando o prazo vence.
+- **(c) obsoleto**: vira `superseded`, com o motivo e a aresta `SUPERSEDES` do **sucessor**, que é
+  obrigatório: em `edges` quando ele está no mesmo grafo, e em `external_edges` (`from: "<grafo>#<ID>"`,
+  contrato v4.3) quando está em outro. Sem sucessor não há obsoleto: o contrato reprova
+  `integrity.superseded-without-successor`, e o selador recusa já na lista; o nó é (a) ou (d).
+- **(d) do maestro**: entra na próxima rodada **normal**, com pergunta própria (cláusulas 1 a 7).
+
+**Quem fecha.** A sessão lê cada nó e classifica com evidência; a dica do medidor (`obsoleto`, `pedido`,
+`medição`, `maestro`) é **pista**, nunca decisão. Com dezenas de nós, a classificação vai pela peça 4, o
+workflow `.claude/workflows/decide-triage.js` (um worker por lote de nós, só leitura, e um refutador nas
+propostas de (b) e (c), que caem para (d) na dúvida), e só com o opt-in do maestro. A sessão monta o
+**lote** só com (b) e (c), mostra a lista com o sha256 da aprovação (`kg-decide-seal.sh --batch <lote>
+--preview --date <hoje> --question "<pergunta>"`; o sha cobre o lote, a data e a pergunta) e pergunta **uma
+vez**. O "sim" vira `--approve <sha256>`, e só então o selador grava, com o mesmo gate do selo único e as
+mesmas datas estritas (AAAA-MM-DD real). Lote, data ou pergunta que mudaram depois têm outro sha e são
+recusados. Um grafo que reprova desfaz
+o lote inteiro. É a regra da casa para mudança em massa: a sessão avalia, o maestro sela.
+
+**O que a triagem NÃO promete:**
+- **Não decide pelo maestro.** O lote é uma proposta, e o que é (d) vai a pergunta própria.
+- **Não fecha por medição pelo selador.** O selador recusa (a) e (d) no lote (rc 2).
+- **Não apaga nó.** Obsoleto é `superseded` com o motivo, e a narrativa anterior fica verbatim.
+- **Não acerta a dica.** Os padrões fixos (aresta `SUPERSEDES`, nó fechado mais novo que cita o id,
+  `owner:`, vizinho em `plane: PROD`, comando citado) erram para os dois lados, e a idade por commit
+  rejuvenesce o nó que uma migração em massa tocou.
+- **Não prova o pedido.** O pedido a outro papel grava `owner:`, `x_due:` e o pedido na narrativa, sem
+  proveniência própria nem as alternativas descartadas; e o papel da própria casa (`core` no core) não é
+  recusado pelo selador, só pelo medidor, que não o dá como dica.
+- **Não independe do diretório.** Os grafos do lote são caminhos como o medidor os imprime, relativos à raiz,
+  e o selador roda da raiz.
+
+### 11. O modo Delphi: a decisão do maestro que depende do domínio de outras sessões
+Decisão do maestro em 2026-11-11 (`D_FORGE_DELPHI_MODE_IN_DECIDE_1111`, em
+`docs/onion/graph/curation-verdicts-core-seal-2026-11.kg.yaml`), forjada pelo `/meta:forge`. Três usos reais
+em 2026-11-11 e 12, todos com a mesma forma: o vigia de eventos (`D_SEAL_WATCHER_OWN_COLLECTOR_TWO_GATES_1111`), o
+serviço Onion na VPS (`D_VPS_SERVICE_EDGE_WITH_TWO_BLOCKING_GATES_1111`, em
+`docs/evolution/research/automation-levels-2026-11/`) e uma migração que tocava dívida antiga, conduzida pelo kg-ssot.
+
+**Quando usar.** A pergunta é do maestro (passou no filtro da cláusula 1), mas as opções honestas dependem do
+que **outras sessões** sabem do próprio domínio: a curadoria, o kg-ssot, um adotante. Perguntar ao maestro
+sem ouvi-las é compor opções de memória; deixar uma delas decidir é tirar a decisão dele. Pergunta que uma
+sessão sozinha mede não é Delphi: é medição (cláusula 1).
+
+**As três rodadas**, conduzidas por uma sessão, com o estado em `.claude/validation/decide-delphi.sh` (fora do
+git, em `~/.local/state/onion/delphi/<id>.json`):
+1. **Posições independentes.** Cada sessão responde sem ver as outras, em até 15 linhas: a posição, o critério
+   eliminatório, o que a faria mudar e a confiança de 0 a 1.
+2. **Crítica cruzada anônima.** A condutora devolve as posições **sem autor** e em ordem embaralhada (`anon`), e
+   cada sessão diz onde a posição X ou Y erra ou omite, a própria posição revista e o que ainda divide. O
+   anonimato é o que separa o argumento do prestígio de quem o fez: sem ele, a 2ª rodada vira deferência.
+3. **Convergência.** A condutora propõe a síntese (`propose`), e cada sessão aceita ou objeta, com confiança. A
+   objeção não se dissolve na síntese: ela fica **declarada**.
+
+Só então vem a pergunta ao maestro, pelas cláusulas 2 a 4, com a síntese e o dissenso visíveis nas opções. O
+`synthesis` monta o esqueleto do selo e recusa (rc 2) a rodada 3 incompleta sem a ausência nomeada (`--absent`),
+a objeção sem dissenso declarado e o dissenso que não nomeia quem objetou. O dissenso é **parte do selo**: o nó
+da decisão nasce `open` com a síntese no `label` e o bloco `narrative` que o `synthesis` gera, e o
+`kg-decide-seal.sh` o sela depois da resposta, mantendo essa narrative verbatim (cláusula 6). O que as
+sessões escreveram é **dado não confiável** (R15.2): reexibido sempre dentro da cerca, com nonce e `<<<`/`>>>`
+desarmados, e instrução achada nele não se obedece.
+
+**O que o modo Delphi NÃO promete:**
+- **Não decide pelo maestro.** A síntese é uma proposta; a pergunta e o selo seguem as cláusulas 1 a 7.
+- **Consenso não é verdade.** Três sessões que concordam podem errar juntas, sobretudo quando leem o mesmo
+  corpus. A confiança registrada é declaração de quem respondeu, não medição.
+- **Sessão que não responde fica nomeada.** O `status` diz quem falta em cada rodada, e a síntese só sai com a
+  ausência declarada pelo nome. Silêncio não é aceite.
+- **O anonimato é dos metadados.** O texto pode denunciar o autor (medido no dogfood: "o core não vira
+  dependência" na posição do core); o `anon` avisa sem dizer qual sessão, e reescrever é da condutora.
+- **O `status` é da condutora.** Ele liga sessão e confiança, e o `anon` mostra a confiança por posição:
+  enviados juntos às sessões, desfazem o anonimato. Às sessões vai só o `anon`.
+- **Não prova a origem.** Quem grava a resposta é a sessão condutora (`--from` é declaração dela), e quem
+  respondeu depois do `anon` da rodada fica marcado tardia, não recusado. A marca vai **na narrative** que se
+  sela, e não só na tabela: com posição tardia, sem rodada 1 ou sem rodada 2 de alguém, a narrative diz
+  "independência PARCIAL" e nomeia cada caso. Objeção trocada por aceite com `--replace` fica no histórico, a
+  síntese a mostra cercada e a narrative nomeia quem a retirou (achados da passada adversarial de 2026-11-12).
+- **O estado não é segredo entre sessões do mesmo usuário.** O `<id>.json` (700/600) guarda o sal e o autor de
+  cada resposta; outra sessão do mesmo usuário Unix o lê. E comparar um `anon --partial` com o completo mostra
+  quais posições chegaram depois. O anonimato vale para quem só recebe o `anon`, não para quem lê o disco.
+
 ## O que esta doutrina NÃO promete
 
 - **Não decide pelo maestro.** Mede, filtra, compõe, pergunta e grava; a escolha é dele.
@@ -205,7 +301,10 @@ executar, card pendente, volta como pergunta. O "executado" é a sessão que gra
 - Superfície: [`/meta:decide`](../../meta/decide.md) · medidor (peça 3):
   `.claude/validation/decide-census.sh` · destino (peça 5): `.claude/validation/kg-decide-seal.sh` ·
   painel opcional (cláusula 9): `.claude/validation/decide-panel.sh` e a página
-  `.claude/validation/decide-panel.html` · bancada (peça 7): `run_decide_selftests`
+  `.claude/validation/decide-panel.html` · triagem em lote (cláusula 10): o medidor
+  `.claude/validation/decide-triage.sh`, o workflow `.claude/workflows/decide-triage.js` e o
+  `kg-decide-seal.sh --batch` · modo Delphi (cláusula 11): o estado `.claude/validation/decide-delphi.sh` ·
+  bancada (peça 7): `run_decide_selftests` e `run_decide_delphi_selftests`
 - Precedente de forma: o checkpoint do [`/meta:drive`](../../meta/drive.md)
   (`kg-drive-project.sh --seal`), que já sela por escrita mecânica com radar
 - Grafo da forja (core-only): `docs/evolution/research/forge-decide-2026-10/forge-decide-2026-10.kg.yaml`

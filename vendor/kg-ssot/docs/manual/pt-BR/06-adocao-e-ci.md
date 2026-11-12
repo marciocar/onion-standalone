@@ -1,4 +1,4 @@
-<!-- translation-of: docs/manual/06-adoption-and-ci.md sha256:88469b555632ed3c -->
+<!-- translation-of: docs/manual/06-adoption-and-ci.md sha256:0a2cdfab91bd513a -->
 # 6. Adoção e CI
 
 [English](../06-adoption-and-ci.md) | **Português (Brasil)**
@@ -24,7 +24,7 @@ Rode isto na raiz do seu repositório, com Python 3.12 ou mais (o piso desde a 4
 ```bash
 # 1. trazer a release, por tag, do repositório público
 git clone https://github.com/marciocar/kg-ssot ../kg-ssot
-python3 -I -B ../kg-ssot/tools/kg_vendor.py update --tag kg-ssot-v4.43.0 --dest vendor/kg-ssot
+python3 -I -B ../kg-ssot/tools/kg_vendor.py update --tag kg-ssot-v4.50.0 --dest vendor/kg-ssot
 
 # 2. as dependências num venv, e a linha de base (o gate só mede arquivo rastreado: git add antes)
 python3 -m venv .venv && .venv/bin/pip install --require-hashes -r vendor/kg-ssot/tools/requirements.txt
@@ -184,3 +184,48 @@ que foi conferida e uma aresta `TRACES_TO` até o código ou o teste que a imple
   (`kg_validate.py --format json` devolve o veredito JSON de `spec/verdict.schema.json`) ou por um modelo, com o
   servidor MCP (`kg_mcp.py`). Um leitor próprio prova que concorda com o contrato passando na suíte
   ([capítulo 7](07-conformidade-e-leitores.md)).
+
+## Conferir uma release: procedência e SBOM
+
+Desde a 4.45.0, cada artefato da release tem uma lista de materiais de software (SBOM) em CycloneDX 1.7 JSON, ao lado
+da atestação de proveniência que ele já tinha. A release no GitHub leva um `<artefato>.cdx.json` para o wheel, o
+sdist, o tarball npm, o MCP Bundle e a imagem OCI, e cada SBOM também é atestado com o predicado CycloneDX:
+
+```sh
+gh attestation verify kg-ssot-<versão>.mcpb --repo marciocar/kg-ssot                      # a procedência
+gh attestation verify kg-ssot-<versão>.mcpb --repo marciocar/kg-ssot \
+  --predicate-type https://cyclonedx.org/bom                                             # o SBOM
+gh attestation verify oci://ghcr.io/marciocar/kg-ssot:<versão> --repo marciocar/kg-ssot \
+  --predicate-type https://cyclonedx.org/bom
+```
+
+- **O que o SBOM lista:** as dependências que o artefato declara, lidas de dentro dele (os metadados do wheel, o
+  `package.json` do npm, o `pyproject.toml` e o `uv.lock` do bundle). Nenhum pacote embute código de terceiros: o
+  pip, o npm ou o uv instala as dependências do seu lado, por isso elas vão com `isExternal: true`, com a faixa
+  declarada em `versionRange` quando há uma. A licença, a versão com que a release foi testada
+  (`kg-ssot:tested-version`) e as dependências transitivas vêm do ambiente em que a suíte passou, e, no npm, do
+  lockfile do build. O SBOM do MCP Bundle lista todo pacote do `uv.lock` dele, com o hash de cada arquivo. O da
+  imagem lista a imagem base pelo digest, os pacotes Debian dela, o interpretador Python e toda distribuição Python
+  instalada.
+- **Como sai:** pelo `packaging/sbom/sbom.py`, só com a biblioteca padrão do Python, no workflow da release. Ele
+  recusa o artefato que embute código de terceiros (`node_modules`, `site-packages`, um wheel dentro de um pacote),
+  e assim a afirmação do SBOM de que nada vem embutido é conferida a cada release.
+- **Reportar uma vulnerabilidade:** o [SECURITY.md](../../SECURITY.md) traz as versões suportadas, o canal privado
+  (o GitHub Private Vulnerability Reporting), os prazos de resposta, o escopo e a política de divulgação.
+
+### Conferir o que você vendoriza (desde a 4.47.0)
+
+`kg_vendor.py update --tag T --verify-attestation` só aceita a árvore se ela bater com o manifesto que a release
+atestou. Cada release a partir da 4.47.0 leva o `<tag>.vendor-manifest.json`, com o sha256 de cada arquivo, e uma
+atestação de proveniência do GitHub para ele. O update baixa o manifesto, confere a atestação com o `gh` (o repositório,
+a tag e o workflow de release que assinou) e compara cada arquivo trazido. Qualquer falha dá rc 2 e não toca no vendor.
+Um `--source` em que você não confia não muda os bytes: só passam os atestados, e com esta opção uma fonte local é lida
+por um clone nu, então a configuração git dela não roda.
+
+É opcional porque pede o `gh`, autenticação e rede, e uma tag anterior à 4.47.0 não tem manifesto para conferir. O
+carimbo registra a verificação, e o update seguinte a herda; `--no-verify-attestation` a tira de propósito. O
+`kg_vendor.py check` continua sem rede e compara só com o carimbo. A conferência roda no kit que faz o update, então a
+primeira ida à 4.47.0 a partir de um kit antigo não é conferida: rode de novo o `update --verify-attestation` com o kit
+novo para conferir. Num sandbox com o cache do usuário (o `.cache` na pasta pessoal) só de leitura, o update com `--verify-attestation` falha porque o
+`gh` grava ali o trust root do Sigstore: rode com o `XDG_CACHE_HOME` apontando para um diretório gravável, e a
+verificação continua inteira.

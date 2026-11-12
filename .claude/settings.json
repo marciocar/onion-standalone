@@ -14,6 +14,82 @@
       "Read",
       "Grep",
       "Glob"
+    ],
+    "deny": [
+      "Bash(git push* --force)",
+      "Bash(git push* --force *)",
+      "Bash(git push* -f*)",
+      "Bash(git push* -uf*)",
+      "Bash(git push* -vf*)",
+      "Bash(git push* -qf*)",
+      "Bash(git -* push --force)",
+      "Bash(git -* push --force *)",
+      "Bash(git -* push * --force)",
+      "Bash(git -* push * --force *)",
+      "Bash(git -* push -f*)",
+      "Bash(git -* push * -f*)",
+      "Bash(git -* push -uf*)",
+      "Bash(git -* push -vf*)",
+      "Bash(git -* push -qf*)",
+      "Bash(git push* --mirror*)",
+      "Bash(git -* push --mirror*)",
+      "Bash(git -* push * --mirror*)",
+      "Bash(git filter-branch*)",
+      "Bash(git filter-repo*)",
+      "Bash(git -* filter-branch*)",
+      "Bash(git -* filter-repo*)",
+      "Bash(git clean* -x*)",
+      "Bash(git clean* -fx*)",
+      "Bash(git clean* -fdx*)",
+      "Bash(git clean* -dfx*)",
+      "Bash(git clean* -dx*)",
+      "Bash(git clean* -X*)",
+      "Bash(git clean* -fX*)",
+      "Bash(git clean* -fdX*)",
+      "Bash(git clean* -dfX*)",
+      "Bash(git clean* -dX*)",
+      "Bash(git clean* -ffx*)",
+      "Bash(git clean* -ffdx*)",
+      "Bash(git clean* -ffX*)",
+      "Bash(git clean* -ffdX*)",
+      "Bash(git -* clean -x*)",
+      "Bash(git -* clean -fx*)",
+      "Bash(git -* clean -fdx*)",
+      "Bash(git -* clean -dfx*)",
+      "Bash(git -* clean -dx*)",
+      "Bash(git -* clean -X*)",
+      "Bash(git -* clean -fX*)",
+      "Bash(git -* clean -fdX*)",
+      "Bash(git -* clean -dfX*)",
+      "Bash(git -* clean -dX*)",
+      "Bash(git -* clean -ffx*)",
+      "Bash(git -* clean -ffdx*)",
+      "Bash(git -* clean -ffX*)",
+      "Bash(git -* clean -ffdX*)",
+      "Bash(git -* clean * -x*)",
+      "Bash(git -* clean * -X*)",
+      "Bash(rm -*r* /)",
+      "Bash(rm -*r* / *)",
+      "Bash(rm -*r* ~)",
+      "Bash(rm -*r* ~/)",
+      "Bash(rm -*r* $HOME)",
+      "Bash(rm -*r* .git)",
+      "Bash(rm -*r* .git/)",
+      "Bash(gh repo delete*)",
+      "Bash(gh release delete *)",
+      "Bash(gh repo edit*--visibility*)",
+      "Read(//**/.env)",
+      "Read(//**/.env.local)",
+      "Read(//**/.env.prod)",
+      "Read(//**/.env.production)",
+      "Read(//**/.env.staging)",
+      "Read(//**/.env.development)",
+      "Read(~/.ssh/**)",
+      "Read(~/.aws/**)",
+      "Read(~/.gnupg/**)",
+      "Read(~/.netrc)",
+      "Read(~/.config/gh/hosts.yml)",
+      "Read(~/.claude/.credentials.json)"
     ]
   },
   "hooks": {
@@ -34,9 +110,21 @@
           },
           {
             "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/session-plugin-write-scan.sh\"",
+            "timeout": 5,
+            "statusMessage": "Varrendo plugin em .claude/skills (Onion)"
+          },
+          {
+            "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/session-beacon-hook.sh\" up",
             "timeout": 5,
             "statusMessage": "Acendendo farol de sessão (Onion)"
+          },
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/validation/memory-write-scan-check.sh\" --session",
+            "timeout": 5,
+            "statusMessage": "Varrendo a memória por envelope de canal (Onion)"
           }
         ]
       }
@@ -178,6 +266,21 @@
             "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/pretooluse-direct-provider-api.sh\"",
             "onFailure": "block"
+          },
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/pretooluse-subagent-background-wait.sh\"",
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/pretooluse-plugin-write-guard.sh\"",
+            "onFailure": "block"
           }
         ]
       },
@@ -196,6 +299,26 @@
           {
             "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/house-code-gloss.sh\" tool"
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/pretooluse-memory-write-guard.sh\"",
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|Write|Edit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/pretooluse-adopter-guard.sh\"",
+            "onFailure": "block"
           }
         ]
       }

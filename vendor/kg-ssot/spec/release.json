@@ -1,6 +1,6 @@
 {
-  "version": "4.43.0",
-  "tag": "kg-ssot-v4.43.0",
+  "version": "4.50.0",
+  "tag": "kg-ssot-v4.50.0",
   "contract": {
     "must": "spec/kg-contract-v4.schema.json",
     "should": "spec/kg-contract-v4.should.schema.json"
@@ -8,6 +8,7 @@
   "files": [
     "NOTICE",
     "LICENSE",
+    "SECURITY.md",
     "README.md",
     "README.pt-BR.md",
     "llms.txt",
@@ -24,6 +25,7 @@
     "spec/due.schema.json",
     "spec/query.schema.json",
     "spec/diff.schema.json",
+    "spec/refs.schema.json",
     "spec/vocab.schema.json",
     "spec/criterion.schema.json",
     "spec/audit.schema.json",
@@ -50,12 +52,14 @@
     "tools/kg_vendor.py",
     "tools/kg_prov_export.py",
     "tools/kg_store.py",
+    "tools/kg_screen.py",
     "tools/kg_query.py",
     "tools/kg_diff.py",
     "tools/kg_vocab.py",
     "tools/kg_criterion.py",
     "tools/kg_audit.py",
     "tools/kg_trace.py",
+    "tools/kg_refs.py",
     "tools/kg_vector.py",
     "tools/requirements-vector.txt",
     "tools/requirements-rdf.txt",
@@ -83,7 +87,8 @@
     "packaging/mcpb/",
     "packaging/mirror/",
     "packaging/mcp-registry/",
-    "packaging/oci/"
+    "packaging/oci/",
+    "packaging/sbom/"
   ],
   "profiles": {
     "gate": [

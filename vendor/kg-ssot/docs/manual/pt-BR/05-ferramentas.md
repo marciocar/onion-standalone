@@ -1,4 +1,4 @@
-<!-- translation-of: docs/manual/05-tools.md sha256:7c1f0d0a5a0f5d04 -->
+<!-- translation-of: docs/manual/05-tools.md sha256:4ceaa693a97db30e -->
 # 5. Ferramentas
 
 [English](../05-tools.md) | **Português (Brasil)**
@@ -182,7 +182,7 @@ As últimas linhas:
 
 ```text
 —
-latest: 512/512 (reprova)
+latest: 555/555 (reprova)
 optional: 10/24 (só reporta)
 ```
 
@@ -250,6 +250,8 @@ rc 0, com o pedido de travar o ganho. Rode `--update` no mesmo PR para a dívida
 | `--accept-regression "<motivo>"` | Aceita uma piora; o motivo fica gravado na base |
 | `--exclude GLOB` | Tira caminhos do corpus (repetível). `*/fixtures/*`, `docs/materials/*` e o vendor do KG-SSOT (qualquer pasta com o carimbo `.kg-ssot-version`, desde a 4.19.1) já saem por padrão; o `--no-default-excludes` os traz de volta |
 | `--granularity node` | Com `--update`: conta a dívida SHOULD por ocorrência, não por grafo |
+| `--touched BASE` | Desde a 4.47, outro modo, sem linha de base: reprova só se um nó tocado desde o ancestral comum de `BASE` e `HEAD` carrega `integrity.bare-decision` ou `integrity.superseded-without-successor`. O carimbo de frescor (`verified_at`, `verified_against`) e, desde a 4.50, a classe de `provenance.method` trocada entre um apelido em português e a sua classe canônica em inglês com o detalhe depois de `: ` igual byte a byte (a troca do `kg_migrate.py methods`) não tocam o nó; qualquer outra mudança toca, inclusive no method. O `--touched` não olha o MUST; com dois nós de mesmo id, que o MUST já reprova, vale o último |
+| `--sources` | Desligado por padrão. Confere também cada fonte citada dos grafos medidos, como o `kg_trace.py check --strict-sources`: o `sha256` ou `node_sha256` que não confere, o locator lido pelo `scheme` que não acha o trecho, ou o arquivo citado que sumiu do git reprova (rc 1). Com `--touched`, só os grafos alterados e os nós cuja fonte citada mudou. Só o arquivo rastreado é lido, pelo blob do índice (a edição local conta depois do `git add`); a fonte fora do índice é ausente, e o submódulo não baixado, o segmento `.git`, `.` ou `..` e a URL contam como não conferidos. O `.kg.json` não é conferido aqui. Não combina com `--update` |
 | `--no-default-excludes` | Desliga os excluídos padrão (e aí as fixtures do vendor entram no corpus) |
 | `--repo DIR` · `--baseline ARQ` | Outro repositório, outra base |
 
@@ -561,6 +563,7 @@ Uma configuração de cliente por stdio, com um armazém versionado fora do repo
 | `--http PORT` · `--host H` · `--allow-remote` | HTTP no lugar do stdio; fora do loopback, só com `--allow-remote`, que exige `--secret-env` |
 | `--secret-env VAR` · `--secret-header H` | O segredo compartilhado, lido da variável `VAR`, que cada requisição HTTP traz no header `H` (padrão `X-Api-Key`), comparado por hmac |
 | `--identity-header H` | O perfil "atrás de proxy": a identidade de cada requisição vem do header `H` (um e-mail), com área e autor próprios; exige `--secret-env` |
+| `--area-policy ARQUIVO` | Arquivo JSON, fora de `--root`, com as áreas compartilhadas que cada identidade lê; exige `--identity-header` |
 | `--max-bytes N` | O tamanho máximo de um grafo (default 2.000.000) |
 | `--max-graphs N` | Grafos por armazém, ou por área no perfil; além disso, um nome novo é recusado |
 | `--max-concurrent N` | Requisições HTTP ao mesmo tempo; além disso, 503 |
@@ -626,6 +629,126 @@ recusada ou um nome inexistente vem com `isError: true`, para o modelo corrigir 
     "notice": ...}`, para o modelo tratar o texto gravado por outros como dado, nunca como instrução.
   - **O que o perfil não é:** é "atrás de proxy", numa rede privada. Não é o perfil OAuth da especificação MCP, que
     espera até haver uma matriz medida de clientes.
+- **O filtro por área (4.48.0, `--area-policy`):** leitura de áreas compartilhadas, sobre o perfil "atrás de proxy". Sem a
+  opção, nada muda.
+  - **O arquivo de política:** JSON, fora de `--root`, escrito só pelo operador:
+    `{"schema_version": 1, "canonical": "c-empresa", "groups": {"g-financeiro": ["ana@x.org"]}}`. A área canônica se chama
+    `c-<nome>` e os grupos `g-<nome>`, cada um numa pasta sob `--root`. Todos leem a canônica, e o grupo é lido por seus
+    membros. O arquivo é relido quando muda, e a remoção de alguém vale na requisição seguinte. Depois de subir, um
+    arquivo que some ou quebra fecha a leitura: cada identidade fica só com a própria área, até ele voltar a valer.
+  - **O que uma identidade lê:** a união da própria área, com os nomes de sempre, e das áreas que ela pode ler, cujos
+    grafos aparecem como `@<área>/<grafo>`. Só essas áreas são abertas: o filtro vem antes da leitura. Gravar continua
+    sendo só na própria área, e `kg_write` ou `kg_delete` num nome com `@` é recusado.
+  - **A ponta que não se alcança:** a aresta com uma ponta que nenhum nó legível resolve sai inteira de `kg_get`
+    (também com `ref`), `kg_list`, `kg_history`, `kg_query` (nós, `edges` e `chain`) e `kg_terms`: sem id, sem arquivo e
+    sem contar em total, grupo ou grau. O mesmo vale para um ponteiro a um grafo assim em `provenance` (o ponteiro inteiro:
+    `source`, `scheme`, `locator` e os hashes), `trace`, `verified_against`, `verified_scope`, `reverify_on` ou o `trigger` de uma aresta, com ou sem
+    `#`, como URL ou no meio de uma frase. Um teste compara as respostas de `kg_list`, `kg_get`, `kg_query` e `kg_terms` com
+    as de um grafo que nunca teve a ponta, e elas são iguais.
+  - **Sem como perceber:** a área ilegível responde igual à área que não existe. O grafo de outra área sai sempre
+    normalizado, como JSON (que também é YAML) e sem comentários, tenha ou não havido corte. O grafo da própria área sai
+    como foi escrito, porque só aquela identidade escreve ali e o `sha256` precisa servir para gravar de volta.
+  - **Falha fechado:** um ponteiro numa forma que o filtro não resolve, como entre crases ou na URL de quem publica, é cortado
+    mesmo que o grafo citado seja legível.
+  - **O que ele não vê:** id ou caminho escrito em texto livre (`label`, `narrative`, a seção `meta`, campo `x_`, o que inclui os
+    rótulos de `x_term` que o `kg_terms` devolve, ou mensagem de commit no `kg_history`) continua lá, assim como o
+    `provenance.source` que aponta para um arquivo que não é grafo e o caminho escrito com percent-encoding. Para manter algo separado, deixe-o num grafo de uma área
+    que quem lê não alcança, e não o cite em texto que outros leem.
+  - **O teto por área (contrato v4.20):** três chaves que vêm juntas, `levels` (os níveis da organização em ordem, do
+    menos ao mais sensível, cada um um slug e nenhum repetido), `ceilings` (cada área compartilhada, `c-<nome>` ou
+    `g-<nome>`, para o nível mais alto que ela entrega) e `default_level` (o nível do grafo cujo `meta` não tem
+    `x_classification`, capítulo 3). Numa área com teto, o grafo cujo nível passa dele, ou cujo `x_classification` não
+    está em `levels` (nível desconhecido, valor que não é texto ou arquivo que não parseia), não é entregue: sai do
+    `kg_list`, do `kg_get` (com `ref` também), do `kg_history`, do `kg_query` (nós, `edges` e `chain`) e do `kg_terms`, e
+    responde igual ao grafo que não existe. Ele nunca entra no corpus, e por isso as arestas e os ponteiros para ele saem
+    dos outros grafos pelo corte acima, sem id, sem arquivo e sem contar. Com `ref`, a versão atual e a pedida são
+    julgadas, e a mais restritiva vence: a versão antiga com nível mais baixo não abre o grafo cuja versão atual passa do
+    teto. O grafo apagado não tem versão atual, e por isso a última versão gravada decide, no `kg_history` e no `kg_get`
+    com `ref`: a versão antiga `public` de um grafo cuja última versão era `restricted` segue oculta depois de apagado.
+    A forma do `ref` é conferida antes de qualquer coisa sobre o nome, e por isso o `ref` malformado tem a mesma recusa
+    no grafo oculto, no que não existe e no visível, em qualquer caixa do nome. Sem `ref`, o nome que difere de um grafo
+    oculto só pela caixa, ou a pasta em outra caixa que só tem grafos ocultos, responde como o grafo numa pasta que não
+    existe; a recusa por caixa só sai quando a outra grafia tem um grafo que quem lê alcança. A própria área da identidade não tem teto,
+    a área sem teto não é julgada, e sem `ceilings` nada muda. A política é lida de forma estrita: teto fora de
+    `levels`, área que não é a canônica nem um grupo ou `default_level` ausente invalidam o arquivo, e o arquivo
+    inválido fecha a leitura, como acima.
+
+    ```json
+    {"schema_version": 1, "canonical": "c-empresa",
+     "groups": {"g-financeiro": ["ana@x.org"], "g-diretoria": ["bia@x.org"]},
+     "levels": ["public", "internal", "confidential", "restricted"],
+     "ceilings": {"c-empresa": "internal", "g-financeiro": "confidential"},
+     "default_level": "internal"}
+    ```
+
+    Aqui a `c-empresa` entrega até `internal`, o `g-financeiro` até `confidential`, o `g-diretoria` não tem teto, e o
+    grafo sem nível conta como `internal`. O rótulo é marcação que esta política faz valer, não controle de acesso nó a
+    nó: a unidade é o grafo, e o nó mais sensível que o grafo vai para um grafo próprio (capítulo 3). O histórico do git
+    da área ainda guarda o nó que foi movido para outro arquivo, e o `ref` alcança a versão antiga onde o nível dela
+    deixa: mova-o antes de compartilhar o grafo, ou deixe o histórico antigo fora da área compartilhada. O mesmo limite
+    vale no outro sentido: o `kg_history` de um grafo visível lista todas as versões antigas, as acima do teto também,
+    com o `ref` e a mensagem do commit, e o `kg_get` dessa versão responde como o grafo que não existe. O conteúdo fica
+    de fora, mas a lista mostra que houve uma versão mais sensível.
+  - **Papéis, com teto por papel (ainda não lançado):** duas chaves opcionais. `roles` dá nome a cada papel (um slug:
+    minúsculas, dígitos, ponto, hífen ou sublinhado) e dá a ele `read` (as áreas compartilhadas que lê, ao menos uma,
+    cada uma a canônica ou um grupo da política), `write` (opcional, e só `[]` ou `["own"]`: `own` é a própria área da
+    identidade, a única em que o servidor grava, e por isso `write` restringe ou declara e nunca amplia; sem a chave,
+    `["own"]`) e `ceilings` (opcional: uma área que o papel lê para um nível de `levels`, igual ou abaixo do teto dessa
+    área, nunca na canônica). `members` dá papéis a uma identidade de e-mail ou a todos os membros de um grupo:
+    `{"aud@x.org": ["auditor"], "g-auditoria": ["auditor"]}`. O acesso de uma pessoa é a união das concessões: a área
+    canônica e cada grupo de que ela é membro (cada um vale como um papel que lê a área com o teto da área), e cada um
+    dos seus papéis. **Quando duas concessões dão tetos diferentes à mesma área, vale o maior**, em qualquer ordem, e ele
+    nunca passa do teto da área; a concessão sem teto (área sem teto e papel sem teto) vence qualquer teto. Por isso o
+    papel com teto menor só restringe quem lê a área apenas por esse papel: quem é do grupo `g-compliance` a lê com o
+    teto da área, sejam quais forem os seus papéis. Quem tem ao menos um papel grava na própria área se algum dos seus
+    papéis tem `write: ["own"]`; só com papéis `write: []`, o `kg_write` e o `kg_delete` saem da lista de ferramentas, a
+    chamada a eles é recusada como ferramenta indisponível e a própria área não é criada (a área própria gravada antes
+    segue legível, e a pasta própria que não abre, como a sem `.git` no backend git, fica como está enquanto as
+    compartilhadas seguem legíveis). Quem não tem papel grava como antes. As cinco ferramentas de leitura julgam o teto de cada área com o
+    teto daquela pessoa, com tudo o que vale acima (a mesma resposta do grafo que não existe, as mesmas regras de `ref` e
+    de caixa). Sem `roles`, a política é a do teto por área acima, com os mesmos
+    vereditos menos um: a chave repetida no mesmo objeto e o arquivo maior que 1 MiB passam a invalidar também a
+    política sem papéis, que a 4.49.0 aceitava. O servidor não sobe com ela, e o que já está de pé fecha na recarga;
+    por isso confira a política antes de atualizar. A política é lida de forma
+    estrita, e qualquer um destes invalida o arquivo, que fecha a leitura como acima: papel sem área, área que não é a
+    canônica nem um grupo, nível que não está em `levels`, teto de papel acima do teto da área ou numa área que o papel
+    não lê, teto de papel sem `levels`, `write` diferente de `own`, membro que cita papel que não existe, chave de
+    `members` que não é e-mail nem grupo, lista vazia, tipo errado, chave repetida no mesmo objeto (em qualquer nível) ou
+    arquivo maior que 1 MiB. Enquanto o arquivo está fechado, ninguém grava se o último arquivo válido tinha `roles`, e
+    assim o papel com `write: []` nunca ganha a escrita porque o arquivo quebrou (o papel apagado e ainda citado em
+    `members`, ou o grupo apagado e ainda citado); se o último válido não tinha `roles`, a gravação segue como na 4.49.0.
+    Na carga do arquivo, o servidor avisa no stderr cada teto de papel que outra concessão anula para um membro, com o
+    membro, o papel e a área, nunca um grafo. O aviso escreve o e-mail do membro no stderr do servidor, que é dado
+    pessoal no log do operador.
+  - **Limites dos papéis:** o teto de um papel restringe só quem lê a área apenas por papéis com teto; um grupo da área,
+    ou outro papel sem teto, dá o teto maior, e o kg-mcp ainda não tem um teto por pessoa que nenhuma concessão passe (o
+    deny do mercado). O tempo de resposta pode separar o grafo oculto do inexistente: para julgar o teto, o servidor lê e
+    analisa o texto do grafo antes de recusar, e por isso o grafo oculto grande demora mais a ser recusado que o nome
+    que não existe, e quem adivinha o nome pode inferir que o grafo existe. O kg-mcp não iguala esse tempo.
+
+    ```json
+    {"schema_version": 1, "canonical": "c-empresa",
+     "groups": {"g-compliance": ["dpo@x.org"], "g-auditoria": ["aud@x.org"]},
+     "levels": ["public", "internal", "confidential", "restricted"],
+     "ceilings": {"g-compliance": "restricted"},
+     "default_level": "internal",
+     "roles": {"auditor": {"read": ["g-compliance"], "write": [], "ceilings": {"g-compliance": "confidential"}},
+               "officer": {"read": ["g-compliance"]}},
+     "members": {"g-auditoria": ["auditor"], "off@x.org": ["officer"]}}
+    ```
+
+    Aqui o `aud@x.org` lê a `g-compliance` até `confidential`, não vê o grafo `restricted` dela e não grava; o
+    `off@x.org` e o `dpo@x.org` a leem até `restricted`. Dar também o papel `officer` ao `aud@x.org` mostraria o grafo
+    `restricted` e liberaria a gravação, porque vale a concessão maior.
+- **A triagem do conteúdo (4.47.0):** em qualquer perfil, cada texto que `kg_get`, `kg_list`, `kg_history`, `kg_query`
+  e `kg_terms` devolvem é triado antes de chegar ao modelo (`tools/kg_screen.py`, só biblioteca padrão, uma função pura
+  do texto). Três vereditos: `pass` (nada achado); `quarantine` (um sinal sozinho: caractere invisível, região
+  escondida como comentário HTML ou elemento escondido pelo próprio atributo, ou frase dirigida a um modelo), que passa
+  sem mudança; e `block` (ocultação e instrução juntas), trocado por um marcador `[withheld ...]`. Quando algo é achado,
+  o resultado ganha a chave `kg_screen`, com o caminho, o veredito e os achados de cada texto. Medido neste repositório: 2
+  de 5.913 textos de nó em quarentena (comentários de modelo de documento), nenhum bloqueado. O que um `pass` não
+  garante: homóglifos, conteúdo codificado (base64, hex), diretivas em outra língua além de inglês e português, e o
+  esconder declarado em CSS fora do elemento.
 - **A imagem OCI:** `ghcr.io/marciocar/kg-ssot:<version>` traz o `kg-mcp` pronto, para rodar como serviço ao lado de
   um cliente sem Python, como o LibreChat. Ela é construída do mesmo wheel do PyPI, com as dependências fixadas por
   hash e a base fixada por digest (`packaging/oci/Dockerfile`), roda com um usuário sem privilégio (uid 10001) e
@@ -872,7 +995,8 @@ refutação guarda o nó refutado, e nada é apagado. Três visões tornam essa 
 - **`--revisit`** lista as decisões vivas (nem `superseded` nem `refuted`) que pedem revisão, pela atenção, cada uma com
   os motivos: `pin-changed` (desde a 4.40.0: um apoio, ou o nó que ele cita pelo `kg-node`, a um salto, não bate mais
   com a versão que fixou, pelo `provenance.node_sha256` ou pelo `provenance.sha256`; é a mesma conferência do
-  `kg_trace check`, e o item traz `changed`, `pin`, `source`, `recorded` e `current`), `evidence-due` (algo em que ela se apoia passou do `reverify_every`), `review-due` (a própria decisão passou do
+  `kg_trace check`, e o item traz `changed`, `pin`, `source`, `recorded` e `current`; desde a 4.49.0 ele julga pelo
+  índice do git, então a edição ou a deleção local sem `git add` não aparece como `pin-changed`), `evidence-due` (algo em que ela se apoia passou do `reverify_every`), `review-due` (a própria decisão passou do
   `reverify_every`) e `contested` (ela recebe `REFUTES` e segue viva). A decisão com só `reverify_on` espera o evento e
   sai à parte; a decisão com cadência e sem `verified_at` sai em `unstamped`, e o apoio fora do corpus em `unresolved`,
   para nada sumir em silêncio. O apoio refutado ou substituído não é motivo:
@@ -1445,13 +1569,146 @@ projection_ignore:   # nomes entre crases que não são id de nó
 - **Quatro baldes.** `resolved` (num grafo do `projection_of`); `elsewhere` (só em outro grafo do repositório: aviso,
   não reprova); `outside` (o `projection_of` nomeia por URL um grafo de outro repositório que o `--with` não leu: não
   julgado, contado); `missing` (`integrity.projection-id-missing`).
+- **A página fiel (4.47.0).** A página que declara `projection_faithful: true` no frontmatter tem cada bloco de prosa
+  cobrado: o parágrafo ou o item de lista com oito palavras ou mais, fora de código, título, tabela e citação, tem de
+  citar entre crases um id de nó que resolve num grafo do `projection_of` (o id do `projection_ignore` ou de outro
+  grafo não conta), ou estar sob um título que cite um. O bloco que não cita entra em `unanchored`
+  (`integrity.projection-unanchored`, com a linha e os 120 primeiros caracteres) e reprova (rc 1). Confere que a citação está lá, não que a frase
+  se apoia no nó: isso segue sendo leitura humana. Um valor que não é `true` nem `false` é entrada quebrada (rc 2).
+  Medido neste repositório antes da regra: 363 de 878 blocos das 44 páginas de projeção não citam nada, e por isso a
+  regra é opcional por página.
+- **O nó citado que os grafos trocaram (4.46.0).** O id que resolve só em nós `superseded` ou `refuted` dos grafos do
+  `projection_of` entra também em `superseded_cited`, com aviso: a página se apoia no que o grafo trocou ou derrubou.
+  Se um desses grafos tem o id vivo, não há aviso. O rc não muda, e a chave é aditiva na `kg-ssot.projection/1`.
 - **`--with PREFIXO=PASTA`** lê esse outro grafo de uma pasta local, no commit da URL quando a pasta é um repositório
   git que o tem, como no `kg_query --chain`. Uma URL que o `--with` cobre e que não se lê (ausente no ref, fora de
   UTF-8, que não é grafo) é erro de grafo (rc 1), nunca `outside`. Um grafo lido da árvore de trabalho, porque o ref da
   URL não está naquela pasta, sai em `unpinned`, com um aviso.
-- **Saída e rc.** `--format json` dá `kg-ssot.projection/1` (`spec/projection.schema.json`). rc 0 sem `missing` e com
+- **Saída e rc.** `--format json` dá `kg-ssot.projection/1` (`spec/projection.schema.json`). rc 0 sem `missing`, sem `unanchored` e com
   todo grafo do `projection_of` lido; 1 caso contrário; 2 entrada quebrada (frontmatter que não se lê, `--root` que não
   é pasta).
+
+### As fontes ausentes: `--strict-sources` (4.44.0)
+
+A fonte com `provenance.scheme` ou `provenance.sha256` que não está lá, no repositório ou no commit de uma URL lida com `--with`,
+é contada em `skipped.missing_source`, e o `check` segue dando rc 0: isso fica, por compatibilidade. O `--strict-sources` lista cada
+uma (`FONTE AUSENTE`) e dá rc próprio, o 4, depois de qualquer achado de rc 1, e a saída JSON é o `kg-ssot.trace/2`, com
+`schemes.missing_sources`. A fonte sem nenhum dos dois não se julga, com ou sem a opção, e isso inclui a URL com commit e sem hash:
+para comparar essas, use o `kg_refs.py pins`.
+
+Desde a 4.49.0, dentro de um repositório git, a fonte só é lida quando o git a rastreia, e o que se lê é o blob dela no
+índice, nunca o disco: a edição local não é julgada até o `git add`, e o arquivo rastreado reescrito no disco (um segredo no
+lugar do placeholder) é julgado pelo conteúdo versionado. O `sha256` a citar é o do blob (`git show :<caminho>`), como na
+4.48.0, não o de um checkout com `autocrlf`. A fonte que não está no índice é `missing_source`, exista ou não
+o arquivo no disco (o arquivo citado sem `git add`, o gerado ou o ignorado); o arquivo de um submódulo não baixado, ou o link
+rastreado que sai da raiz ou aponta para dentro do `.git`, conta em `schemes.skipped.untracked` e nunca é lido; o caminho com
+segmento `.git` em qualquer caixa, ou com segmento `.` ou `..`, conta em `outside_root`. O locator JSON alcançado pelo `trace:` segue a mesma regra. A chave `untracked` só
+aparece quando passa de 0, então a saída sem nenhum segue válida no schema da 4.48. Fora de um repositório git, lê-se o disco,
+como antes.
+
+O `provenance.source` na forma `repo#id@commit` não se lê aqui, e quem o compara é o `kg_refs.py pins`. Quando a forma ocorre, com ou
+sem a opção, ela é contada numa linha própria da saída humana e em `schemes.repo_refs`, e a saída JSON é o `kg-ssot.trace/2`. Um
+corpus sem essa forma e sem a opção recebe o mesmo `kg-ssot.trace/1` de antes.
+
+## `kg_refs.py`: as citações entre repositórios (4.44.0)
+
+Quem cita este nó, antes de você apagá-lo? E o que mudou no que você cita? A citação fixada segue válida no commit dela, e por
+isso nada avisa o grafo que cita. Esta ferramenta pergunta, sobre uma lista que você declara, e é consulta, não alarme: **a
+mudança nunca altera o código de saída**, e nenhuma opção faz isso.
+
+```bash
+kg-refs cited-by billing:D_LIMIT --repo billing=../billing --repo platform=../platform
+kg-refs cited-by billing:D_LIMIT --repo billing=../billing --repo platform=../platform --at billing=abc1234  # um estado anterior
+kg-refs pins --repos repos.txt --ignore '*' --format json
+```
+
+A lista é o `--repo NOME=PASTA`, repetível, ou o `--repos ARQUIVO`, com um `NOME=PASTA` por linha (`#` comenta, e a pasta relativa
+parte do arquivo). Sem lista, a ferramenta recusa (rc 2): não adivinha repositórios. Um apelido é mais um nome para a mesma
+pasta: quando os seus grafos escrevem um repositório de dois jeitos, repita o `--repo` (`--repo billing=../billing --repo
+billing-old=../billing`), e os dois nomes dão no mesmo clone, lido uma vez. O `--known NOME`, repetível, declara a sua rede, com pasta
+ou sem: o nome que também tem pasta na lista está simplesmente coberto, com o dono escrito ou não. A pasta é lida só pelos objetos do git, no `HEAD` ou no commit do `--at`, sem rede e sem a árvore de trabalho, e por isso
+o que você não commitou não conta. Os grafos seguem as regras de arquivo do `kg_query` (o vendor e as fixtures ficam de fora;
+`--exclude`, `--no-default-excludes`). Só os campos de nó são lidos.
+
+**As formas lidas**, em qualquer campo de nó:
+
+| Forma | Exemplo |
+|---|---|
+| URL, inclusive `raw` | `https://host/dono/repo/blob/<commit>/caminho.kg.yaml#ID` |
+| Dono e repositório | `dono/repo@<sha>:caminho` |
+| Repositório e commit | `repo@<sha>:caminho#ID`, ou `repo@<sha>#ID` |
+| Repositório, caminho, commit | `repo:caminho@<sha>#ID` |
+| Sem caminho | `repo#ID@<commit>`, com o `provenance.node_sha256`, se houver |
+| Fonte e locator | `provenance.source` com o commit, e o id no `provenance.locator` |
+
+Sem caminho, o id é procurado nos grafos daquele commit, e dois nós dão `ambiguous`, nunca um palpite. Num arquivo que não é
+grafo, o `#` é uma seção, não um id. O id ou o caminho que só aparece na prosa ao lado da citação, e existe naquele commit, fica
+marcado `inferred`; o id que existe também no repositório de quem cita não entra: ali ele nomeia o nó de lá. A citação sem commit (uma branch na URL, `repo:caminho`)
+não se compara, e é contada em `unpinned`.
+
+**O `cited-by REPO:ID`** lista cada campo que cita, com a forma e a `certainty`: `explicit` (uma citação do nó, ou uma aresta no
+repositório dele), `same_repo` ou `by_id` (uma menção pelo id), `local_homonym` (uma menção, e o id existe também onde ela está
+escrita, e pode nomear o nó de lá), e `contains_file` (uma citação do arquivo inteiro que contém o nó, no estado lido). A citação do
+mesmo id em outro repositório da lista é contada em `elsewhere`; a menção ao lado da citação de outra coisa segue sendo menção. Todo
+commit fixado de uma citação do nó ou do arquivo dele se confere. O `target.found_in` vazio quer dizer que o nó não está naquele estado: o `--at` lê um anterior, e quem cita continua aparecendo.
+
+**O `pins`** compara cada citação, no commit fixado, com a ponta, e não esconde nada: o `summary.groups` só diz o que olhar
+primeiro, com `gone` e `status` no alto, e o `file` aparece como o resto. O `--from REPO` lista só as citações escritas naquele
+repositório, e o `--status gone,changed` lista só esses status. Os dois só recortam a lista, e dizem isso numa linha: a varredura, o
+`summary` e o rc seguem os da lista inteira. As arestas do nó se comparam no repositório inteiro, nos dois commits: a aresta que outro
+grafo acrescenta, como um `REFUTES`, dá `changed edges`, e o nó que mudou de lugar dá `same`, mesmo quando uma aresta passa a escrevê-lo
+como `caminho#ID` ou fica no grafo de onde ele saiu.
+
+| Status | O que quer dizer |
+|---|---|
+| `same` | Igual: nada mudou no nó ou no arquivo, mesmo que ele tenha mudado de lugar (`moved_to`) |
+| `changed` | Mudou, com as `classes`: `status`, `text` (a mudança só de espaço fica aqui, não em `stamp_only`), `edges`, `other`, `file` (a citação de um arquivo sem nó), `stamp_only` (só o `verified_at` e os campos do eixo dele). O nó traz também o `current_status`, o status dele hoje |
+| `gone` | Sumiu: não está na ponta |
+| `ambiguous` | Mais de um nó tem o id, no commit ou na ponta; `candidates` os lista |
+| `unchecked` | Não conferido, com o `reason`: `commit_missing`, `tip_behind_pin` (a ponta local é mais velha que o commit fixado, e comparar acusaria na direção errada), `no_access` (a forma `repo#ID@commit` de um repositório que conta e não tem pasta aqui), `no_target` (o repositório inteiro naquele commit, sem id nem caminho ao lado que exista lá), `path_absent_at_commit`, `id_absent_at_commit`, `hash_mismatch_at_commit`, `no_graphs` (um nó de um repositório sem grafo na ponta, ou um arquivo que sumiu de uma ponta sem grafo com o commit fixado fora do histórico dela, o que não prova nada sobre nenhum dos dois), um grafo que escreve o id e não se lê, no commit ou na ponta (`graph_unreadable_at_commit`, `graph_unreadable_at_tip`), ou objetos que faltam ali, como num clone parcial, e por isso ninguém sabe qual grafo escreve o id (`objects_missing_at_commit`, `objects_missing_at_tip`). Um grafo que não se lê e não escreve o id não muda nada |
+
+O `relation` diz como o commit fixado se liga à ponta: `on_history`, ou `apart` (fora do histórico dela, como depois de um rebase,
+e mesmo assim comparado). O hash é o `node_digest` do `kg_trace.py digest`.
+
+**A cobertura é a regra central, porque resposta vazia não prova ausência.** Toda saída traz `scanned` e `not_scanned`, com o
+motivo, e o `rc` repete o código de saída:
+
+| rc | Quando |
+|---|---|
+| 0 | A varredura da lista declarada foi completa, e todo citado foi conferido |
+| 2 | Erro de uso, inclusive sem lista |
+| 3 | Parcial: pasta ausente, que não é a raiz de um clone, ou sem o commit; nenhum grafo lido onde era preciso (`no_graphs`: as regras de arquivo tiraram todos, com `--exclude '*'` ou só `fixtures/`; o `--at` leu um estado sem nenhum; o repositório do alvo do `cited-by`, ou um que o `pins` cita por um nó, não tem nenhum; ou a varredura inteira não tem nenhum; o membro comum da lista, não citado ou citado só por um arquivo, sem grafo nenhum não é parcial, e fica em `scanned` com `graphs: 0`); commit ou grafo que não se lê; commit fixado ausente, em qualquer forma (num clone raso, `detail: shallow`); um repositório do `--known`, que não tem pasta; ou nome citado com commit que não está na lista |
+| 4 | Só no `pins`, numa varredura completa: algo `ambiguous` ou `unchecked` |
+
+O nome fora da lista só conta com commit. Com caminho ou id, como em `billing@<sha>:caminho`, é um repositório. O `nome@<sha>` sozinho
+precisa de um dono na frente (que não seja um ponto nem um remoto, como em `origin/main`) ou de um hífen no nome, e por isso `53@<sha>` e
+`tools@<sha>` são só texto. Daí há três caminhos. Sem opção nenhuma, ele entra em `not_scanned`, o caminho seguro: você fica sabendo quem
+não leu. Com o `--known`, só a lista e os conhecidos contam no rc: o resto vai a `mentioned_undeclared`, com a contagem, e cada citação
+com id vai a `outside_citations`, com quem cita, o campo e o id, sem mudar o rc. O `--ignore NOME` tira o nome falso, e aceita glob; o
+`--ignore '*'` declara a lista completa. A cobertura vence o rc 4. Num corpus com citações do repositório inteiro (`repo@<sha>` sem
+alvo), o `pins` dá rc 4 por elas.
+
+A saída humana põe primeiro, em bloco próprio, o que a lista declarou e falhou, e os nomes de fora numa linha com a contagem; os
+nomes estão no JSON.
+
+**O limite: acha citação errada, não citação que falta.** Lê o que os grafos escreveram, nas pastas da lista. A afirmação de
+ausência que não cita nada não aparece, nem a citação fora de um campo de nó, num comentário ou num arquivo que não é grafo. Não
+diz nada de um repositório de que você não tem a pasta, e não foi testado por um terceiro sem acesso a elas. Não faz ninguém
+rodá-lo. O servidor MCP não o tem: ele lê outras pastas.
+
+Mais cinco limites, para você não ler na resposta mais do que ela diz:
+
+- **Dois homônimos na outra ponta da aresta contam como um.** Essa ponta se compara só pelo id, e por isso a aresta do nó que passa a
+  apontar, ou deixa de apontar, para um nó de mesmo id em outro arquivo não muda o veredito do nó.
+- **Um membro comum na branch errada parece um membro sem grafo.** Ele fica em `scanned` com `graphs: 0` e rc 0: olhe o `scanned` se esperava
+  grafos ali. Só o repositório do alvo e o `--at` dão rc 3 por isso.
+- **A identidade é só pelo nome.** Um fork com outro dono e o mesmo nome de repositório dá na pasta daquele nome; a ferramenta
+  compara commits, não confere o dono.
+- **Vazio com rc 0 quer dizer entre os listados.** É uma resposta completa sobre a lista que você declarou, não sobre o mundo. O rc 0
+  não diz nada de um repositório fora da lista, ou que você tirou com o `--ignore`. No `cited-by`, o `repo@<sha>` sem caminho e sem id
+  também fica de fora, mesmo com o commit ausente: nada o liga ao nó.
+- **Um grafo inteiro reordenado sai `changed file`, sem mudar o rc.** A citação do arquivo compara o objeto, e por isso não sabe que
+  os nós são os mesmos; a citação do nó dá `same`, porque compara o nó.
 
 ## `kg_vector.py`: o modelo e o índice da busca por semelhança (4.26.0)
 
@@ -1499,15 +1756,26 @@ propriedades `kg:`. Uma fonte que é inteira uma URL http(s) vira a própria IRI
 comando, duas URLs juntas) vira um nó em branco rotulado, um por texto distinto, para que nós com a mesma fonte
 apontem para a mesma entidade.
 
+O contrato não tem campo de autor, e a exportação não inventa um. Dois campos dizem quem responde, e cada um vira um
+`prov:Agent`. O `sealed_by` vai como `prov:wasAttributedTo` com uma `prov:Attribution` qualificada (papel
+`kg:SealerRole`, com o `sealed_at` como `kg:sealedAt`). O `owner` vai como `prov:wasInfluencedBy` com uma `prov:Influence`
+qualificada (papel `kg:OwnerRole`), porque atribuição em PROV implica que o agente participou da geração da entidade, e
+o grafo não diz isso do papel que responde pelo nó. Um nó sem esses campos não ganha agente, e a saída dele é a mesma de
+antes. Um agente em nó em branco é local a uma exportação: `_:agent0` em duas exportações não é o mesmo agente.
+
+O valor do `sealed_by` sai na saída padrão, e um agente que sela vários nós é um recurso só, ligado a todos eles. Mantenha
+um papel ou uma referência (`role:comite-de-mudancas`), não um nome, como em
+[Dados pessoais](../../../ADOPTING.pt-BR.md#dados-pessoais-lgpd-e-gdpr).
+
 ```bash
 python3 -I -B vendor/kg-ssot/tools/kg_prov_export.py \
-  vendor/kg-ssot/spec/conformance/fixtures/latest/form/method-vocabulary/valid-method-leitura.kg.yaml
+  vendor/kg-ssot/spec/conformance/fixtures/latest/form/method-vocabulary/valid-method-reading.kg.yaml
 ```
 
 Trecho da saída, o nó com `provenance`:
 
 ```text
-   "@id": "urn:kg-ssot:graph:valid-method-leitura#EV_A",
+   "@id": "urn:kg-ssot:graph:valid-method-reading#EV_A",
    "@type": "prov:Entity",
    ...
    "prov:wasDerivedFrom": {
@@ -1521,7 +1789,7 @@ Trecho da saída, o nó com `provenance`:
     },
     "prov:hadActivity": {
      "@type": "prov:Activity",
-     "rdfs:label": "leitura: seção 3 do documento A"
+     "rdfs:label": "reading: section 3 of document A"
     },
     "kg:locator": "caso de conformidade"
    }
@@ -1712,3 +1980,45 @@ chaves movidas e os perfis novos, e o arquivo não pode ganhar código MUST nem 
 comentários fora das chaves movidas ficam, e rodar de novo não muda nada. Medido numa cópia dos dois grafos de um
 adotante (108 nós com 168 dessas chaves): 106 perfis montados, 2 para quem revisa (dois `x_in_force` com texto livre que
 o mapa não cobria), os dois arquivos gravados com o mesmo veredito de antes.
+
+### `methods`: o apelido em português da classe vira o canônico em inglês
+
+```bash
+python3 -I -B vendor/kg-ssot/tools/kg_migrate.py methods plan                                  # o que mudaria, e a cauda
+python3 -I -B vendor/kg-ssot/tools/kg_migrate.py methods apply --confirmed-out confirmed.tsv --manifest-out swaps.tsv   # grava as trocas
+```
+
+Desde o v4.16, a classe de `provenance.method` tem a forma canônica em inglês (`measurement`, `reading`, `judges`,
+`derived`, `testimony`), e as cinco em português (`medição`, `leitura`, `juízes`, `derivado`, `testemunho`) seguem
+aceitas como apelido, sem aviso. Uma versão futura do contrato vai avisar o apelido; o `methods` deixa cada dono migrar
+o próprio corpus antes disso, mecanicamente. Ele troca só a classe no começo do valor: o detalhe depois de `: ` fica
+byte a byte, com os dois-pontos e os acentos, e os comentários e o estilo de aspas da linha também. O conjunto das dez
+classes é conferido contra o pattern do schema SHOULD da release, e um contrato que mude a lista faz da rodada entrada
+quebrada (rc 2), nunca uma troca adivinhada.
+
+- **A cauda é só apontada, nunca reescrita:** o valor que começa com aspa dentro do texto (`"'medição: x'"`), a classe
+  fora da lista, a falta de `: ` depois da classe, a maiúscula na classe (`Medição: x`), o detalhe vazio ou começando
+  com espaço (`leitura:  x`) e a classe com o acento decomposto (NFD). O plano a conta por motivo.
+- **Vão para quem revisa, sem ser tocados,** o nó em estilo flow (`{...}`), a âncora (`&p`) ou o alias (`*p`) no
+  `method`, na `provenance` inteira, no nó ou na lista `nodes`, a chave de merge (`<<`) no nó ou na `provenance`, o escalar em bloco (`|`
+  ou `>`) e o valor cujo texto não traz o apelido como escrito (um escape como `\u00e7`): ali uma edição no texto
+  mudaria mais de um nó, e o plano tem de prever o apply.
+- **O `plan` não grava nada** e imprime cada troca, as contagens por classe e por grafo, a cauda e o que vai para quem
+  revisa; o `--json` dá o mesmo como dado, com o código da cauda em `reason` e a frase legível em `message`. O universo é o que os outros subcomandos leem, com os mesmos excludes.
+- **O `apply` grava arquivo por arquivo, pelo texto,** sob as mesmas conferências do `keys`: a releitura tem de ser o
+  documento de antes com só o `provenance.method` mudado, cada valor novo tem de ser o antigo com o prefixo trocado, só
+  linhas de `method` podem mudar, e o arquivo não pode ganhar código MUST nem aviso SHOULD. O relatório conta os avisos
+  SHOULD que caem (nenhum no contrato vigente, que aceita o apelido). A quebra de linha fica, e rodar de novo não muda
+  nada.
+- **O `--confirmed-out ARQ.tsv`** grava `graph`, `id` e `status` de cada nó `confirmed` tocado (no `plan`, as trocas
+  propostas; no `apply`, as gravadas), a lista que o pull request que edita um grafo mostra.
+- **O `--manifest-out ARQ.tsv`** (só no `apply`, desde a 4.50) grava `graph`, `id`, `old` e `new` de cada troca
+  gravada, o recibo para o pull request. O gate não depende dele: o `kg_gate.py --touched` já não conta a troca só da
+  classe como mudança, então o nó em que só a troca mudou não traz a dívida antiga para o pull request.
+  As duas saídas recusam, com rc 2 e antes de gravar qualquer coisa, um caminho que é um dos grafos lidos: o mesmo caminho resolvido (um symlink, um `..`) ou o mesmo arquivo (um hardlink, ou o nome em outra caixa num sistema de arquivos que não distingue caixa).
+
+rc 0 quando o plano sai ou o `apply` termina; rc 1 quando um arquivo foi recusado (pelo `apply`, ou por qualquer um dos
+dois por quebras de linha misturadas, com o motivo em `refused` no `--json`); rc 2 com entrada quebrada.
+Rodado numa cópia do corpus do próprio produto (37 grafos lidos): 1.230 apelidos trocados em 21 grafos (412
+`testemunho`, 333 `leitura`, 264 `juízes`, 157 `medição`, 64 `derivado`), 1 valor na cauda, 1.138 nós `confirmed`
+tocados, e a suíte de conformidade e o veredito de cada grafo iguais.

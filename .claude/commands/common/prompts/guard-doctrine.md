@@ -68,6 +68,15 @@ O censo mede as duas mortes: **registrada e sem `--selftest`** (dispara sem ser 
 `--selftest` e não registrada** (exercitada e nunca dispara). O 1º dogfood do censo acusou a guarda
 que estava sendo forjada **naquele instante** na segunda categoria.
 
+### 7. Guarda que lê um CAMPO do harness re-mede o campo a cada versão
+Campo que o harness manda e não documenta pode mudar de nome sem aviso, e aí a guarda emudece verde. Medido em
+2026-11-12 (Claude Code 2.1.322): o PreToolUse de Bash vindo de subagente traz `agent_id` no topo do JSON, e o da
+sessão principal não. O veto `pretooluse-subagent-background-wait.sh` (SAC-421) barra `run_in_background` só quando
+esse campo existe, porque o aviso de fim de tarefa de fundo não acorda subagente que encerrou o turno. A sonda que
+mediu o campo é re-rodada no `/meta:cc-update`. Entrada que não parseia **cala, declarada** (cláusula 4): ela vem
+do harness, e fechar barraria todo Bash de toda sessão. Grafo:
+`docs/evolution/research/guard-subagent-background-wait-2026-11/subagent-background-wait-2026-11.kg.yaml`.
+
 > **O refutador que reprova aponta o que supera** (SAC-151, maestro 2026-10-15: "um juiz de sim ou
 > não sem tentar superação em uma pesquisa pode restringir possibilidades de crescimento e
 > inovação; é preciso ter medição e critérios claros"). O subagente que REFUTA a guarda devolve, para
@@ -75,6 +84,48 @@ que estava sendo forjada **naquele instante** na segunda categoria.
 > `{classe, achada, o_que, medida}`. Ou seja, o padrão, o substrato ou a guarda existente que cobriria a classe sem o defeito apontado. A sessão confere com
 > `bash .claude/validation/judge-verdict-check.sh <vereditos.json>` (rc 1 = reprovação recusada e
 > contada), e a superação achada vira nó.
+
+## A camada nativa: o `permissions.deny` portátil
+
+Desde 2026-11-08 o `.claude/settings.json` carrega uma lista pequena de atos irreversíveis e de leitura de
+segredos. Ela é a 1ª camada e o hook é a 2ª: nenhuma substitui a outra, e nenhuma é fronteira de segurança.
+
+- **O que entra:** regra sem caminho de máquina e sem nome de cliente, porque ela viaja (as portas que levam settings
+  e a adoção nova o copiam; o `--update` soma, e o deny nunca encolhe). Regra local mora em `settings.local.json`. O
+  `--diff` do relatório do `--update` nomeia cada regra nova e os `allow` do alvo que ela anula, por comparação de texto.
+- **O que fica fora de propósito:** o que a casa faz todo dia (`reset --hard`, `branch -D`, `worktree remove
+  --force`, `--force-with-lease`, `rm -rf` de pasta de trabalho) e o que já tem veto por hook com caminho verificado
+  (merge e push na main: num repo sem o script verificado o hook avisa em vez de vetar, e o deny tiraria essa saída).
+- **Medido em 2.1.319:** a regra `Read` alcança comando conhecido no Bash **quando o arquivo é nomeado** (`cat`,
+  `grep`, `rg`, `sed`, `base64`), e também inspeção (`ls` e `stat` do arquivo: use `test -f`). Vale em
+  `bypassPermissions`. Script chamado pela linha **não** é visto, e é assim que o merge verificado e a publicação de
+  porta seguem andando.
+- **`Read(...)` de caminho do home vira bloqueio do sistema sob sandbox.** O Claude Code a aplica como negação de leitura
+  do sandbox: o processo do Bash não lê aquele caminho, inclusive quando o leitor é a maquinaria. Com a regra do
+  `hosts.yml` do `gh`, `gh auth status` e o credential helper do git quebram (medido). A exceção
+  `sandbox.filesystem.allowRead` no mesmo caminho vence a negação (medido em fixture e na curadoria, em uso real). A regra
+  com glob do `.env` não mostrou efeito sob sandbox: não conte com ela, em nenhum dos dois sentidos. Regra de caminho absoluto nega de verdade, e `test -r` ainda responde legível: decida por abertura real do arquivo. Decisão do maestro de
+  2026-11-09, «Manter as 12 e avisar sandbox»: a lista fica, e o `--update` avisa quem tem sandbox, sem escrever no bloco
+  dele. O que cada adotante libera é dele.
+- **Retirada:** o deny só soma, então regra errada não sai sozinha. A regra listada em `deny-retired.tsv` sai do adotante no
+  `--update`, nomeada no relatório. Limite: é por texto, então regra do adotante idêntica à aposentada também sai.
+- **A regra `Read` do `.env` também barra `Write` e `Edit`, inclusive arquivo novo.** Custo aceito pelo core em nome
+  do maestro (2026-11-08, revogável): criar ou editar `.env` com segredo não é trabalho de agente. `.env.example` segue
+  livre, e o `cp .env.example .env` do setup e o `>> .env` passam pelo Bash.
+- **O que ela NÃO cobre, medido:** busca recursiva sem nomear o arquivo (`grep -rn X pasta` devolve o `.env` de
+  dentro), `bash -c '…'`, `eval`, refspec `+`, `rm -Rf`, `find -delete`, interpretador (`python3 -c`), `tar`, `xxd`,
+  glob (`cat .e*`), sufixo fora da lista (`.env.foo`), script que faz por dentro, `git -C . push origin x -uf` (flag
+  combinada no fim, com `-C`), `git push -uvf`, `-vuf`, `-quf`, `-uqf` e o `-q` no meio do grupo do clean (`-qfdx`,
+  `-fqdx`, `-qdfx`, `-fdqx`, `-qfdX`). Lista de formas não fecha contra variação; o que fecha
+  é o sistema operacional.
+- **Em adotante com sandbox ligado (medido em fixture com `bwrap` real):** `.ssh`, `.aws` e `.gnupg` somem para o processo;
+  `.netrc` e o `.credentials.json` do Claude dão *Permission denied*; `source .env` e `cat .env` andam. Nada do que viaja em
+  `.claude/` lê os caminhos negados, fora o `hosts.yml`. Em ssh, espere falha no push (`ssh -i` avisa que a chave não é
+  acessível); de ponta a ponta **não foi medido**. Assinatura gpg falhou no sandbox com e sem o deny, porque o processo não
+  grava no home: o efeito isolado do deny sobre ela **não foi medido**.
+- **Custo:** o curinga atravessa espaços, então a menção dentro de `git -C . …` cai junto: `git -C . commit -m "… git
+  push --force …"`, `-m "… git clean -x …"`, `git -C . log --grep 'x push -f y'` (no `git commit` sem `-C` não cai).
+  E `rm -f my-report /`, porque `-*r*` lê o `r` do nome, e `git -C clean status -x`, com pasta chamada `clean`. Saída: o maestro roda fora da sessão (`!`).
 
 ## O que esta doutrina NÃO promete
 

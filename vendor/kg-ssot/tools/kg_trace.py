@@ -23,14 +23,20 @@ grafo não está na raiz). Um alvo que sai da raiz (`../irmão/x`) não resolve:
 Lê os .kg.yaml e .kg.json que o git rastreia sob a raiz, fora do vendor, de docs/materials/ e das pastas de fixture
 (fixture/, fixtures/, __fixtures__/, testdata/, __snapshots__/, em qualquer nível); --exclude soma padrões, e
 --no-default-excludes tira os padrões. Um corpus que ancora numa pasta de fora (a memória de uma sessão) fica
-vermelho até que ela seja declarada com --external-root. O trace que não é texto sai em not_text, e o nó com id
+vermelho até que ela seja declarada com --external-root. A fonte do provenance (o source que o scheme ou o sha256 leem) só é lida
+quando o git a rastreia (4.49.0), pelo blob do índice e nunca pelo disco: a fonte fora do índice é ausente, exista ou
+não no disco (o arquivo gerado no CI ou ignorado inclusive); a do submódulo não baixado, o link que sai da raiz ou vai ao
+.git e o caminho com segmento .git (em qualquer caixa), . ou .. contam como não conferidos e nunca são lidos, para nenhum
+nó virar um oráculo do que o CI tem no disco. A edição local sem git add é julgada pela versão do índice. O trace que não é texto sai em not_text, e o nó com id
 repetido ou fora de texto, que o gate já reprova no MUST, não é lido aqui.
 
 Uso:
   kg_trace.py check [--root DIR] [--exclude GLOB]... [--no-default-excludes] [--external-root PREFIXO]...
                     [--format human|json]
 rc: 0 todo trace julgável resolve · 1 integrity.trace-target-missing, ou grafo ilegível · 2 entrada quebrada · 3 nenhum
-grafo lido (desde a 4.27: o corpus vazio não passa por "todo trace resolve" num CI que só olha o rc).
+grafo lido (desde a 4.27: o corpus vazio não passa por "todo trace resolve" num CI que só olha o rc) · 4 só com
+--strict-sources (4.44.0): nenhum dos anteriores, e alguma fonte com esquema ou sha256 ausente. A fonte sem nenhum dos
+dois fica fora, inclusive a URL com commit e sem hash: ela não se julga, nem com a opção.
 """
 import argparse
 import hashlib
@@ -55,6 +61,7 @@ else:  # script ou vendor
 _ = kg_i18n._
 
 SCHEMA_VERSION = "kg-ssot.trace/1"
+EXTENDED_VERSION = "kg-ssot.trace/2"  # desde a 4.44.0, com --strict-sources ou a forma repo#id@commit: o /1 é fechado
 LOCATOR_MISSING = "integrity.trace-locator-missing"
 LOCATOR_UNREADABLE = "integrity.trace-locator-unreadable"
 # desde a 4.37.0 (contrato v4.17): o locator lido pelo provenance.scheme e o provenance.sha256 contra a fonte
@@ -76,6 +83,10 @@ TEXT_LOCATOR = re.compile(r"(line|char)=(?:([0-9]+)(?:,([0-9]*))?|,([0-9]+))"
 _POS = r"(?:[1-9][0-9]*|\*)"
 CSV_LOCATOR = re.compile(rf"(?:row|col)={_POS}(?:-{_POS})?(?:;{_POS}(?:-{_POS})?)*"
                          rf"|cell={_POS},{_POS}(?:-{_POS},{_POS})?(?:;{_POS},{_POS}(?:-{_POS},{_POS})?)*")
+# a citação sem caminho, <repo>#<id>@<commit> (4.44.0): daqui ela é contada; quem a resolve é o kg_refs, que a procura no commit
+REF_HOST = r"(?:https?://)?(?:[\w-]+\.)+[a-zA-Z]{2,}/"
+REF_FORM = re.compile(r"(?<![\w./@:#-])(?:" + REF_HOST + r")?(?:(?P<owner>[\w.-]+)/)?"
+                      r"(?P<name>[A-Za-z0-9][\w.-]*)#(?P<id>[\w.-]+)@(?P<commit>[\w-]+)")
 KG_NODE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 # a forma do json-pointer, a mesma do schema SHOULD: /a/b (RFC 6901) ou o fragmento #/a/b, sem espaço cru
 JSON_POINTER = re.compile(r"(?:/(?:[^/~]|~[01])*)*|#(?:/(?:[^/~ \t\n\r]|~[01])*)*")
@@ -85,6 +96,8 @@ QUOTES = ("\"\"", "''", "“”", "«»", "‘’")
 INDEX = re.compile(r"0|[1-9][0-9]*")
 PROJECTION_SCHEMA = "kg-ssot.projection/1"
 PROJECTION_MISSING = "integrity.projection-id-missing"
+PROJECTION_UNANCHORED = "integrity.projection-unanchored"  # desde a 4.47.0: o bloco de prosa sem id, na página fiel
+FAITHFUL_MIN_WORDS = 8  # o bloco mais curto que isso (rótulo, rodapé, frase de transição) não é afirmação a ancorar
 CITED_ID = re.compile(r"`([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)`")
 FRONTMATTER = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
 PATH_CHARS = re.compile(r"[A-Za-z0-9_./-]+")
@@ -170,11 +183,75 @@ def resolve_pointer(doc, locator):
     return True
 
 
-def locate_source(source, graph_dir, root):
+_UNSET = object()
+
+
+class TrackedIndex:
+    """O que o git rastreia sob a raiz (4.49.0), com o caminho relativo a ela: é a fronteira do que a fonte pode ler. O
+    arquivo não rastreado (o que o CI cria, o ignorado, o .git/config onde o actions/checkout grava o token) nunca é
+    lido, e o disco não decide nada: o conteúdo lido é o blob do índice, e um link é seguido pelo blob dele. O que não
+    está no índice é ausente, sem olhar o disco nem o histórico."""
+
+    def __init__(self, root, entries):
+        self.root = str(root)
+        self.modes = entries  # caminho -> modo
+        self.files = {n for n, m in entries.items() if m != "160000"}
+        self.gitlinks = {n for n, m in entries.items() if m == "160000"}
+        self.dirs = {"/".join(n.split("/")[:k]) for n in entries for k in range(1, n.count("/") + 1)}
+
+    def follow(self, rel):
+        """O arquivo regular rastreado que rel nomeia, com os links do índice seguidos (até 8), ou None: o link que
+        sai da raiz, que passa por .git, ou que chega a algo não rastreado não é seguido."""
+        import posixpath
+        for _hop in range(8):
+            mode = self.modes.get(rel)
+            if mode is None or mode == "160000":
+                return None
+            if mode != "120000":
+                return rel
+            out = kg_query._git(self.root, "show", "--end-of-options", f":./{rel}", offline=True)
+            if out.returncode != 0:
+                return None
+            link = out.stdout.decode("utf-8", "surrogateescape")
+            if link.startswith("/"):
+                return None
+            rel = posixpath.normpath(posixpath.join(posixpath.dirname(rel), link))
+            if rel == ".." or rel.startswith("../") or unsafe_target(rel):
+                return None
+        return None
+
+    def in_gitlink(self, rel):
+        return any(rel.startswith(g + "/") for g in self.gitlinks)
+
+
+def tracked_index(root):
+    """O TrackedIndex da raiz, ou None fora de um repo git (aí vale a regra de antes, só o disco)."""
+    out = kg_query._git(str(root), "ls-files", "-s", "-z")
+    if out.returncode != 0:
+        return None
+    entries = {}
+    for rec in out.stdout.decode("utf-8", "surrogateescape").split("\0"):
+        meta, tab, name = rec.partition("\t")
+        if tab and name:
+            entries[name] = meta.split(" ", 1)[0]
+    return TrackedIndex(root, entries)
+
+
+def unsafe_target(target):
+    """O alvo com segmento vazio, . ou .., ou com um segmento .git em qualquer caixa (e com o ponto ou o espaço do fim
+    que o Windows descarta): não se lê, porque só resolveria normalizando o caminho, ou cairia dentro do .git."""
+    return any(seg in ("", ".", "..") or seg.rstrip(". ").casefold() == ".git" for seg in target.split("/"))
+
+
+def locate_source(source, graph_dir, root, tracked=_UNSET):
     """(classe, alvo, caminho) do provenance.source como caminho do repo, para o locator: diferente do trace, o nome
     solto com extensão (gone.json) é caminho, porque a fonte não é prosa; absolute para URL ou caminho absoluto;
-    not_path para o texto que não parece arquivo (a fala de alguém); outside_root para o que sai da raiz (contado,
-    não julgado); resolved ou missing contra a raiz, a pasta do grafo e a pasta pai dele."""
+    not_path para o texto que não parece arquivo (a fala de alguém); outside_root para o que sai da raiz ou não é um
+    caminho limpo (segmento ., .. ou .git; contado, não julgado); resolved, missing ou untracked contra a raiz, a pasta
+    do grafo e a pasta pai dele. Num repo git, só o índice decide (4.49.0): resolved é o arquivo rastreado (o link do
+    índice seguido até um arquivo rastreado), untracked é o que mora num submódulo ou o link do índice que não se segue
+    (contado, nunca lido), e missing é todo o resto, o que não está no índice, exista ou não no disco. Fora do git, o
+    disco, como antes. tracked: o tracked_index() já lido, para não chamar o git por nó."""
     text = source.strip().strip("\"'").strip()
     if text.startswith("/") or re.match(r"[A-Za-z][A-Za-z0-9+.-]*://", text):
         return "absolute", text, None
@@ -183,16 +260,32 @@ def locate_source(source, graph_dir, root):
         target = target[2:]
     if not target or not PATH_CHARS.fullmatch(target) or "." not in target.rsplit("/", 1)[-1]:
         return "not_path", target, None
-    base = pathlib.Path(root).resolve()
+    if unsafe_target(target):
+        return "outside_root", target, None
+    if tracked is _UNSET:
+        tracked = tracked_index(root)
     gdir = pathlib.PurePosixPath(graph_dir)
-    candidates = [root / target, root / gdir / target] + ([root / gdir.parent / target] if str(gdir) != "." else [])
+    rels = [pathlib.PurePosixPath(target)] + ([gdir / target] if str(gdir) != "." else []) + \
+        ([gdir.parent / target] if str(gdir) != "." and str(gdir.parent) != "." else [])
+    rels = list(dict.fromkeys(r.as_posix() for r in rels))
+    if tracked is not None:  # num repo git, só o índice decide: o disco (um stat, um arquivo do CI) não muda o resultado
+        for rel in rels:
+            real = tracked.follow(rel)
+            if real is not None:
+                return "resolved", target, (real, "file")
+            if rel in tracked.dirs and rel not in tracked.modes:
+                return "resolved", target, (rel, "dir")
+        if any(rel in tracked.modes or tracked.in_gitlink(rel) for rel in rels):
+            return "untracked", target, None  # no índice e não se segue (link para fora ou para o .git), ou num submódulo
+        return "missing", target, None  # fora do índice: ausente, exista ou não no disco (nem stat, nem histórico)
+    base = pathlib.Path(root).resolve()  # fora do git (uma pasta solta): a regra de antes, só o disco
     inside = False
-    for c in candidates:
+    for rel in rels:
         try:
-            full = pathlib.Path(c).resolve()
+            full = (base / rel).resolve()
         except (OSError, RuntimeError):
             continue
-        if full != base and base not in full.parents:
+        if full == base or base not in full.parents:
             continue
         inside = True
         if full.exists():
@@ -208,6 +301,7 @@ def check_locators(corpus, root, root_files, external_roots=(), located=frozense
     res = {"judged": 0, "resolved": 0, "missing": [], "unreadable": [],
            "skipped": {"not_pointer": 0, "absolute": 0, "no_json_file": 0, "outside_root": 0}}
     cache = {}
+    tracked = tracked_index(root)
     for key in corpus.order:
         node = corpus.nodes[key]
         prov = node.get("provenance")
@@ -226,7 +320,7 @@ def check_locators(corpus, root, root_files, external_roots=(), located=frozense
             if not isinstance(anchor, str) or not anchor.strip():
                 continue  # o locator é da fonte: o source manda quando é caminho, e o trace só vale sem ele
             if which == "source":
-                kind, target, found = locate_source(anchor, gdir, root)
+                kind, target, found = locate_source(anchor, gdir, root, tracked)
             else:
                 kind, target, found = locate(anchor, gdir, root, root_files, external_roots)
             if kind == "absolute":
@@ -235,8 +329,12 @@ def check_locators(corpus, root, root_files, external_roots=(), located=frozense
             if kind == "outside_root":
                 outside = True
                 break
+            if kind == "untracked":
+                break  # existe, mas o git não rastreia: nunca é lido (4.49.0), e conta como sem .json do repo
             if kind == "resolved":
-                if found[1] == "file" and found[0].lower().endswith(".json"):
+                # o trace resolve pelo disco: o .json lido tem de ser rastreado, como a fonte (4.49.0)
+                if found[1] == "file" and found[0].lower().endswith(".json") and \
+                        (tracked is None or found[0] in tracked.files) and not unsafe_target(found[0]):
                     path = found[0]
                 break  # um caminho do repo que existe e não é .json: o locator não é JSON Pointer dele
             if kind == "missing":
@@ -256,7 +354,7 @@ def check_locators(corpus, root, root_files, external_roots=(), located=frozense
         res["judged"] += 1
         if path not in cache:
             try:
-                cache[path] = (True, json.loads((pathlib.Path(root) / path).read_text(encoding="utf-8-sig")))
+                cache[path] = (True, json.loads(repo_bytes(root, path).decode("utf-8-sig")))  # o blob, no git
             except (OSError, ValueError, UnicodeDecodeError):
                 cache[path] = (False, None)
         ok, doc = cache[path]
@@ -279,7 +377,7 @@ def scheme_of(prov):
     return value if value in READ_SCHEMES | FORM_SCHEMES else None
 
 
-def read_source(source, gdir, root, withs, files=None):
+def read_source(source, gdir, root, withs, files=None, tracked=_UNSET):
     """(estado, alvo, bytes) da fonte que o provenance.source nomeia: ok com os bytes, absolute (URL ou caminho
     absoluto sem --with que case), missing (o arquivo não está no repo, ou não está no commit da URL), outside_root, ou
     not_path. Pelo --with, a URL <prefixo>/<ref>/<caminho> é lida no ref, de uma pasta git, com o mesmo cuidado do
@@ -305,16 +403,16 @@ def read_source(source, gdir, root, withs, files=None):
             if top.returncode != 0 or pathlib.Path(top.stdout.decode("utf-8").strip()).resolve() != \
                     pathlib.Path(folder).resolve():
                 return "missing", url, None
-            got = kg_query._git(folder, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}")
-            if got.returncode != 0:
+            full = kg_query.commit_of(folder, ref)
+            if full is None:
                 return "missing", url, None
-            if not got.stdout.decode("utf-8").strip().lower().startswith(ref.lower()):
+            if not kg_query.commit_fixes(full, ref):
                 return "unpinned", url, None  # o ref resolveu para um branch ou tag de nome hexadecimal, que anda
             out = kg_query._git(folder, "show", "--end-of-options", f"{ref}:./{rel}")
             return ("ok", url, out.stdout) if out.returncode == 0 else ("missing", url, None)
         except OSError:
             return "missing", url, None
-    kind, target, found = locate_source(text, gdir, root)
+    kind, target, found = locate_source(text, gdir, root, tracked)
     if kind != "resolved":
         return kind, target, None
     if found[1] != "file":
@@ -326,26 +424,22 @@ def read_source(source, gdir, root, withs, files=None):
 
 
 def repo_bytes(root, path, cache=None):
-    """Os bytes de uma fonte do repo, como o git a guarda: quando o arquivo rastreado tem o mesmo id de objeto que o
-    índice (git hash-object --path, que aplica o filtro de limpeza, contra o git ls-files -s), ele é lido do blob (git
-    show :caminho), e não da árvore de trabalho, porque um checkout com autocrlf (o padrão do git no Windows) troca as
-    quebras de linha e o sha256 mudaria de sistema para sistema; é o mesmo conteúdo que o --with lê e que o git show dá
-    a quem calcula o hash. O id é comparado, e não o git diff, que respeita os bits assume-unchanged e skip-worktree e
-    calaria uma mudança no disco. O arquivo com mudança, ou fora do git, é lido do disco: a mudança é real e aparece no
-    hash. cache guarda a leitura por caminho."""
+    """Os bytes de uma fonte do repo, como o git a versiona: num repo git, sempre o blob do índice (git show :caminho),
+    nunca o disco (4.49.0). O arquivo rastreado que o CI reescreve antes dos testes (um segredo no lugar do
+    placeholder) não pode virar um sim ou não no log, e um checkout com autocrlf (o padrão do git no Windows) não muda o
+    sha256 de sistema para sistema. A edição local sem git add não é julgada até entrar no índice. OSError quando o
+    índice não tem o blob (um conflito de merge sem o estágio 0). Fora de um repo git, o disco. cache guarda a leitura
+    por caminho."""
     if cache is not None and path in cache:
         return cache[path]
     rel = "./" + path
-    data = None
     staged = kg_query._git(str(root), "ls-files", "-s", "--", rel)
-    fields = staged.stdout.decode("utf-8", "replace").split() if staged.returncode == 0 else []
-    if len(fields) >= 3 and fields[2] == "0":  # um só estágio: sem conflito de merge
-        mine = kg_query._git(str(root), "hash-object", f"--path={path}", "--", rel)
-        if mine.returncode == 0 and mine.stdout.decode("utf-8").strip() == fields[1]:
-            out = kg_query._git(str(root), "show", "--end-of-options", f":{rel}")
-            if out.returncode == 0:
-                data = out.stdout
-    if data is None:
+    if staged.returncode == 0:
+        out = kg_query._git(str(root), "show", "--end-of-options", f":0:{rel}", offline=True)
+        if out.returncode != 0:
+            raise OSError(path)
+        data = out.stdout
+    else:
         data = (pathlib.Path(root) / path).read_bytes()
     if cache is not None:
         cache[path] = data
@@ -477,16 +571,19 @@ def check_schemes(corpus, root, withs=()):
     o scheme fora da tabela ou o sha256 fora da forma, que o schema SHOULD já alerta), not_json e not_text. Devolve
     também, fora da saída, o conjunto dos nós cujo locator foi julgado aqui (o check_locators não os julga de novo)."""
     keys = ("form_only", "absolute", "missing_source", "not_path", "outside_root", "unpinned", "malformed", "not_json",
-            "not_text", "not_canonical")
+            "not_text", "not_canonical", "untracked")
     res = {"judged": 0, "ok": 0, "sha256_checked": 0, "node_sha256_checked": 0, "failures": [],
-           "skipped": {k: 0 for k in keys}}
+           "skipped": {k: 0 for k in keys}, "repo_refs": 0, "missing_sources": [], "absolute_urls": 0}
     located = set()
     cache, files = {}, {}
+    tracked = tracked_index(root)  # uma leitura do índice por rodada
     for key in corpus.order:
         node = corpus.nodes[key]
         prov = node.get("provenance")
         if not isinstance(prov, dict) or not isinstance(prov.get("source"), str):
             continue
+        if REF_FORM.fullmatch(prov["source"].strip()):
+            res["repo_refs"] += 1  # a classe própria (4.44.0), que não muda as outras contas nem o rc
         raw_scheme, raw_sha = prov.get("scheme"), prov.get("sha256")
         if raw_scheme is None and raw_sha is None and prov.get("node_sha256") is None:
             continue
@@ -512,10 +609,14 @@ def check_schemes(corpus, root, withs=()):
         gdir = pathlib.PurePosixPath(key[0]).parent.as_posix()
         ck = (prov["source"], gdir)
         if ck not in cache:
-            cache[ck] = read_source(prov["source"], gdir, root, withs, files)
+            cache[ck] = read_source(prov["source"], gdir, root, withs, files, tracked)
         state, target, data = cache[ck]
         if state != "ok":
             res["skipped"]["missing_source" if state == "missing" else state] += 1
+            if state == "absolute" and "://" in target:
+                res["absolute_urls"] += 1  # fora da saída JSON: o gate separa a URL do caminho absoluto
+            if state == "missing":
+                res["missing_sources"].append({"file": key[0], "id": key[1], "target": target})
             continue
         raw_locator = prov.get("locator") if isinstance(prov.get("locator"), str) else ""
         locator = raw_locator if scheme == "json-pointer" else raw_locator.strip()
@@ -583,12 +684,67 @@ def contract_words():
     return words
 
 
+def prose_blocks(body, anchored):
+    """Os blocos de prosa de uma página, para a fidelidade (4.47.0): (linha, texto, o título da seção ancora). Bloco é o
+    parágrafo ou o item de lista; ficam fora o código cercado (a cerca fecha só com o mesmo caractere, comprimento igual
+    ou maior e nada depois), o código indentado em quatro espaços, o título ATX (# seguido de espaço) e o setext (=== ou
+    --- sob a linha), a linha de tabela, a citação (>), o HTML e o comentário. anchored(texto) diz se o texto cita um id
+    que resolve. A linha conta só o \\n, como o arquivo (U+2028 não quebra linha aqui)."""
+    out, cur, start, heading_ok, fence = [], [], 0, False, None
+
+    def flush():
+        if cur:
+            out.append((start, " ".join(cur), heading_ok))
+            cur.clear()
+
+    for n, raw in enumerate(body.split("\n"), 1):
+        line = raw.rstrip("\r")
+        s = line.strip()
+        if fence:
+            m = re.match(r"(`{3,}|~{3,})\s*$", s)
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
+                fence = None
+            continue
+        m = re.match(r"(`{3,}|~{3,})", s)
+        if m:
+            flush()
+            fence = m.group(1)
+            continue
+        if re.match(r"#{1,6}(?:\s|$)", s):
+            flush()
+            heading_ok = anchored(s)
+            continue
+        if cur and re.fullmatch(r"=+|-+", s):  # setext: a linha de cima vira título
+            heading_ok = anchored(" ".join(cur))
+            cur.clear()
+            continue
+        if not cur and (line.startswith("    ") or line.startswith("\t")):
+            continue  # código indentado
+        if not s or s.startswith(("|", ">", "<")) or re.fullmatch(r"(?:[-*_]\s*){3,}", s):
+            flush()
+            continue
+        if re.match(r"(?:[-*+]|\d+[.)])\s", s):
+            flush()
+        if not cur:
+            start = n
+        cur.append(s)
+    flush()
+    return out
+
+
 def projection(root, pages, withs=(), exclude=(), defaults=True):
     """O checador de projeção (4.35.0): cada página .md com projection_of no frontmatter, e cada id que ela cita entre
     crases, contra os grafos que ela declara. Os baldes: resolved (num grafo do projection_of), elsewhere (em outro
     grafo do corpus, não declarado: aviso), outside (o projection_of declara uma URL de outro repositório que o --with
     não carregou: não julgado) e missing (integrity.projection-id-missing). Ficam fora, contados: o vocabulário do
-    contrato e o projection_ignore da página. ValueError: frontmatter que não se lê ou --root que não é pasta."""
+    contrato e o projection_ignore da página. Desde a 4.46.0, aditivo na projection/1: o id que resolve SÓ em nós
+    superseded ou refuted dos grafos declarados entra também em superseded_cited, como aviso: a página se apoia no que
+    o grafo já trocou ou derrubou. Se algum grafo declarado tem o id vivo, não avisa. O rc não muda. Desde a 4.47.0, a página que
+    declara projection_faithful: true tem cada bloco de prosa (parágrafo ou item de lista, com FAITHFUL_MIN_WORDS
+    palavras ou mais, fora de código, título, tabela, citação e HTML) cobrado: ele cita entre crases um id que resolve num
+    grafo do projection_of (o ignorado e o de outro grafo não ancoram), ou o título da seção dele cita. O texto vai
+    cortado em 120 caracteres. O que falta entra em unanchored (integrity.projection-unanchored) e reprova (rc 1). É presença de
+    citação, não prova de que a frase se apoia no nó: isso é leitura humana. ValueError: frontmatter que não se lê ou --root que não é pasta."""
     root = pathlib.Path(root)
     if not root.is_dir():
         raise ValueError(_("--root {root} is not a directory").format(root=root))
@@ -606,7 +762,7 @@ def projection(root, pages, withs=(), exclude=(), defaults=True):
         explicit = True
     words = contract_words()
     res = {"pages": 0, "cited": 0, "resolved": 0, "elsewhere": [], "outside": [], "missing": [], "graph_errors": [],
-           "unpinned": [], "uncited": [],
+           "unpinned": [], "uncited": [], "superseded_cited": [], "unanchored": [],
            "skipped": {"contract": 0, "ignored": 0, "no_projection": 0}}
     for page in pages:
         try:
@@ -661,6 +817,18 @@ def projection(root, pages, withs=(), exclude=(), defaults=True):
                 unloaded.append(d)  # idem: o erro do grafo reprova a página, e o id fica sem veredito
         known = {i for f, i in corpus.order if f in files}
         body = text[m.end():] if m else text
+        faithful = meta.get("projection_faithful")
+        if faithful not in (None, True, False):
+            raise ValueError(_("{page}: projection_faithful is true or false").format(page=page))
+        if faithful:
+            offset = text[:m.end()].count("\n") if m else 0
+            def anchored(text):  # só o id que resolve num grafo declarado ancora: nem o ignorado nem o de outro grafo
+                return any(c in known and c not in ignore and c not in words for c in CITED_ID.findall(text))
+
+            for line, block, covered in prose_blocks(body, anchored):
+                if len(block.split()) >= FAITHFUL_MIN_WORDS and not covered and not anchored(block):
+                    res["unanchored"].append({"code": PROJECTION_UNANCHORED, "page": page, "line": line + offset,
+                                              "text": block[:120]})
         found = list(dict.fromkeys(CITED_ID.findall(body)))
         if not found:  # declara projeção e não cita id entre crases: nada foi conferido, e isso não passa calado
             res["uncited"].append(page)
@@ -675,6 +843,10 @@ def projection(root, pages, withs=(), exclude=(), defaults=True):
             entry = {"page": page, "id": cited}
             if cited in known:
                 res["resolved"] += 1
+                states = [corpus.nodes[(f, i)].get("status") for f, i in corpus.order
+                          if i == cited and f in files and isinstance(corpus.nodes.get((f, i)), dict)]
+                if states and all(s in ("superseded", "refuted") for s in states):
+                    res["superseded_cited"].append({**entry, "status": sorted(states)[-1]})
             elif cited in every:
                 res["elsewhere"].append({**entry, "graphs": sorted(set(every[cited]))[:5]})
             elif unloaded:
@@ -738,6 +910,10 @@ def main(argv=None):
     ap.add_argument("--no-default-excludes", action="store_true", help=_("also read the vendor and the fixtures"))
     ap.add_argument("--external-root", action="append", default=[], metavar=_("PREFIX"),
                     help=_("a trace prefix that lives outside the repository (repeatable), counted apart"))
+    ap.add_argument("--strict-sources", action="store_true",
+                    help=_("check: a source with a scheme or a sha256 that is absent, in the repository or at the commit of "
+                           "a URL read with --with, gives rc 4 instead of only being counted, and the JSON output is then "
+                           "kg-ssot.trace/2; a source with neither, a URL with a commit and no hash included, is not judged"))
     ap.add_argument("--format", default="human", choices=("human", "json"))
     args = ap.parse_intermixed_args(argv)  # as páginas podem vir depois das opções
     kg_validate._utf8_stdio()
@@ -770,9 +946,17 @@ def main(argv=None):
         print(_("BROKEN INPUT  {error}").format(error=exc), file=sys.stderr)
         return 2
     res = check(corpus, args.root, args.external_root, withs)
+    repo_refs, absent = res["schemes"]["repo_refs"], res["schemes"]["missing_sources"]
+    del res["schemes"]["absolute_urls"]
+    if not res["schemes"]["skipped"]["untracked"]:  # só quando ocorre: a saída de antes segue válida no schema da 4.48
+        del res["schemes"]["skipped"]["untracked"]
+    if not repo_refs:  # o campo só existe quando a forma ocorre: fora disso, o kg-ssot.trace/1 é o de sempre
+        del res["schemes"]["repo_refs"]
+    if not args.strict_sources:
+        del res["schemes"]["missing_sources"]
     if args.format == "json":
-        print(json.dumps({"schema_version": SCHEMA_VERSION, **res, "unreadable": corpus.unreadable},
-                         ensure_ascii=False, indent=1))
+        print(json.dumps({"schema_version": EXTENDED_VERSION if args.strict_sources or repo_refs else SCHEMA_VERSION, **res,
+                          "unreadable": corpus.unreadable}, ensure_ascii=False, indent=1))
     else:
         for m in res["missing"]:
             print(f"{CODE}  {m['file']}#{m['id']}  → {m['target']}  {kg_validate.message_of(CODE)}")
@@ -794,7 +978,7 @@ def main(argv=None):
                         form=ss["form_only"], absolute=ss["absolute"], missing=ss["missing_source"],
                         malformed=ss["malformed"],
                         other=ss["not_path"] + ss["outside_root"] + ss["unpinned"] + ss["not_json"]
-                        + ss["not_text"] + ss["not_canonical"]))
+                        + ss["not_text"] + ss["not_canonical"] + ss.get("untracked", 0)))
         if loc["judged"] or loc["skipped"]["no_json_file"] or loc["skipped"]["absolute"]:
             ls = loc["skipped"]
             print(_("· {judged} JSON locator(s) judged: {resolved} resolve, {missing} missing, {unreadable} unreadable "
@@ -802,6 +986,11 @@ def main(argv=None):
                     "repository").format(judged=loc["judged"], resolved=loc["resolved"], missing=len(loc["missing"]),
                                          unreadable=len(loc["unreadable"]), absolute=ls["absolute"],
                                          nofile=ls["no_json_file"]))
+        if repo_refs:
+            print(_("· {n} provenance.source in the form repo#id@commit, not read here: kg_refs pins compares them").format(n=repo_refs))
+        if args.strict_sources:
+            for m in absent:
+                print(_("SOURCE MISSING  {file}#{id}  → {target}").format(file=m["file"], id=m["id"], target=m["target"]))
         s = res["skipped"]
         if not res["graphs"] and not corpus.unreadable:  # nenhum grafo lido não é "todo trace resolve"
             print(_("· no graph read: git tracks no .kg.yaml or .kg.json under {root} outside the excludes").format(
@@ -814,6 +1003,8 @@ def main(argv=None):
     if (res["missing"] or corpus.unreadable or res["locators"]["missing"] or res["locators"]["unreadable"]
             or res["schemes"]["failures"]):
         return 1
+    if args.strict_sources and absent:
+        return 4
     return 3 if not res["graphs"] else 0  # o corpus vazio tem rc próprio: zero lido não é "tudo resolve"
 
 
@@ -882,7 +1073,8 @@ def main_digest(args):
 
 
 def main_projection(args):
-    """rc 0 sem missing · 1 com missing, ou com grafo do projection_of que não existe ou não se lê · 2 entrada quebrada."""
+    """rc 0 sem missing · 1 com missing, com bloco sem âncora numa página fiel (4.47.0), ou com grafo do projection_of
+    que não existe ou não se lê · 2 entrada quebrada."""
     try:
         withs = [kg_query.with_spec(w) for w in args.withs]
         fixtures = [] if args.no_default_excludes else [p for seg in sorted(FIXTURE_SEGMENTS)
@@ -906,6 +1098,12 @@ def main_projection(args):
         for e in res["elsewhere"]:
             print(_("· {page}  `{id}` is in a graph that projection_of does not list: {graphs}").format(
                 page=e["page"], id=e["id"], graphs=", ".join(e["graphs"])))
+        for u in res["unanchored"]:
+            print(f"{PROJECTION_UNANCHORED}  {u['page']}:{u['line']}  {kg_validate.message_of(PROJECTION_UNANCHORED)}  "
+                  f"«{u['text']}»")
+        for e in res["superseded_cited"]:
+            print(_("· {page}  `{id}` is {status} in the graph: the page rests on what the graph replaced or "
+                    "overturned").format(page=e["page"], id=e["id"], status=e["status"]))
         s = res["skipped"]
         print(_("· {pages} page(s), {cited} id(s) cited: {resolved} resolve, {elsewhere} elsewhere, {outside} in "
                 "another repository not read (--with), {missing} missing; not judged (counted): {contract} contract "
@@ -913,7 +1111,7 @@ def main_projection(args):
                     pages=res["pages"], cited=res["cited"], resolved=res["resolved"],
                     elsewhere=len(res["elsewhere"]), outside=len(res["outside"]), missing=len(res["missing"]),
                     contract=s["contract"], ignored=s["ignored"]))
-    return 1 if res["missing"] or res["graph_errors"] else 0
+    return 1 if res["missing"] or res["graph_errors"] or res["unanchored"] else 0
 
 
 if __name__ == "__main__":

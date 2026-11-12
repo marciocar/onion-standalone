@@ -8,8 +8,8 @@ a decision records what it replaced and what it rests on, and a decision comes b
 **English** | [Português (Brasil)](README.pt-BR.md)
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-[![Contract: v4 · release 4.43.0](https://img.shields.io/badge/contract-v4%20%C2%B7%204.43.0-6f42c1)](spec/release.json)
-[![Conformance: 512/512](https://img.shields.io/badge/conformance-512%2F512-2ea44f)](spec/conformance/README.md)
+[![Contract: v4 · release 4.50.0](https://img.shields.io/badge/contract-v4%20%C2%B7%204.50.0-6f42c1)](spec/release.json)
+[![Conformance: 555/555](https://img.shields.io/badge/conformance-555%2F555-2ea44f)](spec/conformance/README.md)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776ab)](tools/requirements.txt)
 [![PyPI](https://img.shields.io/pypi/v/kg-ssot)](https://pypi.org/project/kg-ssot/)
 [![npm](https://img.shields.io/npm/v/kg-ssot)](https://www.npmjs.com/package/kg-ssot)
@@ -56,6 +56,7 @@ versioned next to the code, and a **formal contract** decides in CI what fails:
 | Which nodes are most supported, and by how many distinct sources | `kg_query --edges --where edge_type=SUPPORTS --group-by to.file --group-by to.id --count-distinct from.id` |
 | Which decisions have no internal `SUPPORTS` edge in their own graph | `kg_query --type decision --where degree.in.SUPPORTS=0`; a `SUPPORTS` from another graph is not counted, so complete it with `kg_query --edges --where edge_type=SUPPORTS --where scope=external` |
 | What is past its re-verification date, on any kind of node | `kg_query --due`, the most overdue first |
+| Who cites this node in other repositories, before you delete it | `kg_refs cited-by repo:ID --repo name=folder ...`, with what was and was not read |
 | What an e-mail, chat or wiki event said, and who sent it | An `evidence` node with the CloudEvents 1.0.2 names in `x_event`, pinned to the accepted inbox document ([recipe](docs/manual/08-recipes.md)) |
 
 Business, technical, compliance and design knowledge can live in the same format, in your repository. It plugs in
@@ -98,12 +99,12 @@ The tools print in English by default and in Brazilian Portuguese when your loca
 
 | Channel | Command | What you get |
 |---|---|---|
-| [PyPI](https://pypi.org/project/kg-ssot/) | `pip install kg-ssot` | The commands `kg-validate`, `kg-conformance`, `kg-gate`, `kg-store`, `kg-query`, `kg-diff`, `kg-vocab`, `kg-criterion`, `kg-audit`, `kg-trace`, `kg-vector`, `kg-mcp` and `kg-prov-export`, with the contract and the suite inside; `pip install "kg-ssot[vector]"` adds the search by similarity |
+| [PyPI](https://pypi.org/project/kg-ssot/) | `pip install kg-ssot` | The commands `kg-validate`, `kg-conformance`, `kg-gate`, `kg-store`, `kg-query`, `kg-diff`, `kg-vocab`, `kg-criterion`, `kg-audit`, `kg-trace`, `kg-refs`, `kg-vector`, `kg-mcp` and `kg-prov-export`, with the contract and the suite inside; `pip install "kg-ssot[vector]"` adds the search by similarity |
 | [npm](https://www.npmjs.com/package/kg-ssot) | `npm install kg-ssot` | The JavaScript reader with a precompiled validator, which also runs in React Native and Expo |
 | [Claude Desktop](https://github.com/marciocar/kg-ssot/releases/latest) | the `.mcpb` file from the [latest release](https://github.com/marciocar/kg-ssot/releases/latest) | The MCP server as a one-click extension |
 | [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.marciocar/kg-ssot) | `io.github.marciocar/kg-ssot` | The same server for any MCP client |
 | [Container](https://github.com/marciocar/kg-ssot/pkgs/container/kg-ssot) | `docker pull ghcr.io/marciocar/kg-ssot` | The MCP server as a service next to a client without Python, such as LibreChat |
-| Your repository | `kg_vendor.py update --tag kg-ssot-v4.43.0` | The release vendored by tag, with a sha256 stamp, and the gate in your CI ([manual, chapter 6](docs/manual/06-adoption-and-ci.md)) |
+| Your repository | `kg_vendor.py update --tag kg-ssot-v4.50.0` | The release vendored by tag, with a sha256 stamp, and the gate in your CI ([manual, chapter 6](docs/manual/06-adoption-and-ci.md)) |
 
 ## A node, inside
 
@@ -159,7 +160,7 @@ In Claude Code, it also comes as a plugin: `/plugin marketplace add marciocar/kg
 flowchart LR
   subgraph product["Product (one tag kg-ssot-vX.Y.Z)"]
     C["Contract<br/>JSON Schema MUST + SHOULD<br/>+ integrity rules"]
-    S["Conformance suite<br/>512 cases as plain data"]
+    S["Conformance suite<br/>555 cases as plain data"]
     R["Reference reader<br/>kg_validate.py"]
     S -- "every reader passes" --> R
     C --> R
@@ -200,13 +201,14 @@ flowchart LR
 | **Domain vocabulary** | The `x_term` profile gives each synonym its source, document version and verification date; `kg_vocab.py` resolves a text to its term, lists what is due, and exports to SKOS-XL and Apache Ossie (`kg-ssot.vocab/1`); the MCP server serves it as `kg_terms`. Since 4.23 a short code gets a readable name in its scheme (`notation` and `scheme`), and `kg_vocab.py lint` checks the codes in prose, with a ratchet |
 | **Pre-registered criterion** | `x_criterion` gives each version of a yardstick a node and a `sha256`, and `x_measured_under` ties a result to the version it was measured under; changing the yardstick after seeing the data shows up as a post-hoc warning, and `kg_criterion.py` checks the `sha256` against the text or the file (`kg-ssot.criterion/1`) |
 | **The trace that resolves** | `kg_trace.py check --root .` checks each node's `trace:` anchor against the files of the repository (`integrity.trace-target-missing`, `kg-ssot.trace/1`), and counts apart what it does not judge |
+| **Citations across repositories** | `kg_refs.py` answers who cites a node before you delete it, and what changed in what you cite, over a declared list of local clones. A query, not an alarm: a change never alters the exit code, and an empty answer from a partial scan says so (`kg-ssot.refs/1`). It finds a wrong citation, not a missing one |
 | **Search by meaning** | `kg_query.py --text <term> --semantic "<question>"` finds the node when the question uses other words, fusing the text search and a local multilingual embedding model by RRF; optional (`kg-ssot[vector]`), pinned by sha256, and outside every verdict |
 | **Audit package by question** | `kg_audit.py` exports one row per questionnaire item (the `x_questionnaire` profile), with the question, the answer, the verdict, the required and the given evidence with its date and due date, the evidence requests (`role: evidence_request` and `evidence_requirement`), the contradictions, the owner, and the gaps it computes, in CSV, XLSX (no dependency), or JSON (`kg-ssot.audit/1`) |
-| **Data-only suite** | 512 cases with their own metaschema, in the style of the JSON-Schema-Test-Suite |
+| **Data-only suite** | 555 cases with their own metaschema, in the style of the JSON-Schema-Test-Suite |
 | **Per-graph ratchet** | Adopt without a big-bang migration: inherited debt stays named and only shrinks |
 | **Vendor by tag** | No copy-paste, no shared code: one sha256 stamp per file |
 | **Profile-driven migrator** | `kg_migrate.py` proposes the `provenance` the contract asks for, from rules the adopter declares, shows the plan first and writes with node-by-node invariance |
-| **PROV-O bridge** | `kg_prov_export.py` exports each node's provenance as `prov:Entity` and `prov:Derivation` in JSON-LD, for the W3C PROV ecosystem; `--edges` adds the edges, with `cito:supports`, `cito:refutes` and `dcterms:replaces` where a standard term exists |
+| **PROV-O bridge** | `kg_prov_export.py` exports each node's provenance as `prov:Entity`, `prov:Derivation` and, where the node names who answers for it, `prov:Agent` in JSON-LD, for the W3C PROV ecosystem; `--edges` adds the edges, with `cito:supports`, `cito:refutes` and `dcterms:replaces` where a standard term exists |
 | **No platform** | Python 3.12 or later, PyYAML and jsonschema, installed with checked hashes (`--require-hashes`). No server, editor or assistant required |
 
 ## What KG-SSOT is not
@@ -221,7 +223,7 @@ flowchart LR
 
 ## Status
 
-- **Current:** contract v4, release `kg-ssot-v4.43.0`. The reference reader passes 512 of 512 cases in `latest/`.
+- **Current:** contract v4, release `kg-ssot-v4.50.0`. The reference reader passes 555 of 555 cases in `latest/`.
 - **In use:** three adopters run the gate in CI, one of them in production.
 - **Next:** v5 will fail a `method` outside the `<class>: <detail>` form, which only warns today.
 - **Open:** the semantic layer (freshness, contradiction, domain completeness) lives in `optional/`, and the reference

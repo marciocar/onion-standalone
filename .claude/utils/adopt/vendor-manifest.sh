@@ -372,6 +372,10 @@ _emit_companion_excludes() {  # $1=REPO $2=papel, stdin = caminhos já cortados 
     done < <(git -C "${_repo}" -c core.quotePath=false grep -o -E "commands/meta/[a-z0-9-]+\.md|/meta:[a-z0-9-]+" HEAD -- "${_lenses[@]}" 2>/dev/null || true)
   fi
 
+  # ⚠️ PEÇA ÓRFÃ NÃO TEM ENTRADA EM `_refs` (2026-11-10): ler `${_refs[${_z}]}` sem `:-` estourava `set -u`
+  #    dentro do process substitution, a função morria calada e NENHUM companheiro saía — o standalone
+  #    voltou a receber a publish-lens e a publish-doctrine porque uma doutrina nova, ainda sem citador,
+  #    entrou na zona (CI do PR #1578, caso r14 da publish_release). Toda leitura de `_refs` leva `:-`.
   # VIVA: fecho transitivo a partir das âncoras. A lente forçada nunca é viva (nem empresta vida).
   _changed=1
   while [ "${_changed}" -eq 1 ]; do
@@ -386,7 +390,7 @@ _emit_companion_excludes() {  # $1=REPO $2=papel, stdin = caminhos já cortados 
         if [ -z "${_zone[${_r}]:-}" ] || [ -n "${_alive[${_r}]:-}" ]; then
           _alive["${_z}"]=1; _changed=1; break
         fi
-      done <<< "${_refs[${_z}]}"
+      done <<< "${_refs[${_z}]:-}"
     done
   done
 
@@ -402,7 +406,7 @@ _emit_companion_excludes() {  # $1=REPO $2=papel, stdin = caminhos já cortados 
         if [ -n "${_cut[${_r}]:-}" ] || [ -n "${_gone[${_r}]:-}" ]; then
           _gone["${_z}"]=1; _changed=1; break
         fi
-      done <<< "${_refs[${_z}]}"
+      done <<< "${_refs[${_z}]:-}"
     done
   done
 
@@ -413,7 +417,7 @@ _emit_companion_excludes() {  # $1=REPO $2=papel, stdin = caminhos já cortados 
       [ -n "${_cut[${_r}]:-}" ] || [ -n "${_gone[${_r}]:-}" ] && continue
       _is_anchor "${_r}" || continue
       echo "AVISO: a lente '${_z}' sai do papel '${_role}' (cita comando cortado), mas '${_r}' a cita e viaja — ponteiro morto." >&2
-    done <<< "${_refs[${_z}]}"
+    done <<< "${_refs[${_z}]:-}"
   done
 
   for _z in "${!_gone[@]}"; do printf ':(exclude)%s\n' "${_z}"; done | LC_ALL=C sort
@@ -691,9 +695,14 @@ if [ "${MODE}" = "manifest" ]; then
   while IFS= read -r local_p; do [ -n "${local_p}" ] && _spec+=("${local_p}"); done <<< "${_cmd_out}"
   # Os companheiros SÓ podem ser derivados DEPOIS dos dois cortes acima: eles são definidos pelo que
   # já saiu. Ordem invertida = nenhum comando cortado ainda = nenhum companheiro achado, em silêncio.
-  while IFS= read -r local_p; do [ -n "${local_p}" ] && _spec+=("${local_p}"); done < <(
-    for local_p in "${_spec[@]}"; do case "${local_p}" in ':(exclude)'*) printf '%s\n' "${local_p#:(exclude)}" ;; esac; done \
-      | _emit_companion_excludes "${REPO}" "${ROLE}")
+  # O rc dos companheiros também É LIDO (2026-11-10, revisão do PR #1578): `< <(…)` engolia o estouro da
+  # função, e qualquer falha nela (`set -u`, git, array) soltava TODOS os companheiros sem aviso — a mesma
+  # classe do corte de comandos acima, medida aqui quando uma peça órfã derrubou o derivador.
+  _comp_out="$(for local_p in "${_spec[@]}"; do case "${local_p}" in ':(exclude)'*) printf '%s\n' "${local_p#:(exclude)}" ;; esac; done \
+      | _emit_companion_excludes "${REPO}" "${ROLE}")" || {
+    echo "ERRO: a derivação dos companheiros (_emit_companion_excludes) falhou para o papel '${ROLE}' — o manifesto NÃO sai sem ela: um pacote assim levaria os companheiros de todo comando cortado" >&2
+    exit 3; }
+  while IFS= read -r local_p; do [ -n "${local_p}" ] && _spec+=("${local_p}"); done <<< "${_comp_out}"
   # A exclusão de IDENTIDADE vale nos três papéis: quem o bundle NOMEIA não é assunto de quanta
   # fábrica ele leva. Mas a POSIÇÃO dela não é estética — ela entra DEPOIS da guarda de
   # precondição abaixo, e a razão é um fail-open que a bancada pegou em 2026-09-17.

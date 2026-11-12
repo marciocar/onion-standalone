@@ -20,25 +20,40 @@
 #            PR lá (o /meta:adopt --update e o desenvolvimento do bridge fazem isso da sessão do core).
 #  relogio · crontab que instala/edita; at/batch; systemd-run com timer; systemctl que liga .timer;
 #            escrita em /etc/cron*, /var/spool/cron ou num .timer.
+#  ato     · (2026-11-05, REGRA 117) invocar pela sessão um script de ops/ cujo uso É o deploy ou a publicação, com a
+#            assinatura do ato nos argumentos (`--apply`, `--push`, `apply`, sem argumento…): as linhas `ato script` do
+#            tsv. Medido: o wrapper versionado era fronteira para tudo, e `bash ops/<wrapper>.sh --apply` e (core-only)
+#            `ops/publish-door.sh --push` passavam com exit 0. A cerca barrava a FORMA, não o ATO. Ensaio e leitura (core-only)
+#            do mesmo script passam. `ops/pr-merge-verified.sh` fica fora (é o caminho verificado de merge, usado (core-only)
+#            pela sessão com o "sim" do maestro).
 # O juiz mora em lib/moat-judge.py e roda DENTRO do tokenizador de lib/invocation-lines.sh (linhas de
 # invocação: heredoc inerte, echo e prosa que CITAM o alvo não vetam; `bash -c`, `sudo -u`, `$(…)`,
 # variável literal, `cd`, symlink, script fora do projeto e função definida na própria string — a chamada é
 # emulada com os argumentos dela, SAC-148 — são seguidos).
 #
 # ── O QUE NÃO VETA (fronteira declarada) ─────────────────────────────────────────────────────────────────
-#  · Wrapper versionado: `bash ops/update-kg-writer.sh` (core-only) passa — script RASTREADO pelo git deste
-#    projeto é fronteira, como no merge-gate. Script fora do projeto, ou não rastreado, é lido e julgado.
+#  · Wrapper versionado é fronteira para o ALVO: o que ele escreve por dentro não é julgado. Script fora do projeto, ou
+#    não rastreado, é lido e julgado. O ATO do wrapper (linhas `ato`) é julgado mesmo assim, versionado ou não.
 #  · Leitura: systemctl status/show/cat, journalctl, rsync para /tmp, git log/status/fetch num clone alheio.
 #  · Entrega sem commit num adotante (/meta:co-deliver copia para o inbound/ dele): cópia não é escrita git.
-#  · Sem ops/moat-targets.tsv (core-only) — adotante via /meta:adopt copia .claude/, não ops/ — o hook se
-#    DESARMA: os alvos são desta máquina, e vetar sem eles seria vetar à toa.
+#  · Sem ops/moat-targets.tsv (core-only) — adotante via /meta:adopt copia .claude/, não ops/ — o hook entra no MODO
+#    DERIVADO (2026-11-05, medido na curadoria: num adotante 27 de 31 formas de ato passavam por todos os hooks, e a
+#    saída antecipada derrubava também o relógio, que não depende do tsv). No derivado: o RELÓGIO veta (crontab,
+#    at/batch, systemd-run com timer, systemctl que liga .timer, escrita em /etc/cron* e num .timer sob systemd/);
+#    a PUBLICAÇÃO só AVISA (aprovação de ambiente, push de tag, visibilidade/descrição/tópicos do repo: decisão do
+#    maestro pelo kg-ssot, que veta isso com hook local próprio e as provas dele); deploy, repo alheio e ato ficam
+#    desarmados (os alvos são desta máquina, e o merge no adotante é outra forja).
 #  · Escape = o maestro roda o comando fora da sessão (`!` no prompt). Não há variável de bypass por
-#    desenho: escape que o modelo escreve na própria string é gate textual com outro nome.
+#    desenho: escape que o modelo escreve na própria string é gate textual com outro nome. O `!` não passa
+#    pelos hooks de ferramenta: medido no corpus de transcripts em 2026-11-05, `! sudo systemctl restart
+#    onion-vps-bridge` (2026-10-22, CC 2.1.308) rodou com este hook registrado desde 2026-10-13, e ele o veta.
 input=$(cat)
 root="${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null)}"
 tsv="${root}/ops/moat-targets.tsv"
-[ -f "$tsv" ] || exit 0
+derived=0
+[ -f "$tsv" ] || { derived=1; tsv=/dev/null; }     # modo derivado: ver a fronteira acima
 members="${root}/docs/evolution/federation/members.yaml"
+[ "$derived" = 1 ] && members=/dev/null
 here="$(dirname "${BASH_SOURCE[0]}")"
 # shellcheck source=lib/invocation-lines.sh
 . "${here}/lib/invocation-lines.sh"
@@ -58,6 +73,9 @@ signal=$(
           case "$p" in "$HOME"/*) printf '%s\n' "~/${p#"$HOME"/}" ;; esac
           # o componente só de padrão SEM glob: `onion-` (de /usr/local/sbin/onion-*) casaria a casa inteira
           b="${p%/}"; b="${b##*/}"; [ "$c" = deploy ] && [ "$g" = 0 ] && [ "${#b}" -ge 4 ] && [ "$b" != onion ] && printf '%s\n' "$b"
+          # o script de ATO pelo nome (`cd ops && ./x.sh`, o clone servido, a cópia em /tmp): versionado, ele não
+          # chegaria ao juiz pelo ramo (3), que só manda o que NÃO é rastreado
+          [ "$c" = ato ] && printf '%s\n' "$b"
         done
     # o membro `kind: source` é ESTE projeto: no sinal, ele mandava ao python 15.837 dos 35.092 comandos do corpus
     [ -f "$members" ] && awk '
@@ -78,6 +96,8 @@ signal=$(
     printf '%s\n' ONION_CHAT_RUNNER_TEST
     # e do wrapper do STT em lote (ops/stt-service.sh) (core-only)
     printf '%s\n' ONION_STT_SERVICE_TEST
+    # e do wrapper da persona do Slack (ops/slack-persona.sh) (core-only)
+    printf '%s\n' ONION_SLACK_PERSONA_TEST
   } | grep -v '^$' | sed 's/[][\.*^$+?(){}|/]/\\&/g' | sort -u | paste -sd'|' -)
 moat_action='(^|[^[:alnum:]_-])(systemctl|service|docker|rsync|cp|mv|install|tee|ln|rm|mkdir|touch|chmod|chown|dd|tar|unzip|crontab|systemd-run|at|batch|git|eval|xargs|sed|curl|wget)([^[:alnum:]_-]|$)|>'
 # rota dinâmica: SÓ os programas cujo alvo é um NOME (unidade, container, crontab) ou que tornam o texto opaco
@@ -104,7 +124,7 @@ moat_unversioned_script() {
   grep -qE '\|[[:space:]]*(ba|z|da|k)?sh([[:space:]]|$)' <<< "$raw_cmd" && return 0
   while IFS= read -r t; do
     [ -z "$t" ] && continue
-    case "$t" in *'$'*|*'`'*|'~'*) return 0 ;; esac
+    case "$t" in *'$'*|*'`'*|'~'*|*'*'*|*'?'*|*'['*) return 0 ;; esac   # glob: o ls-files o casaria como pathspec
     git -c core.fsmonitor=false -C "$d" ls-files --error-unmatch -- "$t" >/dev/null 2>&1 || return 0
   done < <(printf '%s\n' "$flat" \
              | grep -oE '(^|[;&|(`[:space:]])(bash|sh|zsh|dash|ksh|source|\.)[[:space:]]+[^-[:space:];&|][^[:space:];&|]*|[^[:space:];&|<>]*\.sh([^[:alnum:]_]|$)|(^|[;&|(`[:space:]])\./[^[:space:];&|]+' \
@@ -130,6 +150,9 @@ moat_cites_symlink() {
 [ "$hit" = 0 ] && grep -qE '(^|[;&|(`[:space:]])(at|batch)([[:space:]]|$)' <<< "$flat" && hit=1
 # (4) push: o destino estrangeiro é uma URL ou um remoto, que nenhum sinal literal da lista alcança
 [ "$hit" = 0 ] && grep -qE '(^|[^[:alnum:]_-])(push|send-pack)([^[:alnum:]_-]|$)' <<< "$flat" && hit=1
+# (6) publicação pela API do forge: aprovação de ambiente, visibilidade, descrição e tópicos do repo
+[ "$hit" = 0 ] && grep -qE '(^|[^[:alnum:]_-])(gh|curl)([^[:alnum:]_-]|$)' <<< "$flat" \
+  && grep -qE 'pending_deployments|repo[[:space:]]+edit|release[[:space:]]+(create|edit|delete|upload)|/releases|/topics|visibility|description|private' <<< "$flat" && hit=1
 [ "$hit" = 0 ] && exit 0
 
 # ── leitura exata do JSON + juiz ──────────────────────────────────────────────────────────────────────────
@@ -158,10 +181,22 @@ closed() {  # SEM tokenizador (python ausente/morto): fecha SÓ o que cita alvo 
 out=$(ONION_CWD="$hcwd" ONION_MOAT_JUDGE="${here}/lib/moat-judge.py" ONION_MOAT_TARGETS="$tsv" \
       ONION_MOAT_MEMBERS="$members" onion_invocation_lines "$cmd")
 grep -qx '__ONION_MOAT_OK__' <<< "$out" || closed "a análise não chegou ao fim"
-line=$(printf '%s\n' "$out" | grep -m1 '^__ONION_MOAT__' || true)
+if [ "$derived" = 1 ]; then   # no derivado só o relógio, a publicação e o inanalisável (que só o relógio torna relevante)
+  line=$(printf '%s\n' "$out" | grep -m1 -E $'^__ONION_MOAT__\t(relogio|publicacao|inanalisavel)\t' || true)
+else
+  line=$(printf '%s\n' "$out" | grep -m1 '^__ONION_MOAT__' || true)
+fi
 [ -z "$line" ] && exit 0
 IFS=$'\t' read -r _ cls target wrapper detail <<< "$line"
+if [ "$cls" = publicacao ] && [ "$derived" = 1 ]; then
+  # AVISO, não veto (decisão do maestro de 2026-11-05 pelo kg-ssot): additionalContext e exit 0, o canal do merge-gate
+  M="PUBLICAÇÃO (aviso do veto do MOAT, não veto): ${detail}. Isto é ato voltado ao público (${wrapper}). Neste repo derivado o core não barra; confira que o maestro autorizou e que as provas do próprio repo valem (PR mergeado, release declarada, verificação do espelho) antes de seguir." \
+    python3 -I -c 'import json,os; print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":os.environ["M"]}}, ensure_ascii=False))'
+  exit 0
+fi
 case "$cls" in
+  publicacao)
+    echo "GUARDA-PRETOOLUSE (MOAT/publicação): ${detail} — ato voltado ao público (${wrapper}: aprovação de ambiente, push de tag ou o que o público vê do repo) é do maestro. Negado pela sessão; peça ao maestro que rode pelo \`!\` no prompt, que não passa pelos hooks. A release do core sai por /meta:publish, que empurra a tag por dentro." >&2 ;;  # (core-only)
   deploy)
     if [ "$wrapper" != "-" ]; then
       how="o deploy deste alvo tem wrapper: bash ${wrapper} (core-only) — backup antes, conferência depois, rollback impresso"
@@ -175,6 +210,13 @@ case "$cls" in
       *)    how="empurre uma branch de tópico e abra PR lá (o PR é o gate do repo alheio), ou o maestro roda fora da sessão (\`!\` no prompt)" ;;
     esac
     echo "GUARDA-PRETOOLUSE (MOAT/repo alheio): ${detail} — ${target} não é este projeto (I3: a sessão do core não escreve repo alheio). Negado; ${how}." >&2 ;;
+  ato)
+    case "$wrapper" in
+      @any)  how="este script roda o ato em qualquer invocação" ;;
+      @none) how="sem argumento ele roda o modo padrão, que é o ato; o ensaio ou a leitura dele (--help, --check, plan, verify) passa" ;;
+      *)     how="sem ${wrapper} é ensaio ou leitura, e isso passa" ;;
+    esac
+    echo "GUARDA-PRETOOLUSE (MOAT/ato): ${detail} — deploy, publicação e push de porta são do maestro, e o wrapper versionado não os torna da sessão (REGRA 117; alvos em ops/moat-targets.tsv, core-only). Negado pela sessão; ${how}. Peça ao maestro que rode pelo \`!\` no prompt, que não passa pelos hooks: \`! <o mesmo comando>\`. Porta se publica por /meta:publish, que pergunta antes do --push." >&2 ;;  # (core-only)
   relogio)
     echo "GUARDA-PRETOOLUSE (MOAT/relógio): ${detail} — agendar por relógio (${target}) é W7: o Onion é maestro-invocado, nunca cron/timer sobre si. Negado; agendamento é do maestro, fora da sessão (\`!\` no prompt)." >&2 ;;
   *)

@@ -40,6 +40,14 @@ The list lives in [`spec/release.json`](spec/release.json):
   release files);
 - the license (`LICENSE`, Apache-2.0) and `NOTICE`, which states its scope.
 
+If a collector of yours records external events (an e-mail, a webhook, a chat message) as nodes, write them in the
+recommended shape of `x_event` ([manual, chapter 3](docs/manual/03-format.md#recording-an-external-event-recommended-shape-not-normative)).
+It is not normative: the gate does not judge it, and your verdicts do not change.
+
+If you record planned changes to a system, a policy or a process (planned, communicated, applied, verified, reverted),
+write them in the recommended shape of `x_change` ([manual, chapter 3](docs/manual/03-format.md#recording-a-planned-change-recommended-shape-not-normative)),
+the sibling of `x_event`. It is not normative either.
+
 All of it is **Apache-2.0**, including the suite's `.kg.yaml` cases. Beyond copyright, Apache-2.0 grants a patent
 license from the author and the contributors over what they contributed. That license ends for anyone who sues
 claiming that the contract infringes a patent. If you write your own reader, you can use the contract and the suite,
@@ -261,6 +269,44 @@ At the MUST level, the comparison is per graph: fixing one graph does not make u
 debt is per code, a total across graphs. Removing a warning from one graph and adding the same warning to another is
 a tie.
 
+**Touched nodes.** `kg_gate.py --touched <base>` is a separate mode for CI, next to the ratchet: it needs no baseline
+and fails (rc 1) only when a node touched since the common ancestor of `<base>` and `HEAD` carries
+`integrity.bare-decision` or `integrity.superseded-without-successor`. Touched means a new node, a node with any field
+changed (`verified_at` and `verified_against` alone do not count, so a freshness round pays no debt, and since 4.50 neither does the `provenance.method` class swapped between the Portuguese alias and the canonical English class, in both directions, with the detail identical, so a `kg_migrate.py methods apply` batch does not fail on old debt), and a node that gained the debt in the diff, by losing the edge that reached it. So
+old debt stays accepted until someone works on that node. It reads the working tree and needs the history: on GitHub
+Actions, `fetch-depth: 0`; otherwise rc 2. A graph renamed with its `meta.id` is not touched; a node moved to another
+graph counts as new there. In a pull request, pass the target branch (`origin/main`); on a push to the default branch,
+`HEAD^1`, because there `origin/main` is `HEAD` and nothing is measured. It reads tracked `.kg.yaml` files only, and it
+does not replace the ratchet: a graph that already fails the MUST level can hide a node (a repeated id, no id). If a
+graph did not parse at the base, all of its nodes count as new. In a criss-cross merge, git picks one of the ancestors.
+
+**Cited sources.** `kg_gate.py --sources` also runs the source check of `kg_trace.py check --strict-sources` on the
+`.kg.yaml` graphs the gate measures, with the gate's excludes (not the `kg_trace` ones: the gate does not leave out
+`testdata/` or `__snapshots__/`, for example) and with the vendor left out. A `.kg.json` is not checked here; run
+`kg_trace.py check --strict-sources` for it. It fails (rc 1) when a `provenance.sha256` does not match the bytes of the
+cited file, when a `node_sha256` does not match the cited node, when a locator read by its `scheme` is not found, or when
+the cited file is gone from git. In the ratchet mode it checks the whole corpus; with `--touched`, only the changed graphs
+and the nodes, in any graph, whose cited source changed since the ancestor, so an old stale hash in a graph that nobody
+touched, with a source nobody touched, does not fail the pull request.
+
+Only a file that git tracks is read, and what is read is its blob in the index, never the disk, so the `sha256` you cite
+is the one of the blob (`git show :<path> | sha256sum`), as in 4.48.0, and not the one of a checkout with `autocrlf`: a tracked file the CI
+rewrites before the tests is judged by its versioned content, and a local edit is not judged until `git add`. A source
+that is not in the index is missing, whether or not the file exists on disk, so the rc never says whether a path
+exists: a cited file you forgot to `git add` fails, and so do a file the CI generates and an ignored file (leave those
+graphs out with `--exclude`). A file in a submodule that is not checked out, a tracked link that leaves the root or
+points into `.git`, and a path with a `.git` segment in any case or a `.` or `..` segment are counted as not checked.
+None of them is read, so a node cannot turn a file the CI created, or `.git/config`, into a yes or no in the log. A
+source the pull request deletes or renames is missing too. If a source you cite lives in a submodule or an ignored folder, leave those graphs out with
+`--exclude`. The gate does not go to the network: a URL source is not read (`kg_trace.py check --with` reads one at a
+pinned commit). The `· --sources` line counts each kind apart: URL, absolute path, not readable from git (submodule, link), form-only scheme,
+out of form (scheme, locator, or hash), and other. A node with no `scheme`, `sha256`, or `node_sha256` is not judged.
+
+It is off by default, so an adopter that does not turn it on pays nothing; one that does pays one read of each cited
+file. There is no baseline for it, and it does not go with `--update`: a hash that is already stale fails the ratchet
+mode on the first run, so run it once locally before adding it. In the CI step above, the last line becomes
+`python3 -I -B vendor/kg-ssot/tools/kg_gate.py --sources`.
+
 **Debt per node.** Per graph, a spread-out improvement shows up as a regression: fixing 3 occurrences in one graph and
 creating 1 in another counts as +1 graph. Since `contract-v4.2.0`, `kg_gate.py --update --granularity node` counts and
 locks the SHOULD debt per occurrence, summed across all graphs. The baseline keeps the granularity, and the gate uses
@@ -313,6 +359,11 @@ The PR that changes the tag does three things:
 3. writes the baseline with `--update` when the contract changes its identity. Since 4.16.0, this is not required:
    with no changed verdict, the gate passes with a `· identity` warning, and the `--update` can come later.
 
+From 4.47.0 on, add `--verify-attestation` to the update to refuse a tree that does not match the manifest the release
+attested; it needs `gh` and the network ([manual, chapter 6](docs/manual/06-adoption-and-ci.md)). In a sandbox where
+the user cache (`.cache` in the home directory) is read-only, run it with `XDG_CACHE_HOME` pointing to a writable directory, since `gh` writes the Sigstore
+trust root there; the verification stays whole.
+
 A new SHOULD warning raises the debt by design. The contract's ramps (SHOULD today, MUST later) arrive this way, as a
 measured commitment.
 
@@ -342,6 +393,62 @@ this ("run the update again"). The second `update`, now with the new kit, writes
 After `git add`, `check --index` confirms that the index holds the release bytes. Another way is to run the update
 once, from the clone of the tag (`../kg-ssot/tools/kg_vendor.py update --tag kg-ssot-v4.8.1 --dest vendor/kg-ssot`).
 A rule of your own for the vendor in the root `.gitattributes` (`vendor/kg-ssot/** -text`) still works and can stay.
+
+From `kg-ssot-v4.49.0` to `kg-ssot-v4.50.0`, the contract (v4.21) and its verdicts are the same, and the vendor brings no new
+file. Two things can change. If you run `kg-mcp --area-policy`, a key repeated in the same object or a policy file
+larger than 1 MiB now makes the policy invalid, even without `roles`: the server does not start with it, and one
+already running closes reading on the next reload, so check the policy before you update. `kg_gate.py --touched` no
+longer counts as a touch the `provenance.method` class swapped between the Portuguese alias and the canonical English
+one with the detail identical, which lets a `kg_migrate.py methods apply` batch pass without old debt on the nodes it
+only retyped. Opt-in: `roles` and `members` in the area policy, and `kg_migrate.py methods apply --manifest-out`.
+
+From `kg-ssot-v4.48.0` to `kg-ssot-v4.49.0`, contracts v4.20 and v4.21 come in, SHOULD only: no graph that passed
+fails, and no MUST verdict changes. v4.20 adds the `x_classification` profile in `meta`. v4.21 adds two warnings:
+`form.deprecated.node.provenance.method`, the Portuguese class of `provenance.method` (`medição`, `leitura`, `juízes`,
+`derivado`, `testemunho`), which still passes and leaves in v5, not before 2027-03-31 (write `measurement`, `reading`,
+`judges`, `derived`, or `testimony`); and `form.required.node.provenance` at the SHOULD level, an `evidence` node that is
+not `unverifiable` or a `decision` `done` without `provenance`. When your graphs carry them, both are new SHOULD debt
+codes, and `kg_gate.py` fails after the update, with a baseline per graph or per node (`--granularity node`). Measured on the first adopter, at the
+version this repository pins: the alias in 5318 occurrences and provenance always in 157 nodes. Accept them as baseline with the
+reason, which keeps the ratchet against growth: `python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update
+--accept-regression "contract v4.21: the Portuguese method alias and provenance always, debt that already existed"`, or your own gate's equivalent. To pay the alias instead, `kg_migrate.py methods apply` swaps it for the English class. Demoting a node without giving it a source trades the MUST for a SHOULD on the same node: a `confirmed` `evidence` that goes to `open`, or a `decision` `done` that leaves PROD, still lacks `provenance`, and the gate reports `form.required.node.provenance` as new SHOULD debt and asks for `--accept-regression`. The path of the hints passes clean: `unverifiable` for an `evidence` with no recoverable source, and, for a decision, its source as who decided, with method `testimony`.
+
+From `kg-ssot-v4.47.0` to `kg-ssot-v4.48.0`, nothing is required: the contract (v4.19) and the verdicts are the same, and
+the vendor brings no new file. One thing is opt-in: `kg-mcp --area-policy FILE`, on top of `--identity-header`, for an
+identity to read shared areas as well as its own.
+
+From `kg-ssot-v4.46.0` to `kg-ssot-v4.47.0`, nothing is required: the contract (v4.19) and the verdicts are the same. The
+vendor brings one new file, `tools/kg_screen.py`. Two outputs can differ. `kg-mcp` screens the text it returns from users'
+content: a text with concealment and an instruction together is withheld, and anything found is listed in a new `kg_screen`
+key. The default output of `kg_prov_export.py` now carries the value of `sealed_by` and `owner` on the nodes that have
+them, so keep `sealed_by` a role or a reference. Three things are opt-in: `projection_faithful: true` on a page,
+`kg_gate.py --touched <base>` in CI, and `kg_vendor.py update --verify-attestation`, which works from this tag on, since
+earlier releases have no attested manifest.
+
+From `kg-ssot-v4.45.0` to `kg-ssot-v4.46.0`, contract v4.19 comes in, SHOULD only: no graph that passed fails. Two
+new warnings may appear: `integrity.bare-decision`, a decision `done` with no `narrative` and no `SUPPORTS` edge reaching
+it, and `integrity.superseded-without-successor`, a `superseded` node that no `SUPERSEDES` edge reaches. Both count the
+edge declared in the graph itself, local or in `external_edges` with an external `from`; when the successor lives in
+another graph, declare it there (`from: <path>#<id>`, `to:` the node). The gate reports the new contract identity; a
+gate that counts SHOULD debt sees the new warnings as debt of the old graphs, which is the ramp: an old graph is not
+charged for what it already had, only for making it worse (refresh the baseline with `kg_gate.py --update`). `kg_trace
+projection` gains `superseded_cited`, additive in `kg-ssot.projection/1`. Measured on the first adopter: a gate that
+keeps a SHOULD baseline per node fails on the new codes (in the core, `integrity.bare-decision` went from 0 to 736
+and `integrity.superseded-without-successor` from 0 to 63). Accept them as baseline with the reason, which keeps the
+ratchet against growth: `kg_gate.py --update`, or your own gate's equivalent.
+
+From `kg-ssot-v4.44.0` to `kg-ssot-v4.45.0`, nothing is required: the contract (v4.18), the verdicts and everything a
+reader, the gate or the store prints are the same. The vendor brings two new files, `SECURITY.md` and the SBOM generator in
+`packaging/sbom/`, and each release artifact now comes with its CycloneDX 1.7 SBOM, attested next to its provenance. The
+recommended shapes of `x_event` and `x_change` ([manual, chapter 3](docs/manual/03-format.md)) are new and not normative: a
+graph that does not use them stays as it is. The section [Personal data, LGPD and GDPR](#personal-data-lgpd-and-gdpr) is
+reading, for whoever keeps a person in a graph.
+
+From `kg-ssot-v4.43.0` to `kg-ssot-v4.44.0`, nothing changes for a graph or a gate: the contract (v4.18) and the verdicts are
+the same, `kg_query` prints the same, and `kg_trace check` keeps its exit codes and its `kg-ssot.trace/1`. `kg_refs.py` is new,
+with a new output, `kg-ssot.refs/1`, and `kg_trace check --strict-sources` is new, with `kg-ssot.trace/2` and rc 4. A corpus that writes a
+source in the form `repo#id@commit` also gets `kg-ssot.trace/2`, with the count in `schemes.repo_refs`, and one more line in the human
+output: if yours does and you validate the output against a copy of `spec/trace.schema.json`, update the copy.
 
 From `kg-ssot-v4.42.0` to `kg-ssot-v4.43.0`, nothing changes for a graph or a gate: the contract (v4.18) and the
 verdicts are the same, and a query that worked before prints the same `kg-ssot.query/1`. `kg_query --due` is new and
@@ -914,6 +1021,44 @@ migration can propose `provenance` from fields the node already has, but the `me
 it, never invented. `kg_migrate.py` does this from a profile you write: `plan` shows the proposal for each node
 without writing anything, and `apply` writes only what the plan proposed, verifying that nothing else changed
 ([manual, chapter 5](docs/manual/05-tools.md)). A custom key without `x_` is resolved by renaming it to `x_<name>`.
+
+## Personal data, LGPD and GDPR
+
+A graph records who said what and where it came from, so it can hold personal data: a person who testified, the owner
+of a document, the author of a decision. Erasure has to be designed in from the start, because a git history keeps
+everything it ever saw.
+
+- **You are the controller.** Whoever adopts the contract is the controller of the personal data in its graphs and
+  in their git history, under the LGPD and the GDPR. The tools run on your machine and send the graph to no one on
+  their own: `kg_mcp.py` answers only the clients you start it for (stdio, or HTTP on loopback by default, and off
+  loopback only with `--allow-remote` and a shared secret); `kg_store.py` and `kg_migrate.py apply` write files (the
+  git backend of the store commits locally and never pushes); and the network the kit uses goes the other way, to
+  download the release (`kg_vendor.py`) or the model of the `vector` extra (`kg_vector.py fetch`), never the graph.
+  Where the graph goes after that (a push, a CI log, a model you connect to the MCP server) is your decision.
+- **A person enters by reference.** Write a reference in the `<scheme>:<id>` form, such as
+  `provenance.source: "person:p-0042"` with `locality: pessoa`, and not the person's name. The table that maps the
+  reference to the person lives outside git, where an erasure request deletes one row: the graph keeps the claim and
+  loses the person. While that table exists, the reference is pseudonymous data, and pseudonymous data is still
+  personal data. The `label` and the `narrative` must not identify the person either.
+- **A published hash can be personal data.** `provenance.node_sha256` and `provenance.sha256` have no salt: anyone
+  who holds or guesses the hashed content can recompute the hash and match it, and the EDPB (Guidelines 02/2025 on
+  blockchain, v2.0, §52) holds that an unsalted hash is, in general, not enough to keep personal data in a public
+  record. So a `node_sha256` published over a node that can identify a person is itself personal data: do not publish
+  it in a public mirror. A salted hash is not in the contract yet.
+- **No public mirror with personal data.** A graph that holds personal data stays in a private repository. A public
+  mirror, a published site or a package copies it to places you do not control.
+- **Rewriting history does not erase.** Removing a commit by rewriting history breaks every check by hash that cited
+  the old content (`provenance.sha256`, `provenance.node_sha256`, a pinned commit), and it does not reach forks,
+  clones or archives. Design erasure as deleting a row outside git, not as rewriting git.
+- **`owner` is a role, not a person.** Write "the credit area owner", not a name: the role outlives a change of staff
+  and holds no personal data.
+- **`sealed_by` is a role or a reference, not a name.** Write `role:change-advisory-board` or `person:p-0042`. The
+  PROV export carries it by default since 4.47.0, as one agent linked to every node it sealed, which makes a name an
+  index of what that person approved. A pseudonymous reference is still personal data if you hold the key.
+- **An account handle and a machine path with a user name are personal data too.** A code-host handle in a `source`,
+  a `label` or a `narrative`, and a path that carries a user name, such as a home folder, point to a person as much as
+  a name does. They are the easiest to miss: in a sample of 200 nodes of real graphs, an account handle showed up in
+  15. Replace them with a role or a reference.
 
 ## Conformance of another reader
 

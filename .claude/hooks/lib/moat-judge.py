@@ -20,6 +20,16 @@
 #            tópico e commit local passam: viram PR no repo alheio, e o PR é o gate de lá.
 #  relogio · crontab que instala/edita/remove; at/batch; systemd-run com timer; systemctl que liga um
 #            .timer; escrita em /etc/cron*, /var/spool/cron ou num .timer sob systemd/.
+#  ato     · (2026-11-05, REGRA 117) a invocação, pela sessão, de um script de ops/ cujo uso É o deploy ou a publicação
+#            (linhas `ato script <caminho> <assinatura>` do tsv), com a assinatura do ato nos argumentos (`--apply`,
+#            `--push`, `apply`, sem argumento…). O wrapper versionado é fronteira para o ALVO (o que ele escreve por
+#            dentro), não para o ATO: deploy, publicação e push de porta são do maestro, que roda pelo `!` no prompt.
+#            Ensaio e leitura (`install` sem `--apply`, `--status`, `plan`, `verify`, `--check`) passam.
+#  publicacao · (2026-11-05) atos voltados ao público que não passam por script: aprovar ambiente protegido
+#            (`POST …/actions/runs/<id>/pending_deployments`, pelo `gh api` ou pelo `curl`), mudar visibilidade,
+#            descrição ou tópicos do repo (`gh repo edit`, `PATCH repos/<o>/<r>`, `PUT …/topics`) e empurrar TAG
+#            (`refs/tags/…`, `--tags`, `--follow-tags`, nome de tag existente ou criada na própria string). O hook
+#            decide a severidade: veto no core, aviso no derivado.
 #
 # ── A FRONTEIRA (o que segue CONFIANÇA-NO-MODELO) ─────────────────────────────────────────────────────
 #  · script VERSIONADO deste projeto (rastreado pelo git) é fronteira: é assim que `bash ops/<wrapper>.sh`
@@ -65,7 +75,7 @@ _MOAT_WRITE_DEST = {"cp", "install", "rsync", "scp", "ln"}
 
 def _moat_load():
     tsv = os.environ.get("ONION_MOAT_TARGETS", "")
-    units, paths = [], []
+    units, paths, acts = [], [], {}
     try:
         with open(tsv, encoding="utf-8") as fh:
             for ln in fh:
@@ -76,6 +86,10 @@ def _moat_load():
                     continue
                 cls, kind, pat = f[0].strip(), f[1].strip(), os.path.expanduser(f[2].strip())
                 wrapper = f[3].strip() if len(f) > 3 and f[3].strip() not in ("", "-") else ""
+                if kind == "script":                    # classe `ato`: script + assinatura, nunca alvo de escrita
+                    if cls == "ato" and wrapper:
+                        acts[os.path.normpath(pat)] = set(x.strip() for x in wrapper.split(",") if x.strip())
+                    continue
                 (units if kind == "unit" else paths).append((cls, pat, wrapper))
     except OSError:
         pass
@@ -102,10 +116,14 @@ def _moat_load():
     except OSError:
         pass
     members = [x for x in members if x.get("kind") != "source"]
-    return units, paths, members
+    # o RELÓGIO não depende da máquina: sem o tsv (adotante, 2026-11-05) os caminhos de agendamento do sistema valem
+    # assim mesmo. Com o tsv, as linhas `relogio path` dele mandam
+    if not any(c == "relogio" for c, _, _ in paths):
+        paths += [("relogio", "/etc/cron*", ""), ("relogio", "/var/spool/cron", ""), ("relogio", "/etc/anacrontab", "")]
+    return units, paths, members, acts
 
 
-MOAT_UNITS, MOAT_PATHS, MOAT_MEMBERS = _moat_load()
+MOAT_UNITS, MOAT_PATHS, MOAT_MEMBERS, MOAT_ACTS = _moat_load()
 
 
 def _moat_emit(cls, target, wrapper, detail):
@@ -134,6 +152,24 @@ def _moat_abspath(w, base=None):
         if p == link or p.startswith(link.rstrip("/") + "/"):
             p = os.path.normpath(target + p[len(link):])
     return p
+
+
+_moat_base_chdir_target = chdir_target
+
+
+def chdir_target(c, b):
+    """`env -C D`: o juiz de ESCRITA segue a pasta literal mesmo que ela só nasça em runtime, como já segue o `cd`
+    (`mkdir -p .claude/skills/y && env -C .claude/skills/y mkdir hooks` grava, e a regra estrita do lib a perdia —
+    passada adversarial de SAC-390). Os vetos de merge e force-push não carregam este juiz e ficam com a estrita."""
+    t = _moat_base_chdir_target(c, b)
+    if t != UNKNOWN or DYNAMIC.search(c):
+        return t
+    c = os.path.expanduser(c)
+    if b == UNKNOWN:
+        b = _MOAT_CDS[-1] if _MOAT_CDS else UNKNOWN
+    if os.path.isabs(c):
+        return os.path.normpath(c)
+    return UNKNOWN if b == UNKNOWN else os.path.normpath(os.path.join(b, c))
 
 
 def _moat_candidates(p):
@@ -233,6 +269,142 @@ def _moat_write_path(p, detail, verb="escrita", creates=True):
         _moat_emit(cls, p, wrapper, "%s em %s — %s" % (verb, pat, detail))
 
 
+def _moat_sed_delim_end(s, j, d):
+    """Índice depois do delimitador `d` não escapado a partir de `j` (o fim do texto, se não fecha)."""
+    while j < len(s):
+        if s[j] == "\\":
+            j += 2; continue
+        if s[j] == d:
+            return j + 1
+        j += 1
+    return len(s)
+
+
+def _moat_sed_script_writes(s):
+    """Os arquivos que um script de sed GRAVA: o comando `w`/`W` e a flag `w` do `s///`. O nome vai até o fim da
+    linha, como no GNU sed. SAC-390 (2026-11-11): `sed -n 'w .claude/skills/x/hooks/h'` passava com rc 0. Erra para
+    CALAR: o que não se lê não acusa, e o caminho só acusa se tiver a forma guardada."""
+    out, i, n = [], 0, len(s)
+
+    def eol(j):
+        e = s.find("\n", j)
+        return n if e < 0 else e
+
+    def name_at(j):
+        while j < n and s[j] in " \t":
+            j += 1
+        e = eol(j)
+        f = s[j:e].strip()
+        if f and f not in ("/dev/stdout", "/dev/stderr"):
+            out.append(f)
+        return e
+
+    def addr(j):
+        if j < n and s[j] == "/":
+            j = _moat_sed_delim_end(s, j + 1, "/")
+        elif j + 1 < n and s[j] == "\\":
+            j = _moat_sed_delim_end(s, j + 2, s[j + 1])
+        elif j < n and s[j] == "$":
+            return j + 1
+        else:
+            while j < n and (s[j].isdigit() or s[j] in "~+"):
+                j += 1
+            return j
+        while j < n and s[j] in "IM":                     # flags do endereço por regex
+            j += 1
+        return j
+
+    while i < n:
+        if s[i] in " \t\n;{}!":
+            i += 1; continue
+        if s[i] == "#":
+            i = eol(i); continue
+        i = addr(i)
+        while i < n and s[i] in " \t":
+            i += 1
+        if i < n and s[i] == ",":
+            i += 1
+            while i < n and s[i] in " \t":
+                i += 1
+            i = addr(i)
+        while i < n and s[i] in " \t!":
+            i += 1
+        if i >= n:
+            break
+        c = s[i]
+        if c in "wW":
+            i = name_at(i + 1)
+        elif c in "s":
+            if i + 1 >= n:
+                break
+            d = s[i + 1]
+            i = _moat_sed_delim_end(s, i + 2, d)
+            i = _moat_sed_delim_end(s, i, d)
+            while i < n and s[i] not in ";\n}":
+                if s[i] == "w":
+                    i = name_at(i + 1); break
+                i += 1
+        elif c == "y":
+            if i + 1 >= n:
+                break
+            d = s[i + 1]
+            i = _moat_sed_delim_end(s, _moat_sed_delim_end(s, i + 2, d), d)
+        elif c in "aic":                                   # texto até o fim da linha, e as linhas que a `\` continua
+            e = eol(i)
+            while e < n and s[e - 1:e] == "\\":
+                e = eol(e + 1)
+            i = e
+        elif c in "rRe:":                                  # nome de arquivo, comando ou rótulo até o fim da linha
+            i = eol(i)
+        elif c in "btT":
+            j = i + 1
+            while j < n and s[j] not in ";\n":
+                j += 1
+            i = j
+        else:
+            i += 1
+    return out
+
+
+def _moat_sed_writes(args):
+    """Os arquivos que `sed <args>` grava pelo SCRIPT (não pelo `-i`). `--sandbox` recusa o `w`: nada."""
+    if "--sandbox" in args:
+        return []
+    scripts, pos, k, explicit = [], [], 0, False
+    while k < len(args):
+        a = args[k]
+        if a == "--":
+            pos += args[k + 1:]; break
+        if a in ("-e", "--expression") and k + 1 < len(args):
+            scripts.append(args[k + 1]); explicit = True; k += 2; continue
+        if a.startswith("--expression="):
+            scripts.append(a.split("=", 1)[1]); explicit = True; k += 1; continue
+        if a in ("-f", "--file", "-l", "--line-length") and k + 1 < len(args):
+            explicit = explicit or a in ("-f", "--file"); k += 2; continue
+        if a.startswith("--file="):
+            explicit = True; k += 1; continue
+        if a.startswith("--"):
+            k += 1; continue
+        if a.startswith("-") and len(a) > 1:
+            body, used = a[1:], 0
+            for idx, ch in enumerate(body):
+                if ch in "efl":                            # o resto da palavra, ou a palavra seguinte, é o valor
+                    val = body[idx + 1:]
+                    if not val and k + 1 < len(args):
+                        val = args[k + 1]; used = 1
+                    if ch == "e":
+                        scripts.append(val)
+                    explicit = explicit or ch in "ef"
+                    break
+                if ch == "i":                              # `-i[SUFIXO]`: o resto é o sufixo
+                    break
+            k += 1 + used; continue
+        pos.append(a); k += 1
+    if not explicit and pos:
+        scripts.append(pos[0])
+    return [f for s in scripts for f in _moat_sed_script_writes(s)]
+
+
 def _moat_redirects(raw_words, detail):
     k = 0
     while k < len(raw_words):
@@ -262,6 +434,13 @@ def _moat_signal_re():
 
 
 _MOAT_SIGNAL, _MOAT_MEMBER_SIGNAL = _moat_signal_re()
+# o NOME de um script de ato também é relevante para o que não se prova (refutador, 2026-11-05): a cópia criada na
+# própria string, `xargs -I{} bash {}`, `find -exec bash {}`, `script -qc`, `tmux new -d` fechavam só por alvo e
+# passavam o ato. Pesa junto de algo que EXECUTA ou COPIA o texto, na mesma linha
+_MOAT_ACT_NAMES = re.compile("|".join(r"(?<![\w.-])" + re.escape(os.path.basename(r)) for r in MOAT_ACTS)) if MOAT_ACTS else None
+# só o que EXECUTA: a 1ª redação contava também cp/tee/cat/sed/git/`>` e fechou 19 comandos honestos do corpus (heredoc
+# de python que edita o wrapper, `git show … > /tmp/x` para ler); a cópia criada e executada na mesma linha traz o `bash`
+_MOAT_ACT_RUN = re.compile(r"(?<![\w.-])(bash|sh|zsh|dash|ksh|source|exec|xargs|script|tmux|screen)(?![\w.-])|-exec(dir)?\s|(^|[\s;&|(])\./")
 _MOAT_ACTION = re.compile(r"\b(systemctl|service|docker|rsync|cp|mv|install|tee|ln|rm|mkdir|touch|chmod|chown|dd|"
                           r"tar|unzip|crontab|systemd-run|at|batch|push|commit|checkout|reset|pull|restart|reload|"
                           r"start|stop|enable|disable)\b|>")
@@ -274,6 +453,8 @@ def moat_relevant(text):
         return True
     for ln in t.split("\n"):
         if _MOAT_SIGNAL.search(ln) and _MOAT_ACTION.search(ln):
+            return True
+        if _MOAT_ACT_NAMES is not None and _MOAT_ACT_NAMES.search(ln) and _MOAT_ACT_RUN.search(ln):
             return True
         if _MOAT_MEMBER_SIGNAL is not None and _MOAT_MEMBER_SIGNAL.search(ln) and _MOAT_PUSH.search(ln):
             return True
@@ -380,7 +561,129 @@ def _moat_script_args(p, words):
     return []
 
 
+# ── ATO (2026-11-05, REGRA 117): o script é um dos de ops/ cujo uso é o deploy ou a publicação ─────────────────────
+# Reconhecido de TRÊS jeitos, porque o mesmo ato chega por caminhos diferentes: (1) o caminho relativo a um checkout
+# deste projeto (a raiz ou uma worktree: `bash ops/x.sh`, `./x.sh` depois de `cd ops`, o caminho absoluto); (2) o NOME (core-only)
+# do arquivo, em qualquer lugar (o clone que o bridge serve tem os mesmos ops/, noutra versão; a cópia em /tmp); (3) o
+# CONTEÚDO igual ao de um script da lista (cópia renomeada). A cópia que alguém MUDA e renomeia escapa dos três: o corpo
+# dela segue julgado por alvo, como todo script não versionado.
+_MOAT_ACT_SHA = {}
+
+
+def _moat_act_digest(p):
+    try:
+        if os.path.getsize(p) > _MOAT_MAX_SCRIPT:
+            return None
+        import hashlib
+        with open(p, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def _moat_act_of(p):
+    """-> o caminho relativo (`ops/x.sh`) do ato que o script `p` é, ou None. (core-only)"""
+    if not MOAT_ACTS or not p:
+        return None
+    if re.search(r"[*?\[]", p):
+        # glob no caminho (`ops/publish-door.s?`, `secret?.sh`, `[r]`): o shell o expande; se pode casar um ato, é ele (core-only)
+        for r in MOAT_ACTS:
+            if _fn.fnmatchcase(os.path.basename(r), os.path.basename(p)):
+                return r
+        return None
+    rp = os.path.realpath(p)
+    for d in sorted(_moat_project_dirs(), key=len, reverse=True):
+        if rp.startswith(d + "/"):
+            rel = os.path.normpath(rp[len(d) + 1:])
+            if rel in MOAT_ACTS:
+                return rel
+            break
+    names = {os.path.basename(r): r for r in MOAT_ACTS}
+    for q in (p, rp):
+        if os.path.basename(q) in names:
+            return names[os.path.basename(q)]
+    if not os.path.isfile(rp):
+        return None
+    if "d" not in _MOAT_ACT_SHA:
+        _MOAT_ACT_SHA["d"] = {}
+        for r in MOAT_ACTS:
+            h = _moat_act_digest(os.path.join(ROOT, r)) if ROOT else None
+            if h:
+                _MOAT_ACT_SHA["d"][h] = r
+    if not _MOAT_ACT_SHA["d"]:
+        return None
+    return _MOAT_ACT_SHA["d"].get(_moat_act_digest(rp))
+
+
+def _moat_act(p, words, src=None):
+    """emite `ato` se o script é da lista e os argumentos trazem a assinatura (ou não se provam)."""
+    rel = _moat_act_of(src) if src else None
+    rel = rel or _moat_act_of(p)
+    if not rel:
+        return
+    # `bash -n x.sh` só confere a sintaxe e não executa nada: no corpus, 26 dos falsos positivos da 1ª redação
+    if words and os.path.basename(words[0]) in SHELLS:
+        pre = []
+        for w in words[1:]:
+            if _moat_abspath(w) == p:
+                break
+            pre.append(w)
+        # vale o ÚLTIMO toggle: `bash -n +n x.sh` executa (refutador, medido: imprimiu EXECUTOU)
+        noexec = False
+        for k, w in enumerate(pre):
+            if re.match(r"^[-+][A-Za-z]*n[A-Za-z]*$", w):
+                noexec = w[0] == "-"
+            elif w in ("-o", "+o") and k + 1 < len(pre) and pre[k + 1] == "noexec":
+                noexec = w == "-o"
+        if noexec:
+            return
+    _moat_act_judge(rel, [a for a in _moat_script_args(p, words) if a], " ".join(words))
+
+
+def _moat_act_judge(rel, args, detail):
+    sig = MOAT_ACTS[rel]
+    if "@any" in sig:
+        _moat_emit("ato", rel, "@any", "%s roda o ato em qualquer invocação — %s" % (rel, detail))
+        return
+    if not args and "@none" in sig:
+        _moat_emit("ato", rel, "@none", "%s sem argumento roda o ato (o modo padrão) — %s" % (rel, detail))
+        return
+    for a in args:
+        # argumento só conhecido em runtime CALA (cláusula 4): no corpus, os 13 casos eram nome de serviço, porta ou
+        # registro num laço (`for s in …; do bash x.sh $s verify`), nunca a assinatura. O valor literal na própria string
+        # (`M=--apply; bash x.sh $M`) o lib já resolve; o que vem de fora dela é teto declarado
+        if DYNAMIC.search(a):
+            continue
+        w = a.split("=", 1)[0] if a.startswith("--") else a
+        if w in sig:
+            _moat_emit("ato", rel, w, "%s %s é o ato — %s" % (rel, w, detail))
+            return
+
+
 def _moat_script(path, depth, words):
+    p = _moat_abspath(path)
+    if not p:
+        # caminho só conhecido em runtime: a fronteira do `bash x.sh`, salvo se o texto cita um script de ato
+        # `bash "$R"/ops/x.sh --apply`: o NOME está na palavra, e a assinatura se julga como no caminho literal (core-only)
+        named = [r for r in MOAT_ACTS if str(path).endswith("/" + os.path.basename(r))]
+        if named:
+            k = words.index(path) if path in words else len(words)
+            _moat_act_judge(named[0], [a for a in words[k + 1:] if a], " ".join(words))
+        # `bash $(echo ops/x.sh)`: a palavra vira o marcador da substituição, e o nome só está no texto do trecho (core-only)
+        elif MOAT_ACTS and ((SUBST in str(path) and any(
+                re.search(r"(?<![\w.-])" + re.escape(os.path.basename(r)), raw) for r in MOAT_ACTS)) or (
+                PSUBST in str(path) and any(os.path.basename(r) in t for r in MOAT_ACTS for t in PSUBST_TEXTS))):
+            # `$X/…` cala (cláusula 4: o harness que recebe um comando em texto não é o ato); `$(…)` e `<(…)` que citam
+            # um ato, não
+            _moat_emit("inanalisavel", str(path), "", "script de ato (deploy/publicação) por caminho só conhecido em runtime")
+        return
+    _moat_script_body(path, depth, words)
+    # o ATO se julga DEPOIS do corpo: o script versionado é fronteira para o ALVO (o que ele escreve por dentro), não
+    # para o ATO; e numa cópia não versionada o veto por alvo do corpo, quando há, sai primeiro (é o mais específico)
+    _moat_act(p, words, _MOAT_COPIED.get(p) if not os.path.isfile(p) else None)
+
+
+def _moat_script_body(path, depth, words):
     p = _moat_abspath(path)
     if not p:
         return                                          # caminho só conhecido em runtime: a fronteira do `bash x.sh`
@@ -475,7 +778,10 @@ def _moat_git(words, env, detail):
     lists = any(a in ("-l", "--list", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--contains", "--merged",
                       "--no-merged", "--points-at", "--show-current", "--format") or a.startswith("--format=")
                 for a in rest)
-    if sub not in _MOAT_GIT_WRITE and not (sub == "tag" and _moat_positionals(rest) and not lists) \
+    # o `lists` acima conta `-a` como listagem (é do `git branch`); no `git tag`, `-a` é ANOTAR
+    tag_lists = any(a in ("-l", "--list", "--contains", "--no-contains", "--points-at", "--merged", "--no-merged", "-n")
+                    or a.startswith(("--format", "--sort", "-n")) for a in rest)
+    if sub not in _MOAT_GIT_WRITE and not (sub == "tag" and _moat_positionals(rest) and not tag_lists) \
             and not (sub == "branch" and not lists and (_moat_positionals(rest) or any(a in ("-d", "-D", "-m", "-M", "-f", "-c", "-C") for a in rest))) \
             and not (sub == "config" and not any(a in ("--get", "--get-all", "--get-regexp", "-l", "--list", "--show-origin") for a in rest)):
         return
@@ -491,9 +797,16 @@ def _moat_git(words, env, detail):
     if hit:
         _moat_emit("deploy", where, hit[2], "git %s numa árvore servida (%s) — %s" % (sub, hit[1], detail))
         return
+    if sub == "tag" and not tag_lists and not any(a in ("-d", "--delete", "-v", "--verify") for a in rest):
+        pos = _moat_positionals(rest, {"-m", "--message", "-F", "--file", "-u", "--local-user", "--cleanup"})
+        if pos:
+            _MOAT_TAGS.add(pos[0])                      # `git tag v1 && git push origin v1`: o disco ainda não a tem
     pushing = sub in ("push", "send-pack") or (sub == "subtree" and rest[:1] == ["push"])
     if not pushing:
         return
+    tag = _moat_tag_push(rest, where)
+    if tag:
+        _moat_emit("publicacao", tag, "tag", "git push de TAG (%s) — %s" % (tag, detail))
     # O QUE do repo alheio veta é o push que MUDA A LINHA DE PRODUÇÃO DELE: o ramo protegido (a linha canônica do
     # lib já escreve `main` para o ramo de produção RESOLVIDO no diretório — gitflow, HEAD do remoto, push nu
     # sentado nele), force, delete, mirror/all. Branch de tópico passa: vai virar PR no repo alheio, e o PR é o
@@ -515,6 +828,81 @@ def _moat_git(words, env, detail):
             return
     if risky and not push_dest_ours(where, remote, LAST_CFG[0]):
         _moat_emit("alheio", remote or "(destino do push)", "", "%s num destino de OUTRO repositório — %s" % (what, detail))
+
+
+_MOAT_TAGS = set()        # tags criadas na própria string
+
+
+def _moat_tag_push(rest, where):
+    """-> a tag que o push publica, ou None. Lê os argumentos crus: o canonical_git do lib normaliza a branch."""
+    if any(a in ("--tags", "--follow-tags") for a in rest):
+        return "--tags" if "--tags" in rest else "--follow-tags"
+    pos = _moat_positionals(rest, {"-o", "--push-option", "--repo", "--receive-pack", "--exec"})
+    for r in pos[1:]:                                   # o 1º posicional é o remoto
+        src = r.lstrip("+").split(":", 1)
+        for side in src:
+            if side.startswith("refs/tags/") or side.startswith("tags/"):
+                return side
+        name = src[0]
+        if not name or DYNAMIC.search(name):
+            continue
+        if name in _MOAT_TAGS:
+            return name
+        if where and where != UNKNOWN and _git(["-C", where, "rev-parse", "-q", "--verify", "refs/tags/" + name]) \
+                and not _git(["-C", where, "rev-parse", "-q", "--verify", "refs/heads/" + name]):
+            return name
+    return None
+
+
+_MOAT_PUB_REPO_FIELDS = re.compile(r"^(visibility|private|description|topics(\[\])?|names(\[\])?)=")
+
+
+def _moat_gh(words, detail):
+    """aprovação de ambiente, visibilidade/descrição/tópicos do repo: a classe publicacao."""
+    if len(words) > 2 and words[1] == "repo" and words[2] == "edit":
+        args = words[3:]
+        hits = [a.split("=", 1)[0] for a in args
+                if a.split("=", 1)[0] in ("--visibility", "--description", "-d", "--add-topic", "--remove-topic")]
+        if hits:
+            _moat_emit("publicacao", "gh repo edit", "repo", "gh repo edit %s (o que o público vê do repo) — %s"
+                       % (" ".join(sorted(set(hits))), detail))
+        return
+    if len(words) > 2 and words[1] == "release" and words[2] in ("create", "edit", "delete", "upload"):
+        _moat_emit("publicacao", "gh release " + words[2], "release", "gh release %s (release pública) — %s" % (words[2], detail))
+        return
+    if len(words) < 2 or words[1] != "api":
+        return
+    m = re.match(r"^gh api --method (\S+) (\S+)(.*)$", canonical_gh(words))
+    if not m:
+        return
+    meth, ep, vals = m.group(1), m.group(2).lstrip("/"), m.group(3).split()
+    if meth == "POST" and re.search(r"(^|/)actions/runs/[^/]+/pending_deployments$", ep):
+        _moat_emit("publicacao", ep, "ambiente", "aprovação de ambiente protegido (POST pending_deployments) — %s" % detail)
+    elif meth in ("PATCH", "POST") and re.match(r"^repos/[^/]+/[^/]+$", ep) and any(_MOAT_PUB_REPO_FIELDS.match(v) for v in vals):
+        _moat_emit("publicacao", ep, "repo", "PATCH do repo em visibilidade/descrição/tópicos — %s" % detail)
+    elif meth == "PUT" and re.match(r"^repos/[^/]+/[^/]+/topics$", ep):
+        _moat_emit("publicacao", ep, "repo", "PUT dos tópicos do repo — %s" % detail)
+    elif meth in ("POST", "PATCH", "DELETE") and re.match(r"^repos/[^/]+/[^/]+/releases(/.*)?$", ep):
+        _moat_emit("publicacao", ep, "release", "%s em releases pela API — %s" % (meth, detail))
+
+
+def _moat_curl_pub(args, detail):
+    """o mesmo pela API REST crua: `curl -X POST https://api.github.com/…/pending_deployments`."""
+    urls = [a for a in args if re.search(r"(^|//)(api\.github\.com|[^/\s]+/api/v3)/", a)]
+    if not urls:
+        return
+    meth = _moat_opt_value(args, {"-X", "--request"}, ("--request",))
+    meth = (meth or ("POST" if any(a in ("-d", "--data", "--data-raw", "--data-binary", "--json", "-F", "--form")
+                                   or a.startswith(("--data", "--json", "-d")) for a in args) else "GET")).upper()
+    body = " ".join(args)
+    for u in urls:
+        path = re.sub(r"^.*?(api\.github\.com|/api/v3)/", "", u).split("?", 1)[0]
+        if meth == "POST" and re.search(r"(^|/)actions/runs/[^/]+/pending_deployments$", path):
+            _moat_emit("publicacao", path, "ambiente", "aprovação de ambiente protegido pela API REST (curl) — %s" % detail)
+        elif meth == "PATCH" and re.match(r"^repos/[^/]+/[^/]+$", path) and re.search(r'"?(visibility|private|description|topics)"?\s*[:=]', body):
+            _moat_emit("publicacao", path, "repo", "PATCH do repo em visibilidade/descrição/tópicos (curl) — %s" % detail)
+        elif meth == "PUT" and re.match(r"^repos/[^/]+/[^/]+/topics$", path):
+            _moat_emit("publicacao", path, "repo", "PUT dos tópicos do repo (curl) — %s" % detail)
 
 
 def _moat_crontab(args, detail):
@@ -607,6 +995,9 @@ def moat_command(words, raw_words, base, depth, env, piped, stdin_from):
             if a.startswith("-") or a in ("!", "(", ")"):
                 break
             roots.append(a)
+        if any(a in ("-exec", "-execdir", "-ok", "-okdir") and k + 1 < len(args) and os.path.basename(args[k + 1]) in SHELLS | {"source"}
+               for k, a in enumerate(args)) and moat_relevant(words):
+            moat_unanalyzable(words, "find -exec que roda um shell sobre o que achar")
         writes = "-delete" in args or any(
             a in ("-exec", "-execdir", "-ok", "-okdir") and k + 1 < len(args) and os.path.basename(args[k + 1]) in
             (_MOAT_WRITE_ALL | _MOAT_WRITE_DEST | {"sed", "truncate", "dd"}) for k, a in enumerate(args))
@@ -649,6 +1040,8 @@ def moat_command(words, raw_words, base, depth, env, piped, stdin_from):
                 any(a.startswith("-") and not a.startswith("--") and "i" in a[1:] for a in args):
             for p in _moat_positionals(args, {"-e", "-f", "--expression", "--file"}):
                 _moat_write_path(_moat_abspath(p), detail, "sed -i", creates=False)
+        for p in _moat_sed_writes(args):                 # `w arquivo` no script grava, com ou sem `-i` (SAC-390)
+            _moat_write_path(_moat_abspath(p), detail, "sed w")
     elif base == "dd":
         for a in args:
             if a.startswith("of="):
@@ -661,7 +1054,11 @@ def moat_command(words, raw_words, base, depth, env, piped, stdin_from):
     elif base == "unzip":
         d = _moat_opt_value(args, {"-d"}, ())
         _moat_write_path(_moat_abspath(d) if d else _moat_abspath("."), detail, "unzip")
+    elif base == "gh":
+        _moat_gh(words, detail)
     elif base in ("curl", "wget"):
+        if base == "curl":
+            _moat_curl_pub(args, detail)
         o = _moat_opt_value(args, {"-o", "--output"} if base == "curl" else {"-O", "--output-document"},
                             ("--output",) if base == "curl" else ("--output-document",))
         if o:
@@ -682,13 +1079,24 @@ def moat_command(words, raw_words, base, depth, env, piped, stdin_from):
     # script em arquivo: shell com caminho, `source`/`.`, executável por caminho, shell lendo arquivo por `<`
     if base in SHELLS:
         if not any(re.match(r"^-[A-Za-z]*c[A-Za-z]*$", a) for a in args) and "<<<" not in args:
-            pos = _moat_positionals(args, {"-o", "-O", "--rcfile", "--init-file"})
+            # `+n`, `+x`, `+o noexec` são opções do shell (desligam), não o script: sem isto `bash -n +n x.sh` via "+n"
+            sa, k = [], 0
+            while k < len(args):
+                if args[k] in ("+o", "+O") and k + 1 < len(args):
+                    k += 2; continue
+                if re.match(r"^\+[A-Za-z]+$", args[k]):
+                    k += 1; continue
+                sa.append(args[k]); k += 1
+            pos = _moat_positionals(sa, {"-o", "-O", "--rcfile", "--init-file"})
             prev = [resolve(x) for x in (stdin_from or [])]
             if pos and "-s" not in args:                    # `bash -s <args> < x.sh`: os posicionais são argumentos
                 _moat_script(pos[0], depth, words)
             elif piped and prev and os.path.basename(prev[0]) == "cat":
                 for f in _moat_positionals(prev[1:]):         # `cat x.sh | bash`: o shell lê o arquivo
                     _moat_script(f, depth, words)
+            elif piped and prev and _MOAT_ACT_NAMES is not None and _MOAT_ACT_NAMES.search(" ".join(str(x) for x in prev)):
+                # `git show HEAD:ops/x.sh | bash -s`, `sed '' ops/x.sh | bash`: o shell lê o texto de um ato por outra fonte (core-only)
+                _moat_emit("inanalisavel", " ".join(str(x) for x in prev)[:120], "", "shell lendo o texto de um script de ato por pipe — %s" % " ".join(words))
             else:
                 for k, w in enumerate(raw_words):
                     m = REDIR.match(w)
@@ -721,6 +1129,10 @@ def moat_command(words, raw_words, base, depth, env, piped, stdin_from):
                 break
         if base in ("su", "runuser", "script"):
             v = _moat_opt_value(args, {"-c", "--command"}, ("--command",))
+            if v is None:                                # `script -qc '<texto>'`: opção colada (refutador)
+                for k, a in enumerate(args):
+                    if re.match(r"^-[A-Za-z]*c$", a) and k + 1 < len(args):
+                        v = args[k + 1]; break
             if v:
                 try:
                     scoped(v, depth + 1)

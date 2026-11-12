@@ -33,4 +33,4 @@ Depois, `/warm-up` para o contexto e `/onion` para a orientação. As guardas ro
 
 ---
 
-Materializado do core no pin `d6c3bfdbd971` · papel `standalone`.
+Materializado do core no pin `7a5bd2ab7ddf` · papel `standalone`.
