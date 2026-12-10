@@ -88,6 +88,9 @@ _lint_on_exit() {
   local rc="$1"
   trap - EXIT                                     # sem recursao
   if [ "${_LINT_SUMMARY_REACHED}" -eq 1 ]; then exit "${rc}"; fi
+  if [ "${_LT_ON:-0}" -eq 1 ] && [ -n "${_LT_CUR:-}" ]; then
+    echo "ONION_LINT_TIMING: regra em curso ao morrer: ${_LT_CUR} ($(( (${EPOCHREALTIME/[.,]/} - _LT_T0) / 1000000 ))s)" >&2
+  fi
   echo ""
   echo "MORREU  O lint terminou ANTES do sumario (rc=${rc}) — NAO PUDE JULGAR (nao e 'zero HARD',"
   echo "        nem veredito). As violacoes acima sao PARCIAIS: a varredura nao completou."
@@ -97,6 +100,66 @@ _lint_on_exit() {
   exit 2
 }
 trap '_lint_on_exit "$?"' EXIT
+
+# ---------------------------------------------------------------------------
+# TEMPO POR REGRA (opt-in, SAC-792, 2026-12-05)
+# ---------------------------------------------------------------------------
+# O lint foi de ~16 s a 440 s sem ninguém ver qual regra cresceu: só havia o tempo total, de fora. Com
+# ONION_LINT_TIMING=1, um trap DEBUG cronometra cada chamada `check_*` do nível do script e o sumário imprime
+# no STDERR as mais lentas (ONION_LINT_TIMING_TOP, padrão 10), o total e o tempo fora das regras. O STDOUT
+# (violações e sumário) não muda: quem lê o veredito não vê diferença.
+#   POR QUE TRAP DEBUG: sem `functrace` ele não é herdado por funções nem por subshells, então dispara só nos
+#   comandos de TOPO (as ~120 chamadas `check_x` e poucas atribuições): custo desprezível, e as chamadas ficam
+#   como estão (o lint-selftest.sh e o rules-registry.sh leem `^check_x$`). A regra fecha no próximo comando de topo.
+#   TETO: ONION_LINT_RULE_SOFT_S (padrão 15 s) imprime «AVISO SOFT» por regra acima dele, só no stderr: tempo
+#   depende da carga da máquina, e virar violação no stdout tornaria o veredito não determinístico.
+#   REGISTRO: ONION_LINT_TIMING_FILE=<caminho> grava o TSV «microssegundos<TAB>regra» de todas as regras.
+_LT_ON=0
+if [ "${ONION_LINT_TIMING:-0}" = 1 ] && [ -z "${EPOCHREALTIME:-}" ]; then
+  echo "ONION_LINT_TIMING: este bash não tem EPOCHREALTIME (exige bash 5) — tempo por regra DESLIGADO, não medido" >&2
+elif [ "${ONION_LINT_TIMING:-0}" = 1 ]; then
+  _LT_ON=1
+  _LT_CUR=""; _LT_T0=0; _LT_ROWS=()
+  _LT_START="${EPOCHREALTIME/[.,]/}"
+  # TSV que não se grava AVISA e segue sem ele: sob `set -e` a escrita falha mataria o lint (a medição nunca derruba o veredito)
+  if [ -n "${ONION_LINT_TIMING_FILE:-}" ] && ! { : > "${ONION_LINT_TIMING_FILE}"; } 2>/dev/null; then
+    echo "ONION_LINT_TIMING: não consigo gravar em ${ONION_LINT_TIMING_FILE}; sigo sem o TSV" >&2
+    ONION_LINT_TIMING_FILE=""
+  fi
+  _lint_timing_tick() {
+    local now="${EPOCHREALTIME/[.,]/}"
+    if [ -n "${_LT_CUR}" ]; then
+      _LT_ROWS+=("$(( now - _LT_T0 ))"$'\t'"${_LT_CUR}")
+      # grava ao fechar cada regra: a medida parcial sobrevive a timeout ou morte do lint
+      if [ -n "${ONION_LINT_TIMING_FILE:-}" ]; then { printf '%s\n' "${_LT_ROWS[-1]}" >> "${ONION_LINT_TIMING_FILE}"; } 2>/dev/null || true; fi
+      _LT_CUR=""
+    fi
+    case "${BASH_COMMAND}" in
+      check_*) _LT_CUR="${BASH_COMMAND%% *}"; _LT_T0="${now}" ;;
+    esac
+    return 0
+  }
+  _lint_timing_report() {
+    _lint_timing_tick                      # fecha a regra em curso (BASH_COMMAND aqui não é check_)
+    local end="${EPOCHREALTIME/[.,]/}" top="${ONION_LINT_TIMING_TOP:-10}" soft="${ONION_LINT_RULE_SOFT_S:-15}"
+    [[ "${top}" =~ ^[0-9]+$ ]] || top=10
+    [[ "${soft}" =~ ^[0-9]+([.][0-9]+)?$ ]] || soft=15
+    [ "${#_LT_ROWS[@]}" -gt 0 ] || { echo "ONION_LINT_TIMING: nenhuma regra medida" >&2; return 0; }
+    printf '%s\n' "${_LT_ROWS[@]}" | sort -t$'\t' -k1,1nr | awk -F'\t' -v top="${top}" -v soft="${soft}" \
+      -v total="$(( end - _LT_START ))" '
+      { n++; sum += $1; if (n <= top) rows[n] = sprintf("  %8.2fs  %s", $1/1e6, $2)
+        if ($1/1e6 > soft) warn[++w] = sprintf("AVISO SOFT (teto de %ss, ONION_LINT_RULE_SOFT_S): %s levou %.2fs", soft, $2, $1/1e6) }
+      END {
+        print "" > "/dev/stderr"
+        print "=== Tempo por regra (ONION_LINT_TIMING) — as " (n < top ? n : top) " mais lentas ===" > "/dev/stderr"
+        for (i = 1; i <= n && i <= top; i++) print rows[i] > "/dev/stderr"
+        printf "  total %.2fs · em regras %.2fs · fora das regras %.2fs · %d regras medidas\n", total/1e6, sum/1e6, (total-sum)/1e6, n > "/dev/stderr"
+        for (i = 1; i <= w; i++) print warn[i] > "/dev/stderr"
+      }'
+    return 0
+  }
+  trap '_lint_timing_tick' DEBUG
+fi
 
 # ---------------------------------------------------------------------------
 # Resolução de caminhos: suporte a execução de qualquer diretório
@@ -158,6 +221,24 @@ IS_DERIVED=0; _stamp_has "^([[:space:]]*role:[[:space:]]*(adopted|hub)${_ROLE_TA
 # "na fonte", REGRAS 85/92 sem members.yaml) — a porta seria julgada como o core que ela não é. O que
 # a distingue do core é `kind: door`, escrito só pelo materializador.
 _stamp_has "^[[:space:]]*role:[[:space:]]*source${_ROLE_TAIL}" && _stamp_has '^[[:space:]]*kind:[[:space:]]*door([[:space:]]|$)' && IS_DERIVED=1
+
+# ── O REGIME DAS PROJEÇÕES (SAC-626, 2026-11-30, D_POSTMERGE_WRITER_LIGADO_2026_11) ─────────────────────────
+# `inpr` (default de todo repo): projeção defasada é HARD, como sempre. `postmerge` (só o core, com o
+# escritor pós-merge instalado): a DEFASAGEM vira SOFT com o código `[projeção/ESCRITOR-POS-MERGE]`, porque
+# quem a fecha é o escritor na main; QUEBRA de gerador e projeção AUSENTE seguem HARD em qualquer regime.
+# A chave dupla e o «ambiente só aperta» vivem em onion_projection_mode (onion-regen-lib.sh).
+PROJECTION_MODE=inpr
+if [ -r "${SCRIPT_DIR}/onion-regen-lib.sh" ]; then
+  PROJECTION_MODE="$( . "${SCRIPT_DIR}/onion-regen-lib.sh" >/dev/null 2>&1; onion_projection_mode "${REPO_ROOT}" 2>/dev/null || printf inpr)"
+fi
+case "${PROJECTION_MODE}" in postmerge) : ;; *) PROJECTION_MODE=inpr ;; esac
+# _drift_sev → a severidade da DEFASAGEM de projeção neste regime (use SÓ no ramo «gerou e divergiu»)
+_drift_sev() { if [ "${PROJECTION_MODE}" = postmerge ]; then printf SOFT; else printf HARD; fi; }
+# _drift_tag → o prefixo que diz POR QUE a defasagem não reprova (vazio no regime inpr)
+_drift_tag() {
+  [ "${PROJECTION_MODE}" = postmerge ] || return 0
+  printf '%s' "[projeção/ESCRITOR-POS-MERGE] neste repo a projeção é escrita na main pelo escritor pós-merge e o PR não a regenera; isto é só informação — "
+}
 IS_LEAF=0;    _stamp_has "^[[:space:]]*role:[[:space:]]*adopted${_ROLE_TAIL}" && IS_LEAF=1
 # ── ADOTANTE `standalone` NÃO É PORTA `standalone` (2026-10-13): o MODO PORTA vem de `kind: door` ──
 # O aviso acima continua de pé para a PORTA: `onion-standalone` (carimbo `role: standalone` +
@@ -1421,6 +1502,12 @@ check_rules_pathscoped() {
     #    GAP DECLARADO, com gatilho: se uma lente untracked de fato causar dano (adotante sem a
     #    doutrina, ou perda por `git clean`), o caminho é a guarda de RASTREAMENTO genérica do repo,
     #    não um predicado especial aqui.
+    # (a0) A ÚNICA regra SEMPRE carregada (SAC-597, 2026-11-29): core-principles.md não tem `paths:` DE PROPÓSITO —
+    #      o Claude Code carrega regra sem `paths:` no session_start (medido pelo hook instructions-loaded-log.sh).
+    #      Ela é projeção do grafo e quem a julga é a REGRA 123 (Núcleo de princípios é projeção do grafo, teto 15);
+    #      isentar pelo CAMINHO INTEIRO, e só este, impede que «sem paths:» vire porta para qualquer lente inchar o
+    #      contexto (o harness carrega .claude/rules/ recursivo: um rules/x/core-principles.md não escapa).
+    [ "${rule}" = "${rules_dir}/core-principles.md" ] && continue
     # (a1) CORPO não-vazio — o outro sobrevivente da REGRA 91 fundida: lente que só tem frontmatter
     #      é carregada pelo harness e não diz nada, que é gasto de contexto sem doutrina.
     if [ -z "$(awk 'NR>1 && /^---[[:space:]]*$/{f=1;next} f' "${rule}" | tr -d '[:space:]')" ]; then
@@ -1511,7 +1598,7 @@ check_inventory_sync() {
   tmp="$(mktemp)"
   if _gen_into "${tmp}" "${inv_file}" "${inv_file}" -- bash "${inv_script}" --markdown &&
      ! diff -q "${inv_file}" "${tmp}" >/dev/null 2>&1; then
-    violation "HARD" "${inv_file}" "inventário desatualizado vs filesystem — regenere com '/meta:inventory' (bash .claude/validation/inventory.sh --markdown > docs/onion/inventory.md)"
+    violation "$(_drift_sev)" "${inv_file}" "$(_drift_tag)inventário desatualizado vs filesystem — regenere com '/meta:inventory' (bash .claude/validation/inventory.sh --markdown > docs/onion/inventory.md)"
   fi
   rm -f "${tmp}"
 }
@@ -1572,11 +1659,20 @@ check_generated_projection_sync() {
     # a R58 escapa de julgar repo que não tem o artefato. Silêncio aqui é correto.
     [ -f "${gen}" ] || continue
     [ -f "${tracked}" ] || continue
+    # Honra --only (SAC-792): as projeções desta lista nascem dos grafos, então só o grafo, a projeção, o gerador ou um
+    # dos motores (radar, este lint) a afetam. Sem isto, todo `--only` do selftest pagava ~42 s regenerando o
+    # backlog dos grafos para julgar um README (medido em 2026-12-05). A passada cheia segue julgando sempre.
+    if [ -n "${ONLY_PATH}" ]; then
+      case "${ONLY_PATH}" in
+        *.kg.yaml|*.kg.json|"${tracked}"|"${gen}"|*/kg-radar.sh|*/lint-artifacts.sh|*/kgssot-tools.sh|*/kg_vocab.py|*/status-factor.awk) : ;;
+        *) continue ;;
+      esac
+    fi
 
     tmp="$(mktemp)"
     if _gen_into "${tmp}" "${tracked}" "${tracked}" -- bash "${gen}" --markdown &&
        ! diff -q "${tracked}" "${tmp}" >/dev/null 2>&1; then
-      violation "HARD" "${tracked}" "projeção desatualizada vs a fonte — regenere com '${fixcmd}'. Projeção que envelhece calada é pior que ausente: o item existe no disco e some da superfície que as sessões leem."
+      violation "$(_drift_sev)" "${tracked}" "$(_drift_tag)projeção desatualizada vs a fonte — regenere com '${fixcmd}'. Projeção que envelhece calada é pior que ausente: o item existe no disco e some da superfície que as sessões leem."
     fi
     rm -f "${tmp}"
   done
@@ -1625,7 +1721,7 @@ check_harness_inventory_drift() {
   local tmp; tmp="$(mktemp)"
   if _gen_into "${tmp}" "${tracked}" "docs/onion/testing-inventory.md" -- bash "${gen}" --markdown &&
      ! diff -q "${tracked}" "${tmp}" >/dev/null 2>&1; then
-    violation "HARD" "${tracked}" "inventário do harness desatualizado vs o harness real — regenere com 'bash .claude/validation/harness-inventory.sh --markdown > docs/onion/testing-inventory.md'. Número do harness escrito à mão foi o que produziu '689 asserções' em três comentários de CI depois de deixar de ser verdade."
+    violation "$(_drift_sev)" "${tracked}" "$(_drift_tag)inventário do harness desatualizado vs o harness real — regenere com 'bash .claude/validation/harness-inventory.sh --markdown > docs/onion/testing-inventory.md'. Número do harness escrito à mão foi o que produziu '689 asserções' em três comentários de CI depois de deixar de ser verdade."
   fi
   rm -f "${tmp}"
 }
@@ -1675,7 +1771,7 @@ check_testing_state_drift() {
     local _why="painel de estado desatualizado vs os produtores"
     # diagnóstico nomeado do erro provável desde o modo --live: o número vivo foi versionado
     grep -q 'SAÍDA AO VIVO' "${tracked}" 2>/dev/null && _why="o painel versionado é a saída de --live (números vivos não moram no git)"
-    violation "HARD" "${tracked}" "${_why} — regenere com 'bash .claude/validation/testing-state.sh --markdown > docs/onion/testing-state.md'. O painel anterior deste repo publicava 'Coverage: 85%' sem produtor nenhum; a catraca existe para que um número digitado à mão não sobreviva a um lint."
+    violation "$(_drift_sev)" "${tracked}" "$(_drift_tag)${_why} — regenere com 'bash .claude/validation/testing-state.sh --markdown > docs/onion/testing-state.md'. O painel anterior deste repo publicava 'Coverage: 85%' sem produtor nenhum; a catraca existe para que um número digitado à mão não sobreviva a um lint."
   fi
   rm -f "${tmp}"
 }
@@ -2097,7 +2193,7 @@ check_graph_sync() {
   local tmp; tmp="$(mktemp)"
   if _gen_into "${tmp}" "${gfile}" "docs/onion/graph.md" -- bash "${gen}" --markdown &&
      ! diff -q "${gfile}" "${tmp}" >/dev/null 2>&1; then
-    violation "HARD" "docs/onion/graph.md" "grafo desatualizado vs spec-as-code — regenere com '/meta:graph' (bash .claude/validation/graph.sh --markdown > docs/onion/graph.md)"
+    violation "$(_drift_sev)" "docs/onion/graph.md" "$(_drift_tag)grafo desatualizado vs spec-as-code — regenere com '/meta:graph' (bash .claude/validation/graph.sh --markdown > docs/onion/graph.md)"
   fi
   rm -f "${tmp}"
 }
@@ -2118,7 +2214,7 @@ check_federation_map_sync() {
   local tmp; tmp="$(mktemp)"
   if _gen_into "${tmp}" "${mfile}" "docs/onion/federation-map.md" -- bash "${gen}" --map &&
      ! diff -q "${mfile}" "${tmp}" >/dev/null 2>&1; then
-    violation "HARD" "docs/onion/federation-map.md" "mapa da federação desatualizado vs members.yaml — regenere: bash .claude/validation/graph.sh --map > docs/onion/federation-map.md"
+    violation "$(_drift_sev)" "docs/onion/federation-map.md" "$(_drift_tag)mapa da federação desatualizado vs members.yaml — regenere: bash .claude/validation/graph.sh --map > docs/onion/federation-map.md"
   fi
   rm -f "${tmp}"
 }
@@ -2139,7 +2235,7 @@ check_federation_console_sync() {
   local tmp; tmp="$(mktemp)"
   if _gen_into "${tmp}" "${cfile}" "docs/onion/federation-console.html" -- bash "${gen}" &&
      ! diff -q "${cfile}" "${tmp}" >/dev/null 2>&1; then
-    violation "HARD" "docs/onion/federation-console.html" "console desatualizado vs SSOT — regenere: bash .claude/validation/federation-console.sh > docs/onion/federation-console.html"
+    violation "$(_drift_sev)" "docs/onion/federation-console.html" "$(_drift_tag)console desatualizado vs SSOT — regenere: bash .claude/validation/federation-console.sh > docs/onion/federation-console.html"
   fi
   rm -f "${tmp}"
 }
@@ -2161,7 +2257,7 @@ check_agent_card_sync() {
   local tmp; tmp="$(mktemp)"
   if _gen_into "${tmp}" "${cfile}" "docs/onion/agent-card.json" -- bash "${gen}" &&
      ! diff -q "${cfile}" "${tmp}" >/dev/null 2>&1; then
-    violation "HARD" "docs/onion/agent-card.json" "agent card desatualizado vs SSOT — regenere: bash .claude/validation/a2a-agent-card.sh > docs/onion/agent-card.json"
+    violation "$(_drift_sev)" "docs/onion/agent-card.json" "$(_drift_tag)agent card desatualizado vs SSOT — regenere: bash .claude/validation/a2a-agent-card.sh > docs/onion/agent-card.json"
   fi
   rm -f "${tmp}"
 }
@@ -2730,6 +2826,12 @@ check_kg_read_index_sync() {
   # E o modo-de-falha que a propria doutrina de adocao nomeia: gate que nasce reprovando o adotante no
   # dia 1 acaba DESLIGADO, e ai nenhuma regra vale.
   local new_index gen_err gen_rc=0 _diverge=0
+  # A CURA DITA NA RECUSA (SAC-1049): o comando exato e copiável, tal como o adotante o roda da raiz, com o `git add`.
+  # Só vale onde regenerar CURA: no AUSENTE e no DEFASADO com o gerador devolvendo linhas. No ramo `_diverge` (gerador sem
+  # trace nenhum e índice com linhas) regenerar sai rc 3 e deixa o índice intacto, e a mensagem diz isso (achado 1 do
+  # refutador isolado). No regime postmerge o PR não regenera: o DEFASADO só informa e o AUSENTE manda restaurar o blob da main.
+  local _r84_cmd='bash .claude/validation/kg-trace.sh . --emit-index --out docs/onion/kg-read-index.tsv && git add docs/onion/kg-read-index.tsv'
+  local _r84_atomic='(escreve em temporário e só troca o índice com rc 0; redirecionar com > o esvaziaria antes de um erro)'
   gen_err="$(mktemp)"
   new_index="$(bash "${gen}" "${REPO_ROOT}" --emit-index 2>"${gen_err}")" || gen_rc=$?
   if [ -z "${new_index}" ]; then
@@ -2752,7 +2854,12 @@ check_kg_read_index_sync() {
   fi
   rm -f "${gen_err}"
   if [ ! -f "${idx}" ]; then
-    violation "HARD" "docs/onion/kg-read-index.tsv" "REGRA 84 (Índice de leitura do KG em sincronia com os traces): índice AUSENTE — o hook da perna de leitura fica calado para o corpus inteiro. Gere: bash .claude/validation/kg-trace.sh . --emit-index --out docs/onion/kg-read-index.tsv (escreve em temporário e só troca o índice com rc 0; redirecionar com > o esvaziaria antes de um erro)"
+    if [ "${PROJECTION_MODE:-}" = postmerge ]; then
+      # no postmerge o PR não regenera projeção (REGRA 124); restaurar o blob da main ela aceita (achado da 3ª passada)
+      violation "HARD" "docs/onion/kg-read-index.tsv" "REGRA 84 (Índice de leitura do KG em sincronia com os traces): índice AUSENTE — o hook da perna de leitura fica calado para o corpus inteiro. Neste repo a projeção é do escritor pós-merge e o PR não a regenera. Se a main também não tem o índice, a cura é do escritor pós-merge ou de quem opera a main, não deste PR. Se tem, restaure só esse caminho, da raiz do repo (a REGRA 124 aceita o blob igual ao da main): git fetch origin main && git checkout FETCH_HEAD -- docs/onion/kg-read-index.tsv"
+    else
+      violation "HARD" "docs/onion/kg-read-index.tsv" "REGRA 84 (Índice de leitura do KG em sincronia com os traces): índice AUSENTE — o hook da perna de leitura fica calado para o corpus inteiro. CURA: o índice é projeção GERADA; não use --no-verify, gere da raiz do repo e estagie: ${_r84_cmd} ${_r84_atomic}."
+    fi
     return
   fi
   if ! printf '%s\n' "${new_index}" | LC_ALL=C diff -q - "${idx}" >/dev/null 2>&1; then
@@ -2783,7 +2890,20 @@ check_kg_read_index_sync() {
         violation "SOFT" "docs/onion/kg-read-index.tsv" "REGRA 84 (Índice de leitura do KG em sincronia com os traces): [kg-read-index/PATHSPEC-NAO-JULGAVEL] commit com pathspec usa índice TEMPORÁRIO (GIT_INDEX_FILE=${GIT_INDEX_FILE}), e o gerador enumera o corpus por \`git ls-files\` — um \`.kg.yaml\` novo fora do pathspec desaparece e o índice PODE parecer defasado sem estar. ESTA GUARDA NÃO VERIFICOU se há defeito — ela declara que NÃO PODE JULGAR aqui, e isso NÃO é \"sem divergência\". NÃO regenere sob este índice (encurtaria o índice bom): faça um commit ÚNICO, sem pathspec, que é onde o veredito vale."
         return ;;
     esac
-    violation "HARD" "docs/onion/kg-read-index.tsv" "REGRA 84 (Índice de leitura do KG em sincronia com os traces): índice DEFASADO vs os \`trace:\` do corpus — o hook de leitura está cego para os nós que faltam. Regenere: bash .claude/validation/kg-trace.sh . --emit-index --out docs/onion/kg-read-index.tsv (escreve em temporário e só troca o índice com rc 0; redirecionar com > o esvaziaria antes de um erro)"
+    # A CURA VEM PRIMEIRO (SAC-1049, sinal do hub de 2026-12-09): a mensagem já citava o comando, mas no fim, depois
+    # do diagnóstico, e sem dizer que a defasagem não é defeito da mudança de quem commita. O índice defasado chega
+    # por merge (gêmeo, develop) sem nenhum `.kg.yaml` staged, então o auto-fix do pre-commit não dispara, e o time
+    # do hub fugiu pelo --no-verify. Agora a recusa abre pela cura copiável, com o `git add`.
+    if [ "${_diverge}" -eq 1 ]; then
+      # no postmerge o PR não estagia projeção (REGRA 124) e o escritor pós-merge não esvazia o índice (sai rc 3)
+      local _r84_empty=' da raiz do repo e estagie: : > docs/onion/kg-read-index.tsv && git add docs/onion/kg-read-index.tsv'
+      [ "${PROJECTION_MODE:-}" = postmerge ] && _r84_empty=': aqui é ato de quem opera a main, não deste PR (neste regime o PR não regenera projeção, a REGRA 124 barra, e o escritor pós-merge não esvazia o índice)'
+      violation "$(_drift_sev)" "docs/onion/kg-read-index.tsv" "REGRA 84 (Índice de leitura do KG em sincronia com os traces): $(_drift_tag)índice DEFASADO vs os \`trace:\` do corpus: o gerador NÃO achou trace de arquivo nenhum e o índice commitado tem linhas. Os \`trace:\` sumiram ou um grafo ficou ilegível (a REGRA 55 diz qual). Regenerar NÃO cura aqui: o gerador sai rc 3 e deixa o índice intacto. Conserte o grafo; se os traces saíram de propósito, esvazie à mão${_r84_empty}"
+    elif [ "${PROJECTION_MODE:-}" = postmerge ]; then
+      violation "$(_drift_sev)" "docs/onion/kg-read-index.tsv" "REGRA 84 (Índice de leitura do KG em sincronia com os traces): $(_drift_tag)índice DEFASADO vs os \`trace:\` do corpus; não o regenere neste PR."
+    else
+      violation "$(_drift_sev)" "docs/onion/kg-read-index.tsv" "REGRA 84 (Índice de leitura do KG em sincronia com os traces): $(_drift_tag)índice DEFASADO vs os \`trace:\` do corpus. CURA: o índice é projeção GERADA e quase sempre a defasagem não vem da sua mudança (chega por merge ou por outra branch; se a mudança criou, apagou ou renomeou um alvo de \`trace:\`, vem dela, e a cura é a mesma). Não use --no-verify: regenere da raiz do repo e estagie: ${_r84_cmd} ${_r84_atomic}. Sem isso o hook de leitura fica cego para os nós que faltam."
+    fi
   fi
 }
 
@@ -3659,15 +3779,20 @@ _apply_fix_file() {            # $1=arquivo  $2=programa sed -E
 # behavior-over-declaration invertido dentro da própria ferramenta que a prega.
 run_backlog_projection_fix() {
   [ "${IS_DERIVED}" -eq 0 ] || return 0
+  # regime postmerge (SAC-626): o --fix não regenera a projeção no PR; quem a escreve é o escritor na main
+  [ "${PROJECTION_MODE}" = postmerge ] && return 0
   local gen="${SCRIPT_DIR}/kg-backlog-project.sh" out="${REPO_ROOT}/docs/backlog.md"
   [ -f "${gen}" ] && [ -f "${out}" ] || return 0
-  local tmp; tmp="$(mktemp)"
+  # temporário AO LADO do destino e troca por rename, nunca `cp` por cima (2026-11-13): o cp trunca o
+  # backlog e o reescreve, e outra sessão no mesmo checkout lendo nessa janela pega o arquivo pela metade
+  local tmp; tmp="$(mktemp "$(dirname -- "${out}")/.backlog.md.XXXXXX")" || return 0
   # o rc do gerador MANDA: ele agora recusa (exit 2) quando o radar falha, quando um grafo
   # enumerado sumiu do worktree, ou sem iconv. `[ -s ]` sozinho NÃO basta — a saída
   # destrutiva medida na revisão era PLAUSÍVEL (cabeçalho + "nada aberto"), não vazia.
   if bash "${gen}" --markdown > "${tmp}" 2>/dev/null && [ -s "${tmp}" ] \
      && ! diff -q "${out}" "${tmp}" >/dev/null 2>&1; then
-    cp "${tmp}" "${out}"
+    chmod --reference="${out}" "${tmp}" 2>/dev/null || chmod 644 "${tmp}"
+    mv -f "${tmp}" "${out}"
     FIX_LOG+=("docs/backlog.md: projeção regenerada (REGRA 62)")
     FIXED_FILES=$(( FIXED_FILES + 1 ))
   fi
@@ -3687,7 +3812,14 @@ run_inventory_fixes() {
 
   # REGRA 8 — a SSOT é REGENERADA (nunca editada frase-a-frase); materializa a
   # verdade que as frases derivam. inventory.md é isento das reescritas seguintes.
-  bash "${SCRIPT_DIR}/inventory.sh" --markdown > "${REPO_ROOT}/docs/onion/inventory.md" 2>/dev/null || true
+  # regime postmerge (SAC-626): o inventory.md é do escritor pós-merge; as frases abaixo (fonte) seguem reescritas.
+  # Temporário + troca só com rc 0 e saída não vazia: o redirect direto truncava o inventário quando o gerador falhava.
+  if [ "${PROJECTION_MODE}" != postmerge ]; then
+    local _inv_tmp; _inv_tmp="$(mktemp "${REPO_ROOT}/docs/onion/.inventory.md.XXXXXX")" || _inv_tmp=""
+    if [ -n "${_inv_tmp}" ] && bash "${SCRIPT_DIR}/inventory.sh" --markdown > "${_inv_tmp}" 2>/dev/null && [ -s "${_inv_tmp}" ]; then
+      chmod 644 "${_inv_tmp}"; mv -f "${_inv_tmp}" "${REPO_ROOT}/docs/onion/inventory.md"
+    else rm -f "${_inv_tmp}"; fi
+  fi
 
   # Mesmo conjunto de frases canônicas da detecção (REGRA 16). Frases com DUAS
   # contagens reescrevem ambas numa só substituição (o \N preserva o miolo/cauda).
@@ -4227,7 +4359,7 @@ check_kg_view_sync() {
     tmp="$(mktemp)"
     if _gen_into "${tmp}" "${lens}" "${lens}" -- bash "${gen}" "${kg}" --markdown &&
        ! diff -q "${lens}" "${tmp}" >/dev/null 2>&1; then
-      violation "HARD" "${lens}" "[lente/DRIFT] lente desatualizada vs o grafo — regenere: bash .claude/validation/kg-view.sh ${kg#${REPO_ROOT}/} --markdown > ${lens#${REPO_ROOT}/}"
+      violation "$(_drift_sev)" "${lens}" "[lente/DRIFT] $(_drift_tag)lente desatualizada vs o grafo — regenere: bash .claude/validation/kg-view.sh ${kg#${REPO_ROOT}/} --markdown > ${lens#${REPO_ROOT}/}"
     fi
     rm -f "${tmp}"
   done < <(find "${REPO_ROOT}/docs" -name '*.kg.yaml' -type f 2>/dev/null | sort)
@@ -4508,7 +4640,19 @@ ${_decl}"
   # Exclui: nomes do próprio framework (onion-*), do maestro (marcio*), e da convenção de
   # FIXTURE (selftest-*) — senão a guarda deriva os membros-de-teste do members.yaml de um
   # sandbox e se acusa nas próprias fixtures (achado ao rodar: quebrou os testes do outbox-channel).
-  [ -r "${members}" ] && ids="$(awk '/^[[:space:]]*-[[:space:]]*id:[[:space:]]/{v=$0; sub(/^[^:]*:[[:space:]]*/,"",v); sub(/[[:space:]]*#.*$/,"",v); gsub(/^[[:space:]]+|[[:space:]]+$/,"",v); if (v !~ /^onion-/ && v !~ /^marcio/ && v !~ /^selftest-/ && length(v)>=4) print v}' "${members}" 2>/dev/null || true)"
+  # ALIASES (2026-11-27, D_ECOSYSTEM_NAMING_PATTERN_1127, SAC-567): o membro antigo fora do padrão de nomes ganha
+  # `aliases: [..]` em vez de rename, e o alias é nome registrado como o id. Se a guarda lesse só o id, o alias seria
+  # o ponto cego exato que esta regra existe para fechar. Mesmo filtro do id; a forma em fluxo numa linha só é
+  # cobrada pelo members-validate.sh (REGRA 66), porque este leitor é awk.
+  # CLASSE (2026-11-28, SAC-569): só o membro `class: client` (ou SEM classe: o default seguro) entra na varredura; o
+  # `internal` (peça ou serviço do próprio Onion) tem nome público. A leitura é por membro, na linha de 4 espaços; o
+  # members-validate.sh reprova quando a leitura deste awk diverge da do yaml.
+  [ -r "${members}" ] && ids="$(awk 'function keep(v) { return (v !~ /^onion-/ && v !~ /^marcio/ && v !~ /^selftest-/ && length(v)>=4) }
+    function flush(   i) { if (id != "" && cls != "internal") { if (keep(id)) print id; for (i=1;i<=na;i++) if (keep(al[i])) print al[i] } }
+    /^[[:space:]]*-[[:space:]]*id:[[:space:]]/{flush(); v=$0; sub(/^[^:]*:[[:space:]]*/,"",v); sub(/[[:space:]]*#.*$/,"",v); gsub(/^[[:space:]]+|[[:space:]]+$/,"",v); gsub(/["\047]/,"",v); id=v; cls=""; na=0; next}
+    /^    class:[[:space:]]*/{ if (id != "" && cls == "") { v=$0; sub(/^    class:[[:space:]]*/,"",v); sub(/[[:space:]#].*$/,"",v); gsub(/["\047]/,"",v); cls=v }; next }
+    /^[[:space:]]+aliases:[[:space:]]*\[/{v=$0; sub(/^[^\[]*\[/,"",v); sub(/\].*$/,"",v); n=split(v,A,","); for (i=1;i<=n;i++) { a=A[i]; gsub(/^[[:space:]"\047]+|[[:space:]"\047]+$/,"",a); if (a != "") al[++na]=a } }
+    END { flush() }' "${members}" 2>/dev/null || true)"
   # '|| true': num adotante LIMPO (sem members.yaml nem nome comercial) terms+ids são vazios;
   # grep -v não casa nada → exit 1 → sob 'set -euo pipefail' abortaria o LINT INTEIRO. O core
   # nunca vê isso (sempre tem termos), mas todo adotante greenfield veria — achado ao rodar o
@@ -4691,7 +4835,7 @@ check_rules_registry_sync() {
     rm -f "${tmp}"; return
   fi
   if ! diff -q "${doc}" "${tmp}" >/dev/null 2>&1; then
-    violation "HARD" ".claude/validation/lint-rules.md" "registro desatualizado vs docstrings — regenere: bash .claude/validation/rules-registry.sh > .claude/validation/lint-rules.md"
+    violation "$(_drift_sev)" ".claude/validation/lint-rules.md" "$(_drift_tag)registro desatualizado vs docstrings — regenere: bash .claude/validation/rules-registry.sh > .claude/validation/lint-rules.md"
   fi
   rm -f "${tmp}"
 }
@@ -5180,7 +5324,7 @@ check_radar_staleness() {
     violation "SOFT" "${bl}" "REGRA 65: Claude Code mudou de versão desde a última rodada de estratégia (rodada=${pinned_cc}, ${src_label}=${installed_cc}) — adequação não re-medida; rode /meta:radar E3-claude-code-delta"
   fi
   if [ -n "${proc_cc:-}" ] && [ -n "${disk_cc:-}" ] && [ "${proc_cc}" != "${disk_cc}" ]; then
-    violation "SOFT" "${bl}" "REGRA 65: esta sessão roda o Claude Code ${proc_cc} mas o disco já tem ${disk_cc} — picker/hooks/capacidades refletem o PROCESSO; reinicie a sessão (/exit → claude --continue) antes de medir adequação"
+    violation "SOFT" "${bl}" "REGRA 65: esta sessão roda o Claude Code ${proc_cc} mas o disco já tem ${disk_cc} — picker/hooks/capacidades refletem o PROCESSO; reinicie a sessão (anote o id da sessão (/status) ANTES do /exit e retome pelo id exato: bash ops/session-open.sh <nome> --resume <id> (core-only; fora do core, claude --resume <id>), nunca --continue) antes de medir adequação"
   fi
 }
 
@@ -5449,7 +5593,12 @@ check_marketplace_root_sync() {
   [ -n "${out}" ] || return 0
   while IFS=$'\t' read -r sev cls path msg; do
     [ -n "${sev}" ] || continue
-    violation "HARD" "${REPO_ROOT}/${path}" "[marketplace-raiz/${cls}] ${msg}"
+    # só a DEFASAGEM segue o regime das projeções; ausente, gerador quebrado e source-local são HARD sempre
+    if [ "${cls}" = desatualizado ]; then
+      violation "$(_drift_sev)" "${REPO_ROOT}/${path}" "[marketplace-raiz/${cls}] $(_drift_tag)${msg}"
+    else
+      violation "HARD" "${REPO_ROOT}/${path}" "[marketplace-raiz/${cls}] ${msg}"
+    fi
   done <<< "${out}"
 }
 
@@ -5625,8 +5774,13 @@ check_members_registry() {
   local out rc=0
   out=$(bash "${mv}" "${mf}" 2>&1) || rc=$?
   if [ "${rc}" -ne 0 ]; then
-    violation "HARD" "${mf}" "REGRA 66: registro da federação INVÁLIDO (members-validate rc=${rc}): $(printf '%s' "${out}" | tail -2 | tr '\n' ' ' | cut -c1-160)"
+    violation "HARD" "${mf}" "REGRA 66: registro da federação INVÁLIDO (members-validate rc=${rc}): $(printf '%s\n' "${out}" | grep -vF '⚠ aviso:' | tail -2 | tr '\n' ' ' | cut -c1-160)"
   fi
+  # AVISOS do validador (2026-11-27, SAC-567: membro NOVO fora do prefixo do padrão de nomes) saem SOFT, um por linha
+  local _w
+  while IFS= read -r _w; do
+    [ -n "${_w}" ] && violation "SOFT" "${mf}" "REGRA 66: ${_w#*⚠ aviso: }"
+  done < <(printf '%s\n' "${out}" | grep -F '⚠ aviso:' || true)
 }
 
 check_radar_staleness
@@ -6644,6 +6798,10 @@ check_private_repo_cite() {
   if [ -n "${ONLY_PATH}" ]; then
     case "${ONLY_PATH}" in
       *.kg.yaml|*/private-repo-cite-check.sh|*/public-repos.tsv|*/private-repo-cite-baseline.txt|*/lint-artifacts.sh) : ;;
+      # a maquinaria (.claude/) não é dado: um baseline .txt dela não aciona a guarda (o caso P1 do kg_coverage roda o lint
+      # --only num baseline, num sandbox sem git, e a guarda acionada ali somava um HARD de «não rodou» ao valor-base)
+      */.claude/*) return 0 ;;
+      *.csv|*.tsv|*.json|*.jsonl|*.txt|*/data/*) : ;;   # os arquivos de dado (fix/provenance-triage-scrub)
       *) return 0 ;;
     esac
   fi
@@ -6659,15 +6817,259 @@ check_private_repo_cite() {
   if [ "${_hrc}" -ge 2 ] || { [ "${_hrc}" -ne 0 ] && [ -z "${_out}" ]; }; then
     violation "HARD" "${helper}" "${_R}: a guarda NÃO RODOU (rc=${_hrc}: $(head -1 "${_err}" 2>/dev/null)) — isto não é aprovação"
   fi
+  # A LISTA PÚBLICA SÓ VALE CONFERIDA POR TERCEIRO (refutador do #1649: um repo privado ficou como `public` três dias,
+  # conferido pelo gh AUTENTICADO, e levou commit privado para o core). Uma requisição HTTP ANÔNIMA por repo da lista:
+  # não-200 4xx = HARD; rede fora = SOFT NÃO MEDIDO. DEPENDE DE REDE; ONION_OFFLINE=1 pula, e o lint o diz.
+  if [ -z "${ONLY_PATH}" ] || [ "${ONLY_PATH##*/}" = public-repos.tsv ]; then
+    if [ "${ONION_OFFLINE:-0}" = 1 ]; then
+      violation "SOFT" "${REPO_ROOT}/docs/evolution/federation/public-repos.tsv" "${_R}: [LISTA-NAO-RECONFERIDA] ONION_OFFLINE=1 — a lista pública NÃO foi reconferida por HTTP anônimo"
+    else
+      local _v _vrc=0 _k _repo _why
+      if _v="$(LC_ALL=C bash "${helper}" "${REPO_ROOT}" --verify-allowlist 2>&1)"; then _vrc=0; else _vrc=$?; fi
+      while IFS=$'\t' read -r _k _repo _why; do
+        case "${_k}" in
+          LISTA-ERRADA) violation "HARD" "${REPO_ROOT}/docs/evolution/federation/public-repos.tsv" "${_R}: [LISTA-ERRADA] ${_repo}: ${_why}" ;;
+          NAO-MEDIDO) violation "SOFT" "${REPO_ROOT}/docs/evolution/federation/public-repos.tsv" "${_R}: [LISTA-NAO-MEDIDA] ${_repo}: ${_why}" ;;
+        esac
+      done <<< "${_v}"
+      if [ "${_vrc}" -ne 0 ] && ! grep -qE '^(LISTA-ERRADA|NAO-MEDIDO)' <<< "${_v}"; then
+        violation "SOFT" "${REPO_ROOT}/docs/evolution/federation/public-repos.tsv" "${_R}: [LISTA-NAO-MEDIDA] a conferência anônima não rodou (rc=${_vrc})"
+      fi
+    fi
+  fi
   [ "${_err}" = /dev/null ] || rm -f "${_err}"
   return 0
 }
 check_private_repo_cite
 
 # ===========================================================================
+# REGRA 122 — Cor de agente presente, na paleta do Claude Code e igual à da categoria [HARD + SOFT]
+# previne: agente com color: fora da paleta, placeholder, ausente ou trocado — o Claude Code ignora o valor em silêncio
+#   DANO MEDIDO (SAC-409, proposta da curadoria de 2026-11-21, reconferido em 2026-11-22): 38 dos 51 agentes não
+#   batiam a categoria (7 fora da paleta — teal, black, indigo —, 1 sem a chave, 30 com a cor trocada), e o molde
+#   do @agent-creator-specialist vazava o placeholder "[cor da categoria]". A REGRA 102 (Chave de frontmatter de
+#   agente pertence à allowlist (oficiais + as da casa)) confere a chave, não o valor. A SSOT é agent-colors.tsv
+#   (a paleta da doc sub-agents e do binário 2.1.330, mais a cor de cada categoria); o juiz, agent-color-check.sh.
+#   Passivo curado no mesmo PR: ZERO, por isso nasce HARD e sem catraca. No adotante/porta (IS_DERIVED) sai SOFT:
+#   lá o agente e a categoria podem ser autoria do adotante.
+# ===========================================================================
+check_agent_color() {
+  local helper="${SCRIPT_DIR}/agent-color-check.sh"
+  [ -f "${helper}" ] || return 0
+  if [ -n "${ONLY_PATH}" ]; then
+    case "${ONLY_PATH}" in
+      */agents/*.md|*/agent-color*|*/lint-artifacts.sh) : ;;
+      *) return 0 ;;
+    esac
+  fi
+  local _out _hrc=0 _err _flag=""
+  [ "${IS_DERIVED}" -eq 1 ] && _flag="--derived"
+  _err="$(mktemp 2>/dev/null || echo /dev/null)"
+  if _out="$(bash "${helper}" "${REPO_ROOT}" --tsv ${_flag} 2>"${_err}")"; then _hrc=0; else _hrc=$?; fi
+  while IFS=$'\t' read -r _sev _code _path _msg; do
+    [ -n "${_path:-}" ] || continue
+    if [ "${_sev}" = "HARD" ]; then
+      violation "HARD" "${REPO_ROOT}/${_path#./}" "[${_code}] ${_msg}"
+    else
+      violation "SOFT" "${REPO_ROOT}/${_path#./}" "[${_code}] ${_msg}"
+    fi
+  done <<< "${_out}"
+  # helper >=2 ⇒ declarou que NAO pode julgar; rc!=0 sem linha também (morte calada). Nunca aprovação.
+  if [ "${_hrc}" -ge 2 ] || { [ "${_hrc}" -ne 0 ] && [ -z "${_out}" ]; }; then
+    violation "HARD" "${REPO_ROOT}/.claude/validation/agent-color-check.sh" "a guarda NÃO RODOU (rc=${_hrc}: $(head -1 "${_err}" 2>/dev/null)) — a cor dos agentes não foi verificada; isto não é aprovação"
+  fi
+  [ "${_err}" = /dev/null ] || rm -f "${_err}"
+  return 0
+}
+check_agent_color
+
+# ===========================================================================
+# REGRA 123 — Núcleo de princípios é projeção do grafo, teto 15 [HARD]
+# previne: o núcleo sempre carregado (.claude/rules/core-principles.md, sem paths:) editado à mão, divergente do grafo
+#   que é a fonte única, ou inchado acima de 15 linhas.
+#   DANO MEDIDO (SAC-597, 2026-11-29): o índice da memória carregado na sessão corta cada descrição em ~35 caracteres;
+#   o modelo recebia o nome do arquivo, não a regra, e o maestro relembrava regras já dadas (2,9 por dia em 14 dias,
+#   pico de 12 em 25/11). O núcleo cura isso carregando em toda sessão; a guarda impede que ele vire uma segunda
+#   memória, editada à mão e sem fonte. O juiz é o core-principles-project.sh --check (a projeção das rule de impact 5
+#   de docs/onion/graph/memory-mechanisms-2026-11.kg.yaml). Passivo: ZERO, nasce HARD e sem catraca. O grafo não viaja
+#   e a regra só vai ao hub: sem os dois, nada a julgar; no derivado sem o grafo, também não; na fonte, regra sem grafo
+#   é projeção órfã.
+# ===========================================================================
+check_core_principles_projection() {
+  local proj="${SCRIPT_DIR}/core-principles-project.sh"
+  local graph="${REPO_ROOT}/docs/onion/graph/memory-mechanisms-2026-11.kg.yaml"
+  local rule="${CLAUDE_DIR}/rules/core-principles.md"
+  [ -f "${proj}" ] || return 0
+  if [ -n "${ONLY_PATH}" ]; then
+    case "${ONLY_PATH}" in
+      */rules/core-principles.md|*/memory-mechanisms-2026-11.kg.yaml|*/core-principles-project.sh|*/lint-artifacts.sh) : ;;
+      *) return 0 ;;
+    esac
+  fi
+  local _R="REGRA 123 (Núcleo de princípios é projeção do grafo, teto 15)"
+  if [ ! -f "${graph}" ]; then
+    # no derivado (o hub recebe o núcleo para trabalhar como o core; o grafo é do core e não viaja) não há o que julgar
+    [ "${IS_DERIVED}" -eq 1 ] && return 0
+    [ -f "${rule}" ] && violation "HARD" "${rule}" "projeção ÓRFÃ: o núcleo existe sem o grafo ${graph#"${REPO_ROOT}"/} que o gera — restaure o grafo, ou remova a regra"
+    return 0
+  fi
+  local _err _rc=0
+  _err="$(bash "${proj}" --check --graph "${graph}" --out "${rule}" 2>&1 >/dev/null)" || _rc=$?
+  if [ "${_rc}" -eq 1 ]; then
+    violation "HARD" "${rule}" "o núcleo não é a projeção do grafo, ou o grafo fura o contrato (teto 15, ordem, título): $(grep -m1 '^core-principles-project:' <<< "${_err}") — edite o grafo e rode (core-only): bash .claude/validation/core-principles-project.sh --write"
+  elif [ "${_rc}" -ne 0 ]; then
+    violation "HARD" "${proj}" "a guarda NÃO RODOU (rc=${_rc}: $(head -1 <<< "${_err}")) — o núcleo não foi verificado; isto não é aprovação"
+  fi
+  return 0
+}
+check_core_principles_projection
+
+# ===========================================================================
+# REGRA 124 — Projeção gerada não viaja no PR quando o escritor pós-merge está ligado [HARD]
+# previne: PR que carrega projeção gerada no regime postmerge, que traz de volta o conflito e a espera de CI que o
+#   escritor existe para tirar (SAC-626, D_POSTMERGE_WRITER_LIGADO_2026_11).
+# aplica-se: source
+#   DANO MEDIDO (2026-11-30, merge-accel-2026-11): dos 60 últimos merges, 6 de 18 esperas de CI depois de rebase
+#   foram por projeção regenerada diferente, e 41% dos commits da main eram «docs: projeções geradas regeneradas».
+#   No regime postmerge a projeção é escrita UMA vez, na main, pelo escritor; o PR que a commita volta a disputar
+#   a mesma linha com todo outro PR. Só morde no regime postmerge (onion_projection_mode): no `inpr`, que é o de
+#   todo adotante e porta, o PR carrega a projeção como sempre. Passivo: zero, nasce HARD.
+#   O JUIZ: o blob da projeção no HEAD difere do blob na base do PR E do blob na ponta da main. Assim o PR que
+#   ficou para trás (HEAD = base) ou que trouxe a main por merge (HEAD = main) não é acusado: só o que o PR ESCREVEU.
+#   Lentes da REGRA 31 (Lente do grafo: DERIVADA e em paridade com o motor) contam (onion_is_lens); a projeção
+#   PARCIAL (ONION_GENERATED_PARTIAL, com linhas à mão) não conta.
+# ===========================================================================
+check_projection_not_in_pr() {
+  [ "${PROJECTION_MODE}" = postmerge ] || return 0
+  [ "${IS_DERIVED}" -eq 1 ] && return 0
+  command -v git >/dev/null 2>&1 || return 0
+  local lib="${SCRIPT_DIR}/onion-regen-lib.sh"
+  if [ -n "${ONLY_PATH}" ]; then
+    case "${ONLY_PATH}" in */lint-artifacts.sh|*/onion-regen-lib.sh) : ;; *) return 0 ;; esac
+  fi
+  local _R="REGRA 124 (Projeção gerada não viaja no PR quando o escritor pós-merge está ligado)"
+  local branch; branch="$(git -C "${REPO_ROOT}" branch --show-current 2>/dev/null || true)"
+  [ "${branch}" = main ] && return 0        # na main quem escreve a projeção é o próprio escritor
+  local carried _crc=0 f
+  carried="$( . "${lib}" >/dev/null 2>&1; onion_projection_carried "${REPO_ROOT}" )" || _crc=$?
+  if [ "${_crc}" -ne 0 ]; then
+    violation "SOFT" "${lib}" "${_R}: [projeção-no-pr/NAO-JULGOU] sem origin/main ou sem merge-base (rc ${_crc}) — esta guarda NÃO verificou se o PR carrega projeção"
+    return 0
+  fi
+  while IFS= read -r f; do
+    [ -n "${f}" ] || continue
+    violation "HARD" "${REPO_ROOT}/${f}" "${_R}: o PR carrega a projeção gerada ${f}; neste repo quem a escreve é o escritor pós-merge, na main. Devolva a versão da main: git checkout origin/main -- ${f} (e commite), ou rode o ops/pr-finalize.sh, que faz isso. A fonte que a gera fica no PR."
+  done <<< "${carried}"
+  return 0
+}
+check_projection_not_in_pr
+
+# ===========================================================================
+# REGRA 125 — PR de maquinaria traz o carimbo do ciclo com recibos [HARD]
+# previne: frente importante do core que chega ao PR sem ter passado pelo /engineer:cycle — o ciclo contornável
+#   por prosa que a fatia 1 do SAC-707 só mostrava (SAC-709, fase 4; decisão do maestro de 02/12: depois das fatias 1 e
+#   2, o ciclo com recibo é obrigatório para card importante do core).
+# aplica-se: source
+#   ONDE MEDE: o estado do ciclo mora fora do git (.claude/sessions/_cycle/) e o CI não o lê. Por isso o condutor, ao
+#   aceitar o pre-pr, escreve o CARIMBO VERSIONADO docs/evolution/cycle/<CARD>.json (etapas, recibos e a identidade do
+#   código pela normalização da casa, estável sob rebase); a sessão o commita antes do pr-finalize, e esta regra o julga.
+#   SÓ NO CONTEXTO DE PR (GITHUB_EVENT_NAME=pull_request): o CI e o pr-finalize, que roda o lint com esse ambiente.
+#   O pre-commit e o gate do próprio pre-pr não julgam: exigir antes do pre-pr seria circular (o carimbo nasce nele), e
+#   no pre-commit travaria o commit da correção que o rewind pede.
+#   A BASE (SAC-774): CYCLE_BASE (override) → origin/<GITHUB_BASE_REF> (o destino do PR no CI) → origin/main. A base
+#   gravada no carimbo (o pre-pr mediu o code_id com ela) só substitui essa se for origin/<GITHUB_BASE_REF> ou
+#   origin/<branch de integração>, existir no clone e NÃO contiver o pre_pr_head nem o HEAD; e o code_id igual ao
+#   sha256 do vazio reprova. Antes valia qualquer origin/<x>, e origin/<a branch do próprio PR> fazia o carimbo
+#   universal (B2 do refutador do SAC-774). Sem merge-base com a base, tenta a main local; sem nenhuma, rc 3.
+#   É camada de conformidade, não fronteira de segurança: carimbo e .onion-version vêm no próprio PR (§6, limite 12).
+#   O QUE MEDE (engineer-cycle.sh lint-pr): o diff contra a base classificado pelo cycle-classify.sh (a fonte única);
+#   trivial passa pelo caminho leve; importante exige um carimbo do PR com caminho full, todas as etapas até o pre-pr
+#   aceitas, recibo em cada etapa com comando (ciclo novo) e o código do HEAD igual ao do pre-pr (pre_pr_head ancestral:
+#   o delta desde ele só toca carimbo; rebaseada ou fora do clone: a identidade do código). A etapa pr é o próprio
+#   PR em que o CI roda. TRANSIÇÃO COM PRAZO: o PR cujo 1º commit tem DATA DE COMMIT anterior a 2026-12-05 sai SOFT até
+#   2026-12-19 (LEGACY_SOFT_UNTIL); dali em diante tudo é HARD. As duas datas se forjam (GIT_AUTHOR_DATE,
+#   GIT_COMMITTER_DATE, rebase --committer-date-is-author-date): a de commit forjada compra o SOFT até 19/12, o teto é o
+#   prazo. O rebase reescreve a de commit, e o PR legado rebaseado depois do corte vira HARD (aceito: o caminho é o ciclo). O ciclo
+#   legado só vale para card começado antes do corte. Juiz que não leu (HEAD destacado sem GITHUB_HEAD_REF, git falhando)
+#   sai rc 3 e vira SOFT [ciclo/NAO-JULGOU], nunca «fora de escopo».
+#   TETO: o carimbo é arquivo do PR, escrito pelo condutor e editável por quem o commita; a regra torna o atalho visível
+#   no histórico, não impossível. Atalhos nomeados: rebaixar o carimbo à mão para receipt_policy legacy com began_at
+#   antigo tira a exigência de recibo (e passa mesmo depois de 19/12); o carimbo válido de QUALQUER card aprova (não
+#   confere que o card é o do PR; o pr do condutor confere que o PR cita o card); e as projeções do ONION_GENERATED, que
+#   incluem .claude-plugin/marketplace.json e .claude/validation/lint-rules.md, passam como carimbo depois do pre-pr; e,
+#   na cabeça rebaseada (o rebase do fechamento é o caminho normal), linha movida na mesma função ou em arquivo sem contexto de função (JSON, YAML) não muda a identidade do código (-U0); SAC-780.
+# ===========================================================================
+check_cycle_stamp_in_pr() {
+  [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || return 0
+  [ "${IS_DERIVED}" -eq 1 ] && return 0
+  [ -n "${ONLY_PATH}" ] && return 0        # é regra de PR, não de arquivo
+  local judge="${SCRIPT_DIR}/engineer-cycle.sh"
+  [ -f "${judge}" ] || return 0
+  local _R="REGRA 125 (PR de maquinaria traz o carimbo do ciclo com recibos)"
+  local out rc=0 sev path msg
+  out="$(bash "${judge}" lint-pr --repo "${REPO_ROOT}" 2>&1)" || rc=$?
+  [ "${rc}" = 0 ] && return 0
+  if [ "${rc}" != 1 ]; then
+    violation "SOFT" "${judge}" "${_R}: [ciclo/NAO-JULGOU] rc ${rc} — esta guarda NÃO verificou o carimbo: $(printf '%s' "${out}" | head -c 300 | tr '\n' ' ')"
+    return 0
+  fi
+  while IFS=$'\t' read -r sev path msg; do
+    case "${sev}" in HARD|SOFT) violation "${sev}" "${REPO_ROOT}/${path}" "${_R}: ${msg}" ;; esac
+  done <<< "${out}"
+  return 0
+}
+check_cycle_stamp_in_pr
+
+# ===========================================================================
+# REGRA 126 — Mapa vivo do ciclo em sincronia com as fontes da máquina [HARD]
+# previne: a página que explica o ciclo e o task manager (docs/onion/cycle-map.html) afirmando etapa, comando, recusa,
+#   status ou verbo que o motor já não tem: a explicação que envelhece calada ensina o ciclo errado.
+# aplica-se: source
+#   DANO MEDIDO (SAC-821, 05/12): antes da página, responder «o que a etapa X exige e o que vira no card» pedia 4
+#   arquivos para um provedor e 8 para os cinco. A página resolve em um clique, e só vale enquanto for projeção.
+#   O JUIZ: o cycle-map.sh regenerado num temporário e comparado byte a byte com a página (o molde da REGRA 24). As
+#   fontes: o describe-json do engineer-cycle.sh (recusas extraídas da AST), a doutrina do ciclo, o cycle.md, a
+#   description: dos comandos da casa, o cycle-classify.sh, os capabilities.tsv, o tm.sh, os carimbos do ciclo, o
+#   lint-rules.md e a KB onion-guardrails.md. A página está no ONION_GENERATED: o pre-commit, o pr-finalize e o
+#   escritor pós-merge a regeneram; no regime postmerge a defasagem no PR é SOFT (_drift_sev), como as outras
+#   projeções. Passivo: zero, nasce HARD. Sem python3+yaml o gerador sai 3 e a regra não julga (SOFT, declarado).
+# ===========================================================================
+check_cycle_map_sync() {
+  _na_for_role && return 0
+  [ "${IS_DERIVED}" -eq 1 ] && return 0
+  local gen="${SCRIPT_DIR}/cycle-map.sh" page="${REPO_ROOT}/docs/onion/cycle-map.html"
+  [ -f "${gen}" ] || return 0
+  if [ -n "${ONLY_PATH}" ]; then
+    case "${ONLY_PATH}" in
+      */cycle-map.html|*/cycle-map.sh|*/engineer-cycle.sh|*/cycle-classify.sh|*/cycle-doctrine.md|*/engineer/cycle.md|*.capabilities.tsv|*/task-manager/adapters/*.py|*/task-manager/adapters/*.sh|*/task-manager/tm.sh|*/evolution/cycle/*.json|*/lint-rules.md|*/onion-guardrails.md|*/lint-artifacts.sh) : ;;
+      */.claude/commands/*.md) : ;;
+      *) return 0 ;;
+    esac
+  fi
+  local _R="REGRA 126 (Mapa vivo do ciclo em sincronia com as fontes da máquina)"
+  if [ ! -f "${page}" ]; then
+    violation "HARD" "${page}" "${_R}: a página não existe — rode 'bash .claude/validation/cycle-map.sh > docs/onion/cycle-map.html'"
+    return 0
+  fi
+  if ! have_py_yaml; then
+    violation "SOFT" "${gen}" "${_R}: [mapa-do-ciclo/NAO-JULGOU] python3+yaml ausente — a página NÃO foi comparada com as fontes"
+    return 0
+  fi
+  local tmp; tmp="$(mktemp)"
+  if _gen_into "${tmp}" "${page}" "docs/onion/cycle-map.html" -- bash "${gen}" "${REPO_ROOT}" &&
+     ! diff -q "${page}" "${tmp}" >/dev/null 2>&1; then
+    violation "$(_drift_sev)" "${page}" "$(_drift_tag)${_R}: a página diverge das fontes da máquina (etapa, comando, recusa, status, verbo ou carimbo mudou) — regenere: bash .claude/validation/cycle-map.sh > docs/onion/cycle-map.html"
+  fi
+  rm -f "${tmp}"
+  return 0
+}
+check_cycle_map_sync
+
+# ===========================================================================
 # SUMÁRIO FINAL
 # ===========================================================================
 _LINT_SUMMARY_REACHED=1   # daqui para baixo, a saida E veredito (ver o trap no topo)
+if [ "${_LT_ON}" -eq 1 ]; then trap - DEBUG; _lint_timing_report || true; fi   # relatório que falha (stderr cheio) nunca come o sumário
 echo ""
 echo "=== Sumário ==="
 echo "  Violações HARD : ${HARD_COUNT}"

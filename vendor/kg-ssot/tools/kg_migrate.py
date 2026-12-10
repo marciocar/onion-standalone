@@ -4,6 +4,17 @@
   kg_migrate.py plan  --profile PERFIL.yaml [--root DIR] [--exclude GLOB] [--no-default-excludes] [--json] [--out PLANILHA.tsv] [grafo.kg.yaml ...]
   kg_migrate.py apply --profile PERFIL.yaml [--root DIR] [--exclude GLOB] [--no-default-excludes] [grafo.kg.yaml ...]
   kg_migrate.py methods plan|apply [--json] [--confirmed-out ARQ.tsv] [--manifest-out ARQ.tsv] [--root DIR] [--exclude GLOB] [grafo.kg.yaml ...]
+  kg_migrate.py dates plan|apply [--json] [--root DIR] [--exclude GLOB] [--no-default-excludes] [grafo.kg.yaml ...]
+  kg_migrate.py format --to json [--apply] [--json] [--root DIR] [--repo-name NOME] grafo.kg.yaml ...
+
+O dates (4.69) põe aspas duplas em cada data ISO sem aspas (AAAA-MM-DD, com ou sem hora; AAAA e AAAA-MM só onde o
+schema aceita data parcial) nos lugares de data do contrato, casados pelo CAMINHO do schema MUST e SHOULD, nunca só pelo
+nome, pelo texto: só o valor muda. O fluxo, a âncora, o alias, o bloco, o valor que não é data e a data fora de um lugar
+de data (um x_ do adotante, uma aresta) vão ao revisor; o apply roda as conferências do methods.
+
+O format troca o formato do grafo de .kg.yaml para .kg.json pelo parse do
+contrato e reescreve, pelo texto, as pontas de quem o cita (toda string de grafo rastreado que começa pelo caminho
+antigo, também qualificado pelo nome do repositório), com o gate antes e depois; a prosa e o comentário ficam.
 
 O perfil (spec/kg-migrate-profile.schema.json) declara regras em ordem: a primeira cujo when casa decide a ação do nó
 (propor provenance, rebaixar para unverifiable, ou só listar para quem revisa), e o bloco scopes dá verified_scope por
@@ -1468,6 +1479,286 @@ def methods_command(args):
     return 1 if any(not ok for _r, ok, _w, _f in report) else 0
 
 
+DATE_PARTIAL_RE = re.compile(r"[0-9]{4}(?:-[0-9]{2})?")  # o ano e o ano-mês: o int e o texto que o YAML não marca
+TIMESTAMP_TAG = "tag:yaml.org,2002:timestamp"  # a marca do resolvedor implícito do YAML 1.1: o yaml.unquoted-date
+SCOPE_OF_TOP = {"meta": ("meta",), "nodes": ("node",), "edges": ("edge",), "external_edges": ("external_edges",)}
+
+
+def date_paths(*schemas):
+    """Os lugares de data do contrato, lidos dos schemas pelo CAMINHO (fiel por construção): {caminho: parcial}. O
+    caminho começa pelo escopo (meta, node, edge, external_edges, ou a chave do topo) e segue pelos nomes das chaves,
+    sem os índices de lista: ('node', 'verified_at'), ('node', 'x_measurement', 'window', 'from'). Um lugar é de data
+    quando o schema dele (atrás do $ref e dos ramos allOf, anyOf, oneOf, then e else) é um $defs de data, tem format date
+    ou date-time, ou um pattern que começa pelo ano. parcial: o schema aceita o ano sozinho (AAAA) e o ano-mês. A mesma
+    chave fora desse lugar (dentro de um x_ do adotante, numa aresta) não é data."""
+    out = {}
+
+    def resolve(s, root):
+        ref = s.get("$ref")
+        if not (isinstance(ref, str) and ref.startswith("#/")):
+            return None
+        target = root
+        for part in ref[2:].split("/"):
+            target = target.get(part) if isinstance(target, dict) else None
+        return target
+
+    def branches(s, root, depth=0):
+        if not isinstance(s, dict) or depth > 16:
+            return []
+        found = [s]
+        for sub in [resolve(s, root)] + [b for kw in ("allOf", "anyOf", "oneOf")
+                                         for b in (s.get(kw) if isinstance(s.get(kw), list) else ())]:
+            found += branches(sub, root, depth + 1)
+        return found
+
+    def date_kind(s, root):
+        """None (não é data), False (só a data inteira) ou True (aceita o ano e o ano-mês)."""
+        kind = None
+        for b in branches(s, root):
+            pattern, ref = b.get("pattern"), b.get("$ref")
+            if isinstance(pattern, str) and (pattern.startswith("^[0-9]{4}") or pattern.startswith("^(000[1-9]")):
+                try:
+                    partial = re.search(pattern, "2026") is not None
+                except re.error:
+                    partial = False
+                kind = bool(kind) or partial
+            elif b.get("format") in ("date", "date-time") or (
+                    isinstance(ref, str) and ref.startswith("#/$defs/") and "date" in ref.lower()):
+                kind = bool(kind)
+        return kind
+
+    def walk(s, root, path, seen):
+        if not isinstance(s, dict) or len(path) > 10 or (id(s), path) in seen:
+            return
+        seen.add((id(s), path))
+        if path:
+            kind = date_kind(s, root)
+            if kind is not None:
+                out[path] = out.get(path, False) or kind
+        for b in branches(s, root):
+            for kw in ("then", "else"):  # o if é a condição, não o lugar
+                walk(b.get(kw), root, path, seen)
+            props = b.get("properties") if isinstance(b.get("properties"), dict) else {}
+            for name, sub in props.items():
+                if path:
+                    walk(sub, root, path + (name,), seen)
+                elif name in ("nodes", "edges", "external_edges"):
+                    for lb in branches(sub, root):
+                        walk(lb.get("items"), root, SCOPE_OF_TOP[name], seen)
+                else:
+                    walk(sub, root, SCOPE_OF_TOP.get(name, (name,)), seen)
+            if path and isinstance(b.get("items"), dict):
+                walk(b["items"], root, path, seen)
+
+    for schema in schemas:
+        walk(schema, schema, (), set())
+    return out
+
+
+def date_plan(text, places):
+    """[(linha, coluna, fim, chave, valor, ação, motivo, caminho)] de um arquivo, ação em quote ou review, linha e
+    colunas a partir de 0. places é o date_paths(): a chave só é de data no LUGAR em que o schema a define, nunca pelo
+    nome sozinho. quote: o valor ISO sem aspas num lugar de data (AAAA-MM-DD, com ou sem hora; AAAA e AAAA-MM só onde o
+    schema aceita data parcial), num estilo que a edição por texto alcança. review: a data sem aspas fora de um lugar de
+    data (um x_ do adotante, uma aresta) ou como chave; o ano ou ano-mês sob uma chave com nome de data fora do lugar
+    dela, ou onde o lugar pede a data inteira; e, num lugar de data, o valor no estilo de fluxo, com âncora ou alias, num
+    escalar de bloco, ou que não é data."""
+    import yaml
+    root, shared = _shared_nodes(text)
+    lines = text.splitlines()
+    names = {p[-1] for p in places}
+    rows = []
+
+    def row(node, key, action, why, path, value=None):
+        m = node.start_mark
+        rows.append((m.line, m.column, node.end_mark.column, key, node.value if value is None else value, action, why,
+                     path))
+
+    def visit(node, key, path, place, flow, anchored):
+        if isinstance(node, yaml.MappingNode):
+            for k, v in node.value:
+                if isinstance(k, yaml.ScalarNode) and k.style is None and k.tag == TIMESTAMP_TAG:
+                    row(k, key, "review", _("a date used as a key: quote it by hand"), path)
+                name = k.value if isinstance(k, yaml.ScalarNode) else None
+                sub = SCOPE_OF_TOP.get(name, (name,)) if not place else place + (name,)
+                visit(v, name, path + [name], sub, flow or node.flow_style, anchored or id(node) in shared)
+            return
+        if isinstance(node, yaml.SequenceNode):
+            for i, v in enumerate(node.value):
+                visit(v, key, path + [i], place, flow or node.flow_style, anchored or id(node) in shared)
+            return
+        if not isinstance(node, yaml.ScalarNode):
+            return
+        at_date = place in places
+        plain = node.style is None
+        full = plain and node.tag == TIMESTAMP_TAG
+        partial = plain and not full and DATE_PARTIAL_RE.fullmatch(node.value) is not None
+        if not (full or partial):
+            if at_date and node.style in ("|", ">"):
+                row(node, key, "review", _("the date is a block scalar (| or >): edit it by hand"), path)
+            elif at_date and plain and node.tag != "tag:yaml.org,2002:null":
+                row(node, key, "review", _("the value of a date key is not a date"), path)
+            return
+        if not at_date:
+            if full:
+                row(node, key, "review", _("an unquoted date outside a date place of the contract (an x_ field of the "
+                                           "adopter, an edge, another key): edit it by hand"), path)
+            elif key in names:
+                row(node, key, "review", _("a year or a year and month under a key named like a date of the contract, "
+                                           "outside the place where the contract defines it: not edited"), path)
+            return
+        if partial and not places[place]:
+            row(node, key, "review", _("this date place takes a full date (YYYY-MM-DD), not a year or a year and "
+                                       "month"), path)
+            return
+        ln, col, end = node.start_mark.line, node.start_mark.column, node.end_mark.column
+        line = lines[ln] if ln < len(lines) else ""
+        if flow:
+            row(node, key, "review", _("the date is in flow style ({...} or [...]): edit it by hand"), path)
+        elif anchored or id(node) in shared or line[col:col + 1] == "&":
+            row(node, key, "review", _("the date has an anchor (&) or an alias (*)"), path)
+        elif node.end_mark.line != ln or line[col:end] != node.value:
+            row(node, key, "review", _("the date is written in a form the migrator does not edit"), path)
+        else:
+            row(node, key, "quote", None, path)
+
+    visit(root, None, [], (), False, False)
+    return rows
+
+
+def dates_apply_text(text, doc, rows):
+    """(texto novo, motivo): as aspas duplas em volta de cada valor quote, e o motivo se a releitura não for a de antes
+    com só essas datas como texto, ou se o diff tocar outra linha."""
+    import copy
+    todo = [r for r in rows if r[5] == "quote"]
+    lines = text.splitlines(keepends=True)
+    for ln, col, end, _k, value, _a, _w, _p in sorted(todo, key=lambda r: (r[0], r[1]), reverse=True):
+        lines[ln] = lines[ln][:col] + '"' + value + '"' + lines[ln][end:]
+    new = "".join(lines)
+    _t, new_doc, c2 = kg_validate.parse_v1(new)
+    if c2 is not None:
+        return new, _("the edited text does not parse ({code})").format(code=c2)
+    want = copy.deepcopy(doc)
+    for r in todo:
+        target = want
+        for part in r[7][:-1]:
+            target = target[part]
+        target[r[7][-1]] = r[4]  # o mesmo texto, agora entre aspas: string em qualquer leitor
+    if new_doc != want or _has_timestamp_mark(new_doc, {tuple(r[7]) for r in todo}):
+        return new, _("the reread document differs from the old one beyond the quoted dates")
+    edited = {r[0] for r in todo}
+    old_lines, new_lines = text.splitlines(), new.splitlines()
+    if len(old_lines) != len(new_lines) or any(a != b for i, (a, b) in enumerate(zip(old_lines, new_lines))
+                                               if i not in edited):
+        return new, _("the text diff touched a line without a quoted date")
+    return new, None
+
+
+def _has_timestamp_mark(doc, paths):
+    """Algum valor dos caminhos editados ainda é kg_validate.UnquotedDate (a aspa não pegou)?"""
+    for path in paths:
+        value = doc
+        for part in path:
+            value = value[part]
+        if isinstance(value, kg_validate.UnquotedDate):
+            return True
+    return False
+
+
+def dates_command(args):
+    """kg_migrate.py dates plan|apply: as datas ISO sem aspas das chaves de data ganham aspas duplas, pelo texto."""
+    must_schema = json.loads(kg_validate.CONTRACT_MUST.read_text(encoding="utf-8"))
+    should_schema = json.loads(kg_validate.CONTRACT_SHOULD.read_text(encoding="utf-8"))
+    must, should = kg_validate.make_validator(must_schema), kg_validate.make_validator(should_schema)
+    places = date_paths(must_schema, should_schema)
+    applying = args.dcmd == "apply"
+    files = args.graphs or tracked_graphs(args.root, args.exclude, not args.no_default_excludes)
+    unique = {}
+    for f in files:
+        unique.setdefault(pathlib.Path(f).resolve(), f)
+    graphs, files, broken = load_graphs(list(unique.values()), args.root, lenient=not args.graphs)
+    report, all_rows, warned = [], [], {}
+    for g, f in zip(graphs, files):
+        path = pathlib.Path(f).resolve()
+        text = path.read_bytes().decode("utf-8")
+        crlf = "\r\n" in text
+        if (crlf and text.count("\n") != text.count("\r\n")) or "\r" in text.replace("\r\n", ""):
+            report.append((g.rel, False, [_("mixed line endings (\\r\\n with \\n or a lone \\r): normalize first")], 0))
+            continue
+        old = text.replace("\r\n", "\n") if crlf else text
+        _t, doc, _c = kg_validate.parse_v1(old)
+        rows = date_plan(old, places)
+        all_rows.extend((g.rel,) + r for r in rows)
+        before = kg_validate.warning_counts(old, must, should)
+        warned[g.rel] = [before["yaml.unquoted-date"], before["yaml.unquoted-date"]]
+        if not applying or not any(r[5] == "quote" for r in rows):
+            continue
+        new, problem = dates_apply_text(old, doc, rows)
+        fallen = 0
+        if problem is None:
+            b_must, a_must = set(kg_validate.codes(old, must)), set(kg_validate.codes(new, must))
+            if a_must - b_must:
+                problem = _("the file would gain a new MUST code: {codes}").format(
+                    codes=", ".join(sorted(a_must - b_must)))
+        if problem is None:
+            after = kg_validate.warning_counts(new, must, should)
+            grown = after - before
+            if grown:
+                problem = _("the file would gain a SHOULD warning: {codes}").format(codes=", ".join(sorted(grown)))
+            fallen = sum((before - after).values())
+        if problem:
+            report.append((g.rel, False, [problem], 0))
+            continue
+        tmp = path.with_name(path.name + ".kg-migrate.tmp")
+        tmp.write_bytes((new.replace("\n", "\r\n") if crlf else new).encode("utf-8"))
+        try:
+            os.chmod(tmp, path.stat().st_mode & 0o7777)
+        except OSError:
+            pass
+        tmp.replace(path)
+        warned[g.rel][1] = after["yaml.unquoted-date"]
+        report.append((g.rel, True, [], fallen))
+    quotes = [r for r in all_rows if r[6] == "quote"]
+    review = [r for r in all_rows if r[6] == "review"]
+    by_key = collections.Counter(r[4] for r in quotes)
+    files_with = sorted({r[0] for r in quotes})
+    before_n = sum(1 for b, _a in warned.values() if b)
+    after_n = sum(1 for _b, a in warned.values() if a)
+    fallen = sum(x[3] for x in report)
+    if args.json:
+        print(json.dumps({
+            "rows": [{"file": r[0], "line": r[1] + 1, "key": r[4], "value": r[5], "action": r[6], "reason": r[7]}
+                     for r in all_rows],
+            "counts": {"quote": len(quotes), "review": len(review), "files": len(files_with),
+                       "by_key": dict(sorted(by_key.items())),
+                       "unquoted_date_files": {"before": before_n, "after": after_n if applying else None}},
+            "unreadable": [{"file": rel, "code": code} for rel, code in broken],
+            "refused": [{"file": rel, "reasons": why} for rel, ok, why, _fl in report if not ok],
+            "applied": [{"file": rel, "written": ok, "reasons": why, "should_fallen": fl} for rel, ok, why, fl in report]
+            if applying else None}, ensure_ascii=False))
+    else:
+        for r in all_rows:
+            where = f"{r[0]}:{r[1] + 1}"
+            if r[6] == "quote":
+                print(f"{_('QUOTE'):8}  {where}  {r[4]}: {r[5]}")
+            else:
+                print(f"{_('REVIEW'):8}  {where}  {r[4]}: {r[5]!r}  ({r[7]})")
+        for rel, code in broken:
+            print(_("REVIEW").ljust(8) + "  " + rel + "  " + _("graph that does not parse ({code}): left out").format(code=code))
+        for rel, ok, why, _fl in report:
+            print(f"{(_('WRITTEN') if ok else _('REFUSED')):8}  {rel}" + "".join(f"\n    {w}" for w in why))
+        print(_("· by key:"))
+        for k, n in sorted(by_key.items()):
+            print(f"  {n:5d}  {k}")
+        print(_("· {quotes} date(s) to quote in {files} file(s), {review} for the reviewer; yaml.unquoted-date in "
+                "{before} file(s) before{after}{written}").format(
+            quotes=len(quotes), files=len(files_with), review=len(review), before=before_n,
+            after=(_(", {n} after").format(n=after_n) if applying else ""),
+            written=(_("; {n} file(s) written, {fallen} SHOULD warning(s) fewer").format(
+                n=sum(1 for x in report if x[1]), fallen=fallen) if applying else _("; nothing was written (plan)"))))
+    return 1 if any(not ok for _r, ok, _w, _f in report) else 0
+
+
 def load_graphs(files, root, lenient=False):
     """Os grafos lidos. Com lenient (a lista veio do git), o grafo que não parseia volta à parte, para quem revisa."""
     out, broken = [], []
@@ -1519,11 +1810,385 @@ def tracked_graphs(root, exclude=(), defaults=True):
 def broken_input(args, exc):
     """Entrada quebrada (rc 2). No plan --json, o objeto no stdout, que o erro de uso do argparse (rc 2, só no stderr)
     nunca escreve: quem lê a máquina distingue os dois sem casar frase."""
-    if args.cmd in ("plan", "keys", "nest", "methods") and getattr(args, "json", False):
+    if args.cmd in ("plan", "keys", "nest", "methods", "dates", "format") and getattr(args, "json", False):
         print(json.dumps({"error": str(exc), "reason": "broken_input"}, ensure_ascii=False))
     else:
         print(_("BROKEN INPUT  {error}").format(error=exc))
     return 2
+
+
+# ── format: o grafo de .kg.yaml para .kg.json, com as pontas de quem cita ─────────────────────────────────────────────
+
+
+def format_body(doc):
+    """O texto .kg.json de um documento canônico (json_keys). ValueError quando o JSON não representa o valor: NaN,
+    infinito, surrogate solto (UnicodeEncodeError é ValueError)."""
+    body = json.dumps(doc, ensure_ascii=False, indent=1, allow_nan=False) + "\n"
+    body.encode("utf-8")
+    return body
+
+
+def ref_swap(value, renames):
+    """O valor com o caminho trocado quando ele COMEÇA pelo caminho de um grafo convertido (o caminho inteiro, ou
+    seguido de # ou de : com dígito, a forma da ponta externa e da linha do trace), senão None. Caminho no meio da frase,
+    ou seguido de : e texto, é prosa: fica."""
+    if isinstance(value, str):
+        for old, new in renames.items():
+            rest = value[len(old):]
+            if value.startswith(old) and (rest == "" or rest[0] == "#" or (rest[:1] == ":" and rest[1:2].isdigit())):
+                return new + rest
+    return None
+
+
+def trace_line(value, renames):
+    """A ponta com número de linha (caminho:12): a linha é do YAML e não vale no JSON, então o plano a conta."""
+    return isinstance(value, str) and any(value.startswith(old + ":") and ref_swap(value, {old: new}) is not None
+                                          for old, new in renames.items())
+
+
+def _strings(value, path=()):
+    """{caminho no documento: string}, de toda string sob value (valores, não chaves)."""
+    out = {}
+    if isinstance(value, dict):
+        for k, v in value.items():
+            out.update(_strings(v, path + (k,)))
+    elif isinstance(value, list):
+        for i, v in enumerate(value):
+            out.update(_strings(v, path + (i,)))
+    elif isinstance(value, str):
+        out[path] = value
+    return out
+
+
+def swapped(value, renames):
+    """Cópia do documento com toda string que é ponteiro para um grafo convertido trocada (ref_swap)."""
+    if isinstance(value, dict):
+        return {k: swapped(v, renames) for k, v in value.items()}
+    if isinstance(value, list):
+        return [swapped(v, renames) for v in value]
+    new = ref_swap(value, renames)
+    return value if new is None else new
+
+
+def _reparse(text, as_json):
+    _raw, doc, code = kg_validate.parse_v1(kg_validate.JsonText(text) if as_json else text)
+    return None if code or not isinstance(doc, dict) else doc
+
+
+def ref_text(text, as_json, renames, expected):
+    """O texto de quem cita com as pontas trocadas, por texto (os comentários e as aspas ficam): ocorrência por
+    ocorrência do caminho, e cada uma entra só se, sozinha, troca exatamente uma string do documento pelo valor que
+    expected tem ali (a menção em comentário não troca nenhuma; a âncora YAML troca mais de uma). No fim, o documento relido tem de ser igual a expected. Devolve (texto novo, None) ou (None, motivo)."""
+    hits = sorted((m.start(), m.end(), new) for old, new in renames.items() for m in re.finditer(re.escape(old), text))
+
+    def put(spans):
+        out, last = [], 0
+        for start, end, new in spans:
+            out.append(text[last:start] + new)
+            last = end
+        return "".join(out) + text[last:]
+
+    def disjoint(spans):
+        out, last = [], -1
+        for s in spans:
+            if s[0] >= last:
+                out.append(s)
+                last = s[1]
+        return out
+
+    base = _reparse(text, as_json)
+    have, want, keep = _strings(base), _strings(expected), []
+    for span in hits:
+        doc = _reparse(put([span]), as_json)
+        if doc is None:
+            continue
+        got = _strings(doc)
+        if got.keys() != have.keys():
+            continue
+        diff = [p for p in got if got[p] != have[p]]
+        if len(diff) == 1 and got[diff[0]] == want.get(diff[0]):
+            keep.append(span)
+    new = put(disjoint(keep))
+    if _reparse(new, as_json) != expected:
+        return None, _("a pointer to a converted graph is not written as its own plain text (escape, line continuation or YAML anchor)")
+    return new, None
+
+
+def _gate_counts(text, must, should, corpus):
+    """(MUST, SHOULD) do arquivo, sem os códigos yaml.*, que são do perfil YAML e somem com o formato."""
+    keep = lambda counts: collections.Counter({c: n for c, n in counts.items() if not c.startswith("yaml.")})  # noqa: E731
+    return (keep(kg_validate.code_counts(text, must, corpus)),  # o .kg.json chega como JsonText
+            keep(kg_validate.warning_counts(text, must, should, corpus)))
+
+
+def _gate_problem(before, after):
+    grown_must, grown_should = after[0] - before[0], after[1] - before[1]
+    if grown_must:
+        return _("the file would gain a new MUST code: {codes}").format(codes=", ".join(sorted(grown_must)))
+    if grown_should:
+        return _("the file would gain a SHOULD warning: {codes}").format(codes=", ".join(sorted(grown_should)))
+    return None
+
+
+def own_repo_name(root):
+    """O nome deste repositório, como outro grafo o escreve no ponteiro qualificado (<repo>:<caminho>#<id>): o último
+    trecho da URL do remote origin, sem .git; None sem origin."""
+    r = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"], capture_output=True, text=True)
+    name = r.stdout.strip().rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1] if r.returncode == 0 else ""
+    name = name[:-4] if name.endswith(".git") else name
+    return name or None
+
+
+def format_plan(targets, root, repo=None):
+    """O plano do format: {'targets': [...], 'rewrites': {arquivo: (texto novo, pontas)}, 'review': [...]}.
+
+    Cada alvo vira .kg.json pelo parse do contrato (canonical com json_keys), e a ida e volta pelo leitor tem de dar o
+    mesmo documento. Quem cita um alvo (toda string de um grafo rastreado que começa pelo caminho dele, ou por
+    <repo>:<caminho>, com repo o nome deste repositório) é reescrito por texto. Cada arquivo tocado, alvo ou quem cita, passa pelo gate com --corpus antes e depois, sem ganhar código MUST
+    nem aviso SHOULD. O alvo cujo citador não se reescreve, ou que reprovaria no gate, é recusado, e o plano refaz as
+    contas sem ele até nada mais mudar."""
+    root = pathlib.Path(root).resolve()
+    r = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", "*.kg.yaml", "*.kg.json"], capture_output=True)
+    if r.returncode != 0:
+        raise Broken(_("{root} is not a git repository, and no graph was given").format(root=root))
+    names = [n for n in r.stdout.decode("utf-8", "surrogateescape").split("\0") if n and (root / n).is_file()]
+    vendors = kg_validate.find_vendor_dirs(root)
+    texts = {}
+    for n in names:
+        try:
+            texts[n] = (root / n).read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            texts[n] = None
+    rows, docs = {}, {}
+    for t in targets:
+        p = pathlib.Path(t)
+        if not p.name.endswith(".kg.yaml") or not p.is_file():
+            raise Broken(_("not a .kg.yaml file: {file}").format(file=t))
+        try:
+            rel = p.resolve().relative_to(root).as_posix()
+        except ValueError:
+            raise Broken(_("{file} is outside --root {root}").format(file=t, root=root))
+        if rel in rows:
+            continue
+        texts.setdefault(rel, p.read_bytes().decode("utf-8", "surrogateescape"))
+        row = rows[rel] = {"file": rel, "to": rel[: -len(".kg.yaml")] + ".kg.json", "status": "convert",
+                           "reason": None, "cited_by": [], "pointers": 0, "prose": 0, "trace_lines": 0,
+                           "comments": sum(1 for ln in texts[rel].splitlines() if ln.lstrip().startswith("#")),
+                           "other_files": []}
+        _raw, doc, code = kg_validate.parse_v1(texts[rel])
+        tracked = subprocess.run(["git", "-C", str(root), "ls-files", "--error-unmatch", "--", rel],
+                                 capture_output=True).returncode == 0
+        clean = tracked and subprocess.run(["git", "-C", str(root), "diff", "--quiet", "HEAD", "--", rel],
+                                           capture_output=True).returncode == 0
+        if not clean:  # o .kg.yaml sai no apply: só com o git guardando exatamente o que sai
+            row["status"], row["reason"] = "refused", _("the graph is not tracked by git or has uncommitted changes")
+        elif (root / row["to"]).exists():
+            row["status"], row["reason"] = "refused", _("{dest} already exists").format(dest=row["to"])
+        elif kg_validate.in_vendor(rel, vendors):
+            row["status"], row["reason"] = "refused", _("the graph is inside a vendored folder")
+        elif code or not isinstance(doc, dict):
+            row["status"], row["reason"] = "refused", _("graph that does not parse ({code})").format(
+                code=code or "parse.not-a-map")
+        else:
+            try:
+                canon = kg_validate.canonical(doc, json_keys=True)
+                body = format_body(canon)
+            except (TypeError, ValueError) as exc:
+                row["status"], row["reason"] = "refused", _("JSON cannot represent a value: {error}").format(
+                    error=type(exc).__name__)
+            else:
+                if _reparse(body, True) != canon:
+                    row["status"], row["reason"] = "refused", _("the round trip through the reader changes the graph")
+                else:
+                    docs[rel] = canon
+    must = kg_validate.make_validator(json.loads(kg_validate.CONTRACT_MUST.read_text(encoding="utf-8")))
+    should = kg_validate.make_validator(json.loads(kg_validate.CONTRACT_SHOULD.read_text(encoding="utf-8")))
+    before_index = kg_validate.index_texts([(n, t) for n, t in texts.items() if t is not None])
+
+    def forms(old):  # o caminho e, com o nome do repositório, o caminho qualificado
+        new = rows[old]["to"]
+        return {old: new, f"{repo}:{old}": f"{repo}:{new}"} if repo else {old: new}
+
+    def refuse(rel, why):
+        if rows[rel]["status"] == "convert":
+            rows[rel]["status"], rows[rel]["reason"] = "refused", why
+
+    while True:
+        renames = {rel: row["to"] for rel, row in rows.items() if row["status"] == "convert"}
+        if not renames:
+            rewrites, review = {}, []
+            break
+        swaps = {k: v for old in renames for k, v in forms(old).items()}
+        after_index = {renames.get(n, n): ids for n, ids in before_index.items()}
+        rewrites, review, cites, changed = {}, [], {}, False
+        for row in rows.values():
+            row.update(cited_by=[], pointers=0, prose=0, trace_lines=0)
+        for name, text in texts.items():
+            if name in renames:
+                continue
+            literal = text is not None and any(old in text for old in renames)
+            # a barra invertida também entra: escape e continuação de linha escondem o caminho do texto cru
+            if text is None or not (literal or "\\" in text):
+                continue
+            doc = _reparse(text, name.endswith(".json"))
+            if doc is None:  # com o caminho literal ou com barra invertida (a ponta escapada também se esconde aqui)
+                review.append((name, _("graph that does not parse and may cite a converted graph: review by hand")))
+                continue
+            strings = _strings(doc)
+            cited = {old for old in renames for s in strings.values() if ref_swap(s, forms(old)) is not None}
+            for old in renames:
+                rows[old]["prose"] += sum(1 for s in strings.values() if old in s and ref_swap(s, forms(old)) is None)
+            if not cited:
+                continue
+            cites[name] = cited
+            if kg_validate.in_vendor(name, vendors):
+                for old in cited:
+                    refuse(old, _("{file} cites it and is inside a vendored folder").format(file=name))
+                changed = True
+                continue
+            if subprocess.run(["git", "-C", str(root), "diff", "--quiet", "HEAD", "--", name],
+                              capture_output=True).returncode != 0:  # o desfazer restaura pelo git: citador limpo
+                for old in cited:
+                    refuse(old, _("{file} cites it and has uncommitted changes").format(file=name))
+                changed = True
+                continue
+            expected = swapped(doc, swaps)
+            new, why = ref_text(text, name.endswith(".json"), swaps, expected)
+            if why is None:
+                wrap = kg_validate.JsonText if name.endswith(".json") else str
+                why = _gate_problem(_gate_counts(wrap(text), must, should, before_index),
+                                    _gate_counts(wrap(new), must, should, after_index))
+            if why:
+                for old in cited:
+                    refuse(old, _("{file} cites it and cannot be rewritten: {why}").format(file=name, why=why))
+                changed = True
+                continue
+            rewrites[name] = (new, sum(1 for s in strings.values() if ref_swap(s, swaps) is not None))
+            for old in cited:
+                rows[old]["cited_by"].append(name)
+                rows[old]["pointers"] += sum(1 for s in strings.values() if ref_swap(s, forms(old)))
+                rows[old]["trace_lines"] += sum(1 for s in strings.values() if trace_line(s, forms(old)))
+        for rel in renames:
+            body = format_body(swapped(docs[rel], swaps))
+            why = _gate_problem(_gate_counts(texts[rel], must, should, before_index),
+                                _gate_counts(kg_validate.JsonText(body), must, should, after_index))
+            if why:
+                refuse(rel, why)
+                changed = True
+            else:
+                rows[rel]["body"] = body
+        if not changed:
+            break
+    for rel, row in rows.items():
+        if row["status"] != "convert":
+            row.pop("body", None)
+            continue
+        g = subprocess.run(["git", "-C", str(root), "grep", "-l", "-z", "-F", "-e", rel, "--", ".",
+                            ":(exclude)*.kg.yaml", ":(exclude)*.kg.json"], capture_output=True)
+        row["other_files"] = sorted(n for n in g.stdout.decode("utf-8", "surrogateescape").split("\0") if n)
+    return {"targets": list(rows.values()), "rewrites": rewrites, "review": review,
+            "originals": {n: texts[n] for n in list(rewrites) + [r["file"] for r in rows.values()
+                                                                  if r["status"] == "convert"]}}
+
+
+def format_apply(plan, root):
+    """Grava o plano: primeiro todo alvo vai por git mv para o .kg.json (o corpus rastreado já o vê, e o git guarda o
+    .kg.yaml, rastreado e limpo, com os comentários); se um git mv falha, os já feitos voltam e nada mais se grava
+    (Broken, rc 2), para nenhum citador ficar reescrito apontando para um .kg.json que não existe. Depois, o corpo JSON
+    de cada alvo e cada citador reescrito; a escrita que falha desfaz tudo (os citadores voltam ao texto original, os
+    alvos voltam pelo git mv), e o que não voltar é nomeado. Devolve a lista de arquivos gravados."""
+    root = pathlib.Path(root).resolve()
+    git = ["git", "-C", str(root)]
+    targets = [r for r in plan["targets"] if r["status"] == "convert"]
+    # antes de tocar em qualquer coisa: cada citador e cada pasta de destino tem de aceitar escrita
+    blocked = [n for n in plan["rewrites"] if not os.access(root / n, os.W_OK)]
+    blocked += [r["to"] for r in targets if not os.access((root / r["to"]).parent, os.W_OK)]
+    if blocked:
+        raise Broken(_("cannot write {files}, nothing was written").format(files=", ".join(sorted(blocked))))
+    moved, written = [], []
+
+    def undo(error):
+        """Volta o que já foi feito: o texto original de cada citador gravado, e cada alvo movido de volta com o seu
+        YAML. O que não voltar é nomeado, com o comando, no lugar de dizer que nada foi gravado."""
+        stuck = []
+        for name in written:
+            if name in plan["rewrites"]:
+                original = plan["originals"][name].encode("utf-8")
+                try:
+                    if (root / name).read_bytes() != original:  # a que falhou antes de mudar o arquivo fica
+                        (root / name).write_bytes(original)
+                except OSError:
+                    stuck.append(name)
+        for row in reversed(moved):
+            try:
+                (root / row["to"]).write_bytes(plan["originals"][row["file"]].encode("utf-8"))
+            except OSError:
+                pass
+            r = subprocess.run(git + ["mv", "--", row["to"], row["file"]], capture_output=True)
+            if r.returncode != 0:
+                stuck.append(row["to"])
+        if stuck:
+            return Broken(_("{error}; undoing failed for {files}: restore a citer with git checkout HEAD -- <citer>, and a "
+                            "moved graph with git rm --cached <the .kg.json> and git checkout HEAD -- <the .kg.yaml>").format(
+                error=error, files=", ".join(stuck)))
+        return Broken(_("{error}; everything was undone").format(error=error))
+
+    for row in targets:  # todos os git mv antes de qualquer outra escrita
+        r = subprocess.run(git + ["mv", "--", row["file"], row["to"]], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise undo(_("git mv {file} failed: {error}").format(file=row["file"],
+                                                                  error=(r.stderr or r.stdout).strip()))
+        moved.append(row)
+    try:
+        for row in moved:
+            (root / row["to"]).write_bytes(row["body"].encode("utf-8"))
+        for name, (text, _n) in sorted(plan["rewrites"].items()):
+            written.append(name)  # antes da escrita: a que falhar no meio também volta ao original
+            (root / name).write_bytes(text.encode("utf-8"))
+    except OSError as exc:
+        raise undo(_("writing failed: {error}").format(error=exc))
+    return [r["to"] for r in moved] + written
+
+
+def format_command(args):
+    """kg_migrate.py format: o plano (ou, com --apply, a gravação) da troca de formato de .kg.yaml para .kg.json."""
+    plan = format_plan(args.graphs, args.root, args.repo_name or own_repo_name(args.root))
+    written = format_apply(plan, args.root) if args.apply else []
+    refused = [r for r in plan["targets"] if r["status"] != "convert"]
+    if args.json:
+        print(json.dumps({"targets": [{k: v for k, v in r.items() if k != "body"} for r in plan["targets"]],
+                          "rewrites": {n: c for n, (_t, c) in sorted(plan["rewrites"].items())},
+                          "review": [{"file": f, "reason": w} for f, w in plan["review"]],
+                          "written": written}, ensure_ascii=False))
+    else:
+        for r in plan["targets"]:
+            if r["status"] == "convert":
+                print(_("CONVERT").ljust(9) + f"  {r['file']} → {r['to']}")
+                print("    " + _("cited by {graphs} graph(s), {pointers} pointer(s) rewritten; {prose} mention(s) in "
+                              "prose left as they are").format(graphs=len(r["cited_by"]), pointers=r["pointers"],
+                                                               prose=r["prose"]))
+                if r["trace_lines"]:
+                    print("    " + _("{n} trace(s) carry a line number of the YAML file, which does not hold in the JSON "
+                                  "one: review them").format(n=r["trace_lines"]))
+                if r["comments"]:
+                    print("    " + _("{n} comment line(s) of the graph do not go to the JSON (git keeps them in the old "
+                                  "file)").format(n=r["comments"]))
+                if r["other_files"]:
+                    print("    " + _("files outside the graphs that mention it (review by hand): {files}").format(
+                        files=", ".join(r["other_files"])))
+            else:
+                print(_("REFUSED").ljust(9) + f"  {r['file']}")
+                print(f"    {r['reason']}")
+        for name, (_t, n) in sorted(plan["rewrites"].items()):
+            print(_("REWRITE").ljust(9) + "  " + _("{file} ({n} pointer(s))").format(file=name, n=n))
+        for name, why in plan["review"]:
+            print(_("REVIEW").ljust(9) + f"  {name}")
+            print(f"    {why}")
+        print(_("· {converted} graph(s) converted, {refused} refused, {rewritten} citing graph(s) rewritten{tail}").format(
+            converted=len(plan["targets"]) - len(refused), refused=len(refused), rewritten=len(plan["rewrites"]),
+            tail=_("; {n} file(s) written").format(n=len(written)) if args.apply
+            else _("; nothing was written (plan)")))
+    return 1 if args.apply and refused else 0
 
 
 def main(argv=None):
@@ -1535,6 +2200,16 @@ def main(argv=None):
         "  kg_migrate.py keys [--apply] [--json] [--root DIR] [--exclude GLOB] [--no-default-excludes] [graph.kg.yaml ...]\n"
         "  kg_migrate.py nest --map MAP.yaml [--apply] [--json] [--root DIR] [--exclude GLOB] [--no-default-excludes] [graph.kg.yaml ...]\n"
         "  kg_migrate.py methods plan|apply [--json] [--confirmed-out FILE.tsv] [--manifest-out FILE.tsv] [--root DIR] [--exclude GLOB] [--no-default-excludes] [graph.kg.yaml ...]\n"
+        "  kg_migrate.py dates plan|apply [--json] [--root DIR] [--exclude GLOB] [--no-default-excludes] [graph.kg.yaml ...]\n"
+        "  kg_migrate.py format --to json [--apply] [--json] [--root DIR] [--repo-name NAME] graph.kg.yaml ...\n"
+        "\n"
+        "format turns each graph given into a .kg.json through the contract's parse (the round trip through the reader must\n"
+        "give the same document; NaN, infinity or a lone surrogate is refused) and rewrites, by text, every string of a\n"
+        "tracked graph that starts with the old path (external_edges, trace, verified_against, provenance.source): the path\n"
+        "alone, or followed by # or :, also as <repo>:<path> with this repository's name. A path inside prose stays and is counted, and the files outside the graphs that mention\n"
+        "it are listed. Each file touched goes through the gate with the corpus before and after, and may not gain a MUST code\n"
+        "or a SHOULD warning; a graph whose citer cannot be rewritten, or that would fail, is refused. With --apply, the\n"
+        "citers are written, the .kg.json is written and the .kg.yaml leaves (git keeps it).\n"
         "\n"
         "methods swaps the Portuguese alias of the provenance.method class (medição, leitura, juízes, derivado, testemunho)\n"
         "for the canonical English one (measurement, reading, judges, derived, testimony), by text: only the class changes,\n"
@@ -1543,6 +2218,16 @@ def main(argv=None):
         "and a node in flow style, an anchored method or a block scalar goes to the reviewer. apply writes under the same\n"
         "checks as keys and counts the SHOULD warnings that fall; --confirmed-out writes the confirmed nodes touched.\n"
         "apply --manifest-out writes the receipt of each swap written: graph, id, and the method before and after.\n"
+        "\n"
+        "dates (4.69) puts double quotes around each unquoted ISO date (YYYY-MM-DD, with or without a time) in a date place\n"
+        "of the contract: the key where the MUST or SHOULD schema defines a date, matched by its path (meta.baseline,\n"
+        "node verified_at, the window of x_measurement...), never by the name alone; YYYY and YYYY-MM only where the schema\n"
+        "takes a partial date (valid_from). By text: only the value changes, and comments, indentation and the rest of the\n"
+        "line stay. A date in flow style, with an anchor or an alias, a block scalar, a value of a date place that is not a\n"
+        "date, and an unquoted date outside a date place (an x_ field of the adopter, an edge) or used as a key go to the\n"
+        "reviewer, listed and never edited. apply\n"
+        "writes under the same checks as methods, counts the SHOULD warnings that fall and the files with\n"
+        "yaml.unquoted-date before and after; running it again writes nothing.\n"
         "\n"
         "nest (4.21.0) moves the adopter's own x_ keys into a canonical node profile (x_mirror, x_doc_cycle, x_questionnaire),\n"
         "by text, as the map says (spec/kg-migrate-nest.schema.json): each profile field comes from a constant, from an x_ key\n"
@@ -1631,8 +2316,33 @@ def main(argv=None):
         m.add_argument("--no-default-excludes", action="store_true",
                        help=_("does not apply the defaults: {globs}").format(globs=", ".join(DEFAULT_EXCLUDE)))
         m.add_argument("graphs", nargs="*")
+    dt = sub.add_parser("dates", help=_("quotes the unquoted ISO dates of the date keys (4.69)"))
+    dsub = dt.add_subparsers(dest="dcmd", required=True)
+    for name, text in (("plan", _("lists the dates to quote and those for the reviewer without writing anything")),
+                       ("apply", _("writes the quotes, with invariance and gate per file"))):
+        d = dsub.add_parser(name, help=text)
+        d.add_argument("--root", default=".")
+        d.add_argument("--json", action="store_true")
+        d.add_argument("--exclude", action="append", default=[],
+                       help=_("extra glob to leave out of the git list (fnmatch: * crosses /, as in kg_gate.py)"))
+        d.add_argument("--no-default-excludes", action="store_true",
+                       help=_("does not apply the defaults: {globs}").format(globs=", ".join(DEFAULT_EXCLUDE)))
+        d.add_argument("graphs", nargs="*")
+    fm = sub.add_parser("format", help=_("turns .kg.yaml graphs into .kg.json and rewrites the pointers of who cites them"))
+    fm.add_argument("--to", required=True, choices=["json"])
+    fm.add_argument("--apply", action="store_true", help=_("writes the conversion; without it, only the plan"))
+    fm.add_argument("--root", default=".")
+    fm.add_argument("--repo-name", help=_("the name other graphs give this repository in <repo>:<path>#<id> pointers "
+                                          "(default: the last part of the origin remote URL)"))
+    fm.add_argument("--json", action="store_true")
+    fm.add_argument("graphs", nargs="+")
     args = ap.parse_args(argv)
     kg_validate._utf8_stdio()  # no Windows, a saída para arquivo ou pipe seria cp1252 e derrubaria o → do JSON
+    if args.cmd == "format":
+        try:
+            return format_command(args)
+        except Broken as exc:
+            return broken_input(args, exc)
     if args.cmd == "nest":
         try:
             return nest_command(args)
@@ -1641,6 +2351,11 @@ def main(argv=None):
     if args.cmd == "methods":
         try:
             return methods_command(args)
+        except Broken as exc:
+            return broken_input(args, exc)
+    if args.cmd == "dates":
+        try:
+            return dates_command(args)
         except Broken as exc:
             return broken_input(args, exc)
     if args.cmd == "keys":

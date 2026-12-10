@@ -48,6 +48,31 @@
 #    literal e não o acha —, `find … -exec sh -c '…"$1"' _ {}`, python em ARQUIVO, e a remoção do próprio hook ou a
 #    edição do settings.json do adotante passam. O python -c que cita um repo registrado com um verbo de escrita do
 #    git (`subprocess.run(['git','-C',<core>,'commit'])`, `os.chdir(<core>); os.system('git commit')`) FECHA. O heredoc sem terminador que cita push ou merge FECHA (era aviso; no adotante, veto).
+#  · A CONCESSÃO DO DONO (2026-11-29, D_I3_ONE_OWNER_ORCHESTRATED_WRITERS_1129, card SAC-575): o I3 virou «um dono
+#    por repo, com escritores orquestrados». A worktree que o dono de um repo registrado concedeu a ESTE projeto, com
+#    prazo, numa linha do .claude/owner-grants.tsv do checkout principal dele, entra como um `allow` enquanto vale
+#    (lib/adopter-scope.sh, onion_adopter_grants). O checkout principal do dono e o próprio arquivo seguem vetados.
+#    A worktree DIVIDE o repositório com o dono (refs, config, outras worktrees, reflog), então no git o allow do
+#    caminho não basta (1ª passada do refutador: `git -C <wt> update-ref refs/heads/main` e `config core.hooksPath`
+#    passavam): na worktree concedida o juiz deixa só uma LISTA FECHADA de formas de git (lib/adopter-judge.py,
+#    _adv_grant_git_refusal) e veta o resto como repo alheio. A concessão nomeia a branch, e a worktree fora dela (ou
+#    com o .git trocado) deixa de valer (2ª passada: rebase --exec, troca do .git e commit em outra branch passavam).
+#    TETO da concessão: o script em ARQUIVO que o escritor roda segue fora (o teto de sempre); o driver do dono (filter,
+#    diff, merge) com caminho relativo rodaria da raiz da worktree; a config global e o ~/.ssh escritos ANTES da concessão
+#    (card SAC-580); e o comando que mexe no ambiente em outra parte da linha recusa a escrita concedida (falso positivo
+#    declarado: separe o comando).
+#  · A POSSE REGISTRADA (2026-12-07, card SAC-892): a owner_session do members.yaml (de refs/remotes/origin/main do core, a
+#    catraca; nunca a cópia de trabalho nem tag ou branch local de mesmo nome) também concede. A sessão cuja raiz é o local_path de um membro vendorizado com owner_session S escreve nas WORKTREES
+#    dos repos de mesma S (os repos de serviço da sessão de operação da VPS), sem prazo, nas mesmas condições e no mesmo juiz da
+#    concessão por linha: gitdir próprio, branch nomeada (nem main, master nem a integration_branch do alvo), push
+#    amarrado a ela e a forma estrita (git -C <wt> -c core.hooksPath=/dev/null -c core.fsmonitor=false <sub>; cd e
+#    variável barrados). O checkout principal do alvo segue vetado, inclusive o `merge --ff-only`: os serviços rodam
+#    dele (medido em 07/12), e avançá-lo é ato perto de deploy, do maestro. O nome da sessão NÃO chega ao hook (medido no
+#    2.1.337): a dona é a raiz do projeto, declarada pelo harness. Conformidade, não fronteira (lib/adopter-scope.sh,
+#    onion_adopter_owner_grants). TETO: o adotante fora do registro que aponta o próprio .git para a worktree da dona e
+#    roda `git worktree repair` na raiz herda a posse, até o SAC-915 (o git da raiz é julgado pelo cwd). As travas de
+#    concessão viva (config global do git, perfil do shell) ficam permanentes na casa dona. Os demais tetos: a KB
+#    one-owner-orchestrated-writers §6.2.
 #  · Escape = o maestro roda fora da sessão (`!` no prompt). Não há variável de bypass por desenho.
 input=$(cat)
 root="${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null)}"
@@ -55,6 +80,7 @@ here="$(dirname "${BASH_SOURCE[0]}")"
 # shellcheck source=lib/adopter-scope.sh
 . "${here}/lib/adopter-scope.sh"
 onion_adopter_role "$root" >/dev/null || exit 0
+onion_adopter_core_memo "$root"   # o core se resolve uma vez por chamada (SAC-892)
 repos="$(onion_adopter_repos "$root")"
 selftsv="${root%/}/${ONION_ADOPTER_TSV_REL}"
 stamp="${root%/}/.claude/.onion-version"   # o carimbo arma as duas guardas: uma edição no `role:` desarmava tudo
@@ -86,7 +112,7 @@ fi
 [ -d "$hcwd" ] || hcwd=$PWD
 
 deny() {
-  echo "GUARDA-PRETOOLUSE (adotante/repo alheio): $2 — ${1} é um repo registrado e não é este projeto (I3: a sessão do adotante escreve só no próprio repo; o host não protege a main dele). Negado. O que deve mudar no core vai como sinal pelo /meta:co-relay (entrega no inbox dele, sem commit); o resto é da sessão daquele repo, ou do maestro, fora da sessão (\`!\` no prompt)." >&2
+  echo "GUARDA-PRETOOLUSE (adotante/repo alheio): $2 — ${1} é um repo registrado e não é este projeto (I3: um dono por repo; a sessão do adotante escreve fora do próprio repo só numa worktree que o dono concedeu, pelo .claude/owner-grants.tsv dele, com prazo, ou numa worktree de repo cuja owner_session no members.yaml é a da casa dela; o host não protege a main). Negado. O que deve mudar no core vai como sinal pelo /meta:co-relay (entrega no inbox dele, sem commit); o resto é da sessão daquele repo, ou do maestro, fora da sessão (\`!\` no prompt)." >&2
   exit 2
 }
 deny_list() {
@@ -113,10 +139,22 @@ case "$tool" in
     [ -n "$repos" ] || exit 0
     rr="$(realpath -m -- "$root" 2>/dev/null)"
     case "$p" in "$rr"|"$rr"/*) exit 0 ;; esac          # o próprio projeto: o caminho quente, sem git
+    # o .git da worktree concedida (o arquivo que aponta o repositório) não é da concessão: trocá-lo põe o commit no dono;
+    # e, com concessão viva, a config global do git e o perfil do shell também não (entram no git da worktree)
+    _gr="$(onion_adopter_grants "$root" "$repos")"; allows_w="$( { _onion_adopter_tsv "$root" allow; cut -f1 <<< "$_gr"; } | awk 'NF && !seen[$0]++')"
+    while IFS=$'\t' read -r a _b; do
+      [ -n "$a" ] || continue
+      case "$p" in "$a/.git"|"$a/.git/"*) deny "$a" "${tool} em ${fpath} (o .git da worktree concedida)" ;; esac
+    done <<< "$_gr"
+    if [ -n "$_gr" ]; then
+      _hm="$(realpath -m -- "$HOME" 2>/dev/null)"
+      case "$p" in "$_hm/.gitconfig"|"$_hm/.config/git"|"$_hm/.config/git/"*|/etc/gitconfig|"$_hm/.bashrc"|"$_hm/.bash_profile"|"$_hm/.bash_login"|"$_hm/.profile"|"$_hm/.zshrc"|"$_hm/.zshenv"|"$_hm/.zprofile"|"$_hm/.bash_aliases")
+        deny "$p" "${tool} em ${fpath} (a config global do git ou o perfil do shell, com concessão viva)" ;; esac
+    fi
     while IFS= read -r a; do
       [ -n "$a" ] || continue; a="$(realpath -m -- "$a" 2>/dev/null)"
       case "$p" in "$a"|"$a"/*) exit 0 ;; esac
-    done < <(onion_adopter_allows "$root")
+    done <<< "$allows_w"
     c="$(_common "$p")"; [ -n "$c" ] || exit 0
     [ "$c" = "$(_common "$rr")" ] && exit 0               # worktree deste projeto fora da raiz
     while IFS= read -r r; do
@@ -136,7 +174,8 @@ esac
 # `--git-dir`/`GIT_DIR`, ou cita o arquivo da lista. Fora disso o juiz não teria o que ver.
 flat=$(printf '%s' "$cmd" | tr -d "\"'\\\\")
 rr="$(realpath -m -- "$root" 2>/dev/null)"
-allows="$(onion_adopter_allows "$root")"
+grants="$(onion_adopter_grants "$root" "$repos")"   # as worktrees concedidas pelo dono: no git, só a escrita da própria branch
+allows="$( { _onion_adopter_tsv "$root" allow; cut -f1 <<< "$grants"; } | awk 'NF && !seen[$0]++')"
 # o próprio projeto (o registro o lista) e os `allow` não entram no sinal: o nome do próprio repo está em todo comando
 # um awk só: a 1ª redação abria um grep por repo registrado (28 nesta máquina) e custava ~60 ms a mais por comando
 signal=$(RR="$rr" ROOT="$root" ALLOWS="$allows" awk '
@@ -153,6 +192,17 @@ if [ "$hit" = 0 ] && [ -n "$repos" ]; then
 fi
 # apagar ou mover o .claude (o pai do carimbo) derruba as duas guardas: vai ao juiz sem citar o carimbo (B3)
 [ "$hit" = 0 ] && grep -qE '(^|[^[:alnum:]_-])(rm|rmdir|mv|unlink)([^[:alnum:]_-]).*\.claude/?([[:space:];&|)]|$)' <<< "$flat" && hit=1
+# com concessão viva, a config global do git e o perfil do shell também vão ao juiz (4ª passada do refutador)
+[ "$hit" = 0 ] && [ -n "$grants" ] && grep -qE '(\.gitconfig|\.config/git|/etc/gitconfig|\.bashrc|\.bash_profile|\.bash_login|\.profile|\.zshrc|\.zshenv|\.zprofile|\.bash_aliases)([^[:alnum:]_]|$)|config[[:space:]]+(--global|--system)' <<< "$flat" && hit=1
+# a worktree concedida (caminho e nome) também vai ao juiz: sem isto, a lista fechada só valia quando o caminho trazia
+# por acaso o nome do repo do dono (revisão de código do pre-pr, bloqueante 1)
+if [ "$hit" = 0 ] && [ -n "$grants" ]; then
+  while IFS=$'\t' read -r _gw _gb; do
+    [ -n "$_gw" ] || continue
+    grep -qF -- "$_gw" <<< "$flat" && { hit=1; break; }
+    _gn="${_gw##*/}"; [ "${#_gn}" -ge 4 ] && grep -qF -- "$_gn" <<< "$flat" && { hit=1; break; }
+  done <<< "$grants"
+fi
 [ "$hit" = 0 ] && exit 0
 write_verb='(^|[^[:alnum:]_-])(git|rm|rmdir|touch|mkdir|truncate|chmod|chown|chgrp|unlink|shred|tee|cp|mv|install|rsync|scp|ln|sed|dd|eval|xargs)([^[:alnum:]_-]|$)|>'
 
@@ -163,7 +213,7 @@ closed() {  # SEM tokenizador: fecha SÓ o que cita um repo registrado E um verb
 }
 [ "$nopy" = 1 ] && closed "a análise não rodou (python3 ausente ou quebrado, ou JSON do hook ilegível)"
 out=$(ONION_CWD="$hcwd" ONION_MOAT_JUDGE="${here}/lib/adopter-judge.py" ONION_ADOPTER_REPOS="$repos" \
-      ONION_ADOPTER_ALLOWS="$allows" ONION_ADOPTER_SELF_TSV="${selftsv}"$'\n'"${stamp}" onion_invocation_lines "$cmd")
+      ONION_ADOPTER_ALLOWS="$allows" ONION_ADOPTER_GRANTS="$grants" ONION_ADOPTER_CMD="$cmd" ONION_ADOPTER_SELF_TSV="${selftsv}"$'\n'"${stamp}" onion_invocation_lines "$cmd")
 grep -qx '__ONION_MOAT_OK__' <<< "$out" || closed "a análise não chegou ao fim"
 line=$(printf '%s\n' "$out" | grep -m1 '^__ONION_ADOPTER__' || true)
 [ -z "$line" ] && exit 0

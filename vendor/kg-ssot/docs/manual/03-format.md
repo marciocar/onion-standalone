@@ -73,6 +73,8 @@ In the top level, in `meta`, in a node, in an edge, and in an external edge, any
 
 ## Node
 
+One minimal valid graph per `node_type` is in `spec/examples/<node_type>.kg.yaml`, in the full kg-ssot release and in the repository (the vendor's `gate` profile does not carry them).
+
 | Key | Type | Rule |
 |---|---|---|
 | `id` | string | req. `^[A-Za-z][A-Za-z0-9_]*$`, unique in the file |
@@ -91,7 +93,8 @@ In the top level, in `meta`, in a node, in an edge, and in an external edge, any
 | `reverify_on` | string | optional, since v4.8: the event trigger ("on every configuration change", "on each hire") |
 | `retain_for` | duration | optional, since v4.8: how long the evidence must be kept, in the same duration format |
 | `valid_from` | partial date | `YYYY`, `YYYY-MM`, or `YYYY-MM-DD` |
-| `source_tier` | integer | 1 to 10 |
+| `x_valid_from_status` | string | optional, since v4.28 (SHOULD): the date of the fact declared as absent, `unknown` (the fact has a date nobody knows) or `none` (the fact has no date: a rule, a definition, a policy). Never put the date you read a source in `valid_from`: write `unknown` instead. With `valid_from` as well it warns as `integrity.valid-from-status-conflict`, which `kg_gate.py --touched` fails on a touched node; `none` on an `evidence` warns |
+| `source_tier` | integer | 1 to 10: how strong the source is, and 10 is the strongest; 3 or less is weak. A common mistake is to read tier 1 as "primary source": an official vendor table is a high tier (9 or 10), never 1 |
 | `source_kind` | string | |
 | `owner` | string | the role that answers for the node (`cto`, `engineering`), not a person's name: people change, the role stays |
 | `drive_kind` · `evidence_class` | string | |
@@ -106,11 +109,32 @@ In the top level, in `meta`, in a node, in an edge, and in an external edge, any
 |---|---|---|
 | `source` | string | req. Not empty and not a placeholder (`unknown`, `n/a`, `tbd`, `?`...) |
 | `locator` | string | req. Not empty |
-| `method` | string | req. Not empty. SHOULD: `<class>: <detail>`, with the class one of `measurement`, `reading`, `judges`, `derived`, or `testimony` (since v4.21, the Portuguese aliases `medição`, `leitura`, `juízes`, `derivado`, `testemunho` still pass and warn as `form.deprecated.node.provenance.method`; they leave in v5, not before 2027-03-31, and only when the measurement on the first adopter and on its curation repository reaches zero. A value that already fails the form warns only as `form.pattern.node.provenance.method`) |
+| `method` | string | req. Not empty. SHOULD: `<class>: <detail>`, with the class one of `measurement`, `reading`, `judges`, `derived`, or `testimony` (since v4.21, the Portuguese aliases `medição`, `leitura`, `juízes`, `derivado`, `testemunho` still pass and warn as `form.deprecated.node.provenance.method`; they stay warnings in v4, since no v5 is planned (decision of 2026-11-28), and the optional `strict-1` profile fails them on a touched node. A value that already fails the form warns only as `form.pattern.node.provenance.method`). Since v4.23, the subagent rule: what a subagent of the session that writes the graph did belongs to the author, with the class of the act (`measurement` if it measured, `reading` if it read, `judges` if it judged with judges, `derived` if it derived), and `testimony` is for the account of an external party (a person, another session, an adopter); see *Who did it: the subagent rule* below |
 | `locality` | enum | optional. `repo` `web` `host` `pessoa` (person) `privado` (private); a value outside the enum warns. It describes where the copy you read lives, not how the document is classified |
 | `x_*` | any | any other key warns; it does not fail |
 
 `provenance: null` fails. Either the whole object is there, or it is absent.
+
+### Who did it: the subagent rule (v4.23)
+
+The class of `method` says how the author of the graph got to what the node states. A session that writes a graph
+often hands part of the work to subagents (a worker that reads a source, a script that measures). Their act is the
+author's act: the node takes the class of what was done, not `testimony`. `testimony` is for the account of an
+external party, someone outside the session that writes the graph: a person, another session, an adopter. It is
+grammar, not a new rule: no verdict changes.
+
+```yaml
+# a subagent of this session read the norm and quoted the article: the act is reading
+provenance:
+  source: "https://example.org/norm-2024.html"
+  locator: "art. 12, § 3"
+  method: "reading: a subagent of the session read the article and quoted it"
+# the owner of the policy said it in a meeting: that is an external party
+provenance:
+  source: "compliance owner, review meeting of 2026-11-14"
+  locator: "minutes, item 4"
+  method: "testimony: stated by the compliance owner"
+```
 
 ## Edge
 
@@ -156,9 +180,16 @@ is free, and any other key warns. Enum values are codes, in English, whatever th
 | `x_severity` | node | `critical` · `high` · `medium` · `low` · `info` |
 | `x_criterion` | node | one version of a pre-registered criterion (v4.12) |
 | `x_measured_under` | node | the criterion versions a result was measured under (v4.12) |
+| `x_measurement` | node | a measurement as a dated fact that a refuter can redo: metric, window, source, false-positive sample, and who can contest it (v4.31) |
+| `x_decision` | node | a decision of the ledger, on a `decision` node: who decided, the thread it came from, the options left out, and its theme (v4.32) |
+| `x_verification` | node | the check of a delivery by an independent path, on an `evidence` node: method, the other path, the external truth, the gap found and the verdict (v4.33) |
 | `x_confidence` | edge | how sure the link is, from 0 to 1 |
 | `x_provisional` | edge | `true` when the link still waits for a check |
 | `x_classification` | meta | the sensitivity level of the whole graph, one level of the organization's own scheme (v4.20) |
+| `x_dispose_by` · `x_dispose_basis` · `x_hold` | meta | the disposal deadline of the whole graph, its basis, and its suspension (v4.23) |
+| `x_downgrade` | meta | the trail of the level downgrades of the whole graph: from, to, reason, approver, reference, and date (v4.24) |
+| `x_ritual` | node (`rule`, `policy`) | an agent ritual: a recurring obligation that an executor runs and checks, with its calendar (v4.25) |
+| `x_processing_purpose` | meta | the purpose of processing of the data the graph holds, as a pointer to a vocabulary with a pinned version (v4.26) |
 
 ### `x_term`
 
@@ -185,7 +216,7 @@ verified, and when to verify it again.
 | `version` | string | the version of the document (or its hash, when the document has no version) |
 | `verified_at` | *date* | when the synonym was verified against the source |
 | `reverify_every` | duration | the cadence; it needs `verified_at`, and `--due` lists the synonym when it is due |
-| `scope` | map | `level`: `domain` (valid in the whole domain) or `case` (valid in one case only, named in `case`); `jurisdiction`, optional (`BR`, `BR-SP`) |
+| `scope` | map | `level`: `domain` (valid in the whole domain), `case` (valid in one case only, named in `case`), or `condition` (valid only where every condition in `when` holds, v4.27); `jurisdiction`, optional (`BR`, `BR-SP`) |
 | `retired` | boolean | `true` for the old name: a retired synonym still resolves, marked as retired. `kg_vocab.py` reads a value that is not a boolean as retired, and so does a `status` other than `current` |
 | `lang` | string | when it differs from the term's |
 
@@ -242,6 +273,49 @@ The whole example, from the open data dictionary of the Brazilian drug price reg
 A term in force is `confirmed` with the `provenance` of the source it was adopted from, like any other fact. Leave it
 `open` only while the definition is still being negotiated: `kg_vocab.py` resolves an open term the same way, but the
 queue of open nodes (`kg_query --open`) would list a settled definition as pending work.
+
+**A synonym that holds only under a condition (v4.27, SHOULD).** Some synonyms are right only when another field of
+the data says so: `desp.` means `Despacho` in a document whose type is a dispatch, and nowhere else. Give the synonym
+`scope.level: condition` and a `when`, a list that is not empty of conditions `{field, equals}`, which must all hold
+(AND). `field` is the name of a field in your data, in the form of the contract keys (`tipo_doc`, `CO_EAN`); `equals` is
+text that is not empty, compared exactly, without the folding of literals, so quote a number (`equals: "26"`; without
+quotes it is a number in YAML and warns as `form.type`). For OR, write two synonyms with the same literal, one per
+condition. No standard read for this profile puts a structured condition on a label: this is an extension of
+KG-SSOT, in the shape of the `dependsOn` set of a FHIR ConceptMap.
+
+The **issuing body** is a condition with a conventional name, `{field: issuer, equals: <body>}`, not a key of its own:
+the jargon of one body resolves only in the documents it issued. The hierarchical level of the body stays in your own
+vocabulary of bodies (the `equals` can be the `pref` of an `x_term` node of another scheme).
+
+```yaml
+    x_term:
+      pref: "Despacho"
+      labels:
+        - literal: "desp."
+          kind: alt
+          source: "the synonym table of the case"
+          scope:
+            level: condition
+            when:
+              - {field: tipo_doc, equals: despacho}
+        - literal: "ato"
+          kind: alt
+          source: "the synonym table of the case"
+          scope:
+            level: condition
+            when:
+              - {field: issuer, equals: "Municipal Secretariat of Health"}
+              - {field: tipo_doc, equals: portaria}
+```
+
+`kg_vocab.py lookup` resolves a conditional synonym only with the context that makes every condition true, given as
+`--when field=value` (repeatable); without it, the synonym does not resolve. A `when` with `level` `domain` or `case`
+warns as `form.misplaced.node.x_term.labels.scope.when`, and the reader treats that synonym as conditional, so a `when`
+added without changing the `level` never holds in the whole domain. A `case` next to the `when` restricts too: the
+synonym needs that `--case` and every condition. The same `field` twice in one `when` warns as
+`integrity.term-condition-field-duplicate`. A reader from before v4.27 reads `condition` as an unknown level, which
+never resolves, so it fails closed; it still applies a `when` written under `level: domain` everywhere, which is why
+that form warns. A refusal (a term known to be outside the vocabulary) is not part of the profile yet.
 
 ### `x_mirror`, `x_doc_cycle` and `x_questionnaire`
 
@@ -318,6 +392,198 @@ unknown, the other counts by its day in UTC, and a gap of up to one day cannot t
 not exist (February 30) is not compared. The `sha256` against the text or the file, and a
 citation of another graph, are checked by `kg_criterion.py` (chapter 5).
 
+### `x_measurement` (v4.31)
+
+A measurement that only an agent reports is a claim about a run nobody else can see. `x_measurement` turns it into a
+dated fact that a refuter can redo: what was measured, over which window, by running what, how many false positives a
+sample found, and which role can contest it. The rule it was measured under does not move: it is the
+`x_measured_under` of the same node, which cites the `x_criterion` version (v4.12).
+
+| Key | Rule |
+|---|---|
+| `metric` | req. A map: `name` (req., text that is not empty), `unit` (text that is not empty) |
+| `window` | req. A map: `from` and `to` (both req.), each a date or an RFC 3339 date-time with a time zone, the form of `x_criterion.registered_at` |
+| `source` | req. Text that is not empty: the command or the file the refuter runs again |
+| `fp_sample` | A map: `n` (an integer from 1), `false_positives` (an integer from 0), and `method` (text that is not empty), all three required when the sample is there |
+| `contestable_by` | req. Text that is not empty: the role that can contest the measurement, never a person |
+
+```yaml
+  - id: E_GATE_ADHERENCE_1130
+    node_type: evidence
+    plane: DEV
+    status: confirmed
+    impact: 3
+    confidence: 0.8
+    label: "92% of the November PRs ran the gate before the merge."
+    provenance:
+      source: "ops/measure-adherence.sh"
+      locator: "receipt:core/session-1204/adherence.json"
+      method: "measurement: the adherence script over the November PRs"
+      scheme: receipt
+    x_measured_under:
+      measured_at: "2026-12-01"
+      criteria:
+        - criterion: C_ADHERENCE_V1
+          sha256: "7fb806ea1c06b6816ad43681d179143472b3c2a48b69f422c05b08339b48305a"
+    x_measurement:
+      metric: {name: "PRs that ran the gate before the merge", unit: "fraction of PRs"}
+      window: {from: "2026-11-01", to: "2026-11-30"}
+      source: "bash ops/measure-adherence.sh --from 2026-11-01 --to 2026-11-30"
+      fp_sample: {n: 20, false_positives: 1, method: "blind reading of 20 PRs drawn at random"}
+      contestable_by: "pipeline refuter"
+```
+
+Out of form, a key warns as `form.<type>.node.x_measurement.<field>`, like the other node profiles; in `meta`,
+`x_measurement` is not judged, as with `x_criterion` and `x_measured_under`. The reader adds three warnings:
+`integrity.measurement-without-rule` (no `x_measured_under` with at least one criterion: a measurement with no rule
+cited), `integrity.measurement-window-inverted` (`window.from` after `window.to`) and
+`integrity.measurement-fp-exceeds-sample` (more false positives than items in the sample). The window compares like
+the criterion dates above: two date-times as instants in UTC, two dates by the written day (the same day is a
+one-day window, not an inverted one), and with only one date, whose time zone is unknown, a gap of up to one day is
+doubt, and doubt is not reported. A day that does not exist is not compared. The rule a citation points to is checked
+by the criterion warnings; this one only asks that a citation exists.
+
+### `x_decision` (v4.32)
+
+A decision ledger records each decision of the day as a dated node, in one graph per month per repository. What breaks
+a ledger is a rule that changes three times in three days with nothing in the graph saying which decision replaced
+which. `x_decision` gives each decision a stable `theme`, so the reader can see two closed decisions about the same
+rule, plus who decided, where it came from and what was left out. It goes on a `decision` node.
+
+| Key | Rule |
+|---|---|
+| `decided_by` | req. Text that is not empty: the role or the person with the authority to decide |
+| `source_url` | req. Text that is not empty: the thread the decision came from (a chat link, a PR, the minutes). The URL form is not judged |
+| `rejected` | req. A list of texts that are not empty, one option left out per item. It can be empty |
+| `theme` | req. A slug (lowercase letters, digits and hyphens, like `meta.slug`): the stable name of the rule that the decisions of the ledger change over time |
+
+In text that must not be empty, whitespace alone, Unicode included, counts as empty, as in v4.23.
+
+```yaml
+  - id: D_AUTH_TOKEN_TTL_1202
+    node_type: decision
+    plane: DEV
+    status: done
+    impact: 3
+    confidence: 0.8
+    verified_at: "2026-12-02"
+    label: "The access token of acme-pipeline expires in 15 minutes."
+    narrative: "Decided in the thread of the day, after the token leak review."
+    provenance:
+      source: "https://chat.example.com/acme-pipeline/threads/1202"
+      locator: "the message that closed the decision"
+      method: "testimony: the tech lead decided in the thread"
+    x_decision:
+      decided_by: "tech lead of acme-pipeline"
+      source_url: "https://chat.example.com/acme-pipeline/threads/1202"
+      rejected:
+        - "keep the 1-hour token"
+        - "a token with no expiry"
+      theme: auth-token-ttl
+```
+
+There is no field for what a decision replaces: the replacement is the edge `newer SUPERSEDES older`, and the older
+decision goes to `superseded`. Out of form, a key warns as `form.<type>.node.x_decision.<field>` (an item of the list
+as `form.<type>.node.x_decision.rejected.item`), and another key without `x_` inside the profile as
+`form.unknown-key`. On a node that is not a `decision`, `x_decision` warns as `form.misplaced.node.x_decision`, like
+`x_ritual` (v4.25); in `meta` it is not judged, like the other node profiles.
+
+The reader adds one warning, `integrity.decision-theme-without-supersedes`: two `decision` nodes with status `done` in
+the same graph share the same `theme` (compared exactly, and only a theme in slug form) and no path of `SUPERSEDES`
+edges links one to the other, in either direction. The path counts only the `edges` list and is transitive: `A
+SUPERSEDES B` and `B SUPERSEDES C` cover the pair A and C. Two edges into the same node (`B SUPERSEDES A` and `C
+SUPERSEDES A`) do not cover B and C: both replaced A, and neither replaced the other. A `superseded` or `refuted`
+decision, or one that is not `done`, is left out. One warning per pair, placed on the newer node: the one with the
+later `verified_at` when the order is certain (the time-zone rule of the criterion dates above), and otherwise the one
+declared later in `nodes`. Three closed decisions of the same theme with no edge give three pairs and three warnings.
+Declared limits: an edge in `external_edges` does not count, and the reader reads one file, so the same theme in the
+graphs of two months is not compared.
+
+### `x_verification` (v4.33)
+
+A number derived from a query over a data set can be wrong in a way that only another path shows: an item left out, a
+duplicate across tenants, the wrong period. `x_verification` records the check of a delivery by an independent path,
+as a node, so the graph shows which check ran, what it was reconciled against and what it found. It goes on an
+`evidence` node: the check is a fact observed by another path. The delivery it checks is another node (usually a
+`claim`), linked by an edge that leaves the verification.
+
+| Key | Rule |
+|---|---|
+| `method` | req. Text that is not empty: how the check was made |
+| `independent_path` | req. Text that is not empty: the other path, such as another query, another source, or a clean-context verifier that gets only the question and the access, never the answer it checks |
+| `verdict` | req. `confirmed`, `diverged` or `unverifiable` |
+| `external_truth` | Text that is not empty: what the delivery was reconciled against, such as an invoice, the report of the source system, a known total or a sample checked by hand. Absent when there is none |
+| `divergence` | Text that is not empty: the gap found between the delivery and the independent path, with the number and the unit inside the text. Required when the verdict is `diverged` |
+
+In text that must not be empty, whitespace alone, Unicode included, counts as empty, as in v4.23. `external_truth`
+with the verdict `unverifiable` warns as `form.exclusive.node.x_verification`: with an external truth at hand the
+check is `confirmed` or `diverged`, and what kept the comparison from being made goes in `narrative`.
+
+The edge goes from the verification to the delivery, with the types the contract already has: `SUPPORTS` when the
+verdict is `confirmed`, `REFUTES` when it is `diverged`, and `TRACES_TO` when it is `unverifiable`. There is no field
+for the delivery. The later correction is a new delivery with `SUPERSEDES` to the wrong one, which goes to
+`superseded`; until then, when the delivery is in the same graph, the `REFUTES` keeps `integrity.refutes-unreconciled`
+on it. With the delivery in another graph (the `REFUTES` in `external_edges`), nothing asks for the correction: the
+graph of the verification cannot see a `SUPERSEDES` in the other graph, as with any external `REFUTES`. The example
+shows the whole chain, in one graph:
+
+```yaml
+  - id: C_MESSAGING_COST_1204
+    node_type: claim
+    plane: DEV
+    status: superseded
+    impact: 3
+    confidence: 0.8
+    label: "The monthly messaging cost of acme-pipeline in November is 4,200 units."
+  - id: C_MESSAGING_COST_1205
+    node_type: claim
+    plane: DEV
+    status: open
+    impact: 3
+    confidence: 0.8
+    label: "The monthly messaging cost of acme-pipeline in November is 7,100 units, with the missing item."
+  - id: E_COST_CHECK_1204
+    node_type: evidence
+    plane: DEV
+    status: confirmed
+    impact: 3
+    confidence: 0.8
+    label: "An independent check of the November messaging cost."
+    provenance:
+      source: "reports/cost-2026-11.csv"
+      locator: "the total row"
+      method: "measurement: the query of the clean-context verifier"
+    x_verification:
+      method: "another query on the same database, written from the question alone"
+      independent_path: "a clean-context verifier that got only the question and read access"
+      external_truth: "the supplier's November invoice"
+      divergence: "the total differs by 2,900 units: the largest cost item was left out"
+      verdict: diverged
+edges:
+  - from: E_COST_CHECK_1204
+    to: C_MESSAGING_COST_1204
+    edge_type: REFUTES
+  - from: C_MESSAGING_COST_1205
+    to: C_MESSAGING_COST_1204
+    edge_type: SUPERSEDES
+```
+
+Out of form, a key warns as `form.<type>.node.x_verification.<field>`, and another key without `x_` inside the profile
+as `form.unknown-key`. On a node that is not an `evidence`, `x_verification` warns as
+`form.misplaced.node.x_verification`, like `x_decision` (v4.32); in `meta` it is not judged.
+
+The reader adds two warnings, on a live `evidence` (neither `superseded` nor `refuted`) with `x_verification`,
+counting the edges that leave it in `edges` and in `external_edges` (the target is not looked up: a delivery in
+another graph counts): `integrity.verification-without-delivery`, when no `SUPPORTS`, `REFUTES` or `TRACES_TO` leaves
+it, and `integrity.verification-verdict-edge-mismatch`, when the edge contradicts the verdict (`confirmed` with a
+`REFUTES`, `diverged` without a `REFUTES` or with a `SUPPORTS`, `unverifiable` with a `SUPPORTS` or a `REFUTES`). An
+extra `TRACES_TO`, to the rule or to a measurement, does not contradict. One warning per node.
+
+The verification of a measurement (`x_measurement`, v4.31) is the same node, with the edge to the measurement node:
+the refuter named in `contestable_by` runs the `source` again and records the result as an `evidence` with
+`x_verification` that `SUPPORTS` or `REFUTES` the measurement. The rule the measurement was taken under stays in its
+`x_measured_under`.
+
 ### `x_classification` (v4.20)
 
 `meta.x_classification` marks how sensitive the whole graph is: one level, written as a slug (lowercase letters,
@@ -343,6 +609,250 @@ history, where the old version still holds it.
 As an example of mapping, not as the standard: the TLP 2.0 of FIRST names audiences (`clear`, `green`, `amber`,
 `amber-strict`, `red`) for sharing between organizations, and states that it is not a formal classification scheme. An
 organization that uses it writes those names as its `levels`, in that order.
+
+### `x_dispose_by`, `x_dispose_basis` and `x_hold` (v4.23)
+
+The disposal deadline of the whole graph. `x_dispose_by` is the calendar date, `YYYY-MM-DD` and in quotes, by which the
+graph is to be disposed of: a maximum, named as an action, because *retain* means a minimum keep (as in the node's
+`retain_for`). `x_dispose_basis` is the basis of the deadline, in text that is not empty: the law, the contract, or the
+decision. `x_hold` suspends the disposal: a map with `reason` (text that is not empty) and `until` (the date when the
+suspension lapses, because a hold that never ends is a deadline that never comes). Another key inside `x_hold` is free.
+
+```yaml
+meta:
+  id: client-onboarding-2026
+  x_classification: confidential
+  x_dispose_by: "2031-12-31"
+  x_dispose_basis: "service contract, clause 9: delete the client's data five years after the end"
+  x_hold:
+    reason: "preservation request in case 123"
+    until: "2032-06-30"
+```
+
+The contract judges only the form, and only when the key is present: a date outside `YYYY-MM-DD` or off the calendar
+warns as `form.pattern.meta.x_dispose_by`, a number as `form.type.meta.x_dispose_by`, an empty basis (or one of whitespace only, Unicode
+spaces such as NBSP and the ideographic space included) as `form.pattern.meta.x_dispose_basis`, and a hold without `until` as `form.required.meta.x_hold.until`. Each key is
+judged on its own. A date that has already passed is valid. The date coming due never enters the verdict, so the same
+commit cannot pass one day and fail the next: `kg_validate.py --due` lists it (chapter 5). The unit is the graph: on a
+node, the three keys warn as `form.misplaced.node.<key>`, as `x_classification` does. A node that must go earlier than
+the rest goes to a graph of its own.
+
+With `x_dispose_by` in the graph, a node's `retain_for` is a conflict that the owner decides: `retain_for` does not say
+from when it counts, so `--due` lists every node with it as `dispose_conflict` and never computes which one prevails.
+
+#### The disposal procedure
+
+1. **The date opens the procedure; no tool deletes.** `kg_validate.py --due` lists the graph as `DISPOSAL DUE` on the
+   date and after. The owner of the graph decides: dispose of it, renew the deadline with a new basis, or hold it.
+2. **The hold comes first.** A graph with an `x_hold` whose `until` has not passed is listed as `DISPOSAL HELD` and
+   waits. When `until` passes, the hold lapses, and the graph is due again (`hold_expired_on` in the JSON). A hold whose `until`
+   cannot be read does not suspend either, and the entry says so (`hold_unreadable`); a deadline that is not a date shows
+   up as `DISPOSAL UNREADABLE`, because a deadline that is never measured is a deadline that never comes.
+3. **The disposal is a commit.** Remove the file, and every copy of it in the repository (an exported `.kg.json`, a
+   projection, an index), in one reviewed change.
+4. **The record is aggregate.** Record the disposal as one aggregate entry, as the disposal term of archival practice
+   does: how many graphs, the dates of the oldest and the newest, the basis, who decided, and the date. Never a list of
+   the disposed graphs or nodes in the repository: the ids of this format are descriptive (`D_HIRE_ANA_SILVA`), and the
+   list would keep the name that was erased.
+5. **The git history keeps what left the tree.** Removing the file takes it out of the next commits, not out of the
+   history, where the old versions still hold it. Rewriting the history (`git filter-repo`, for example) changes this
+   repository only: it does not reach clones, forks, mirrors, and caches that already have the old commits. The deadline
+   does not replace the first decision: data that must disappear for good is better kept out of a shared repository from
+   the start.
+
+### `x_downgrade` (v4.24)
+
+The trail of the level downgrades of the whole graph. Lowering `x_classification` is an act with a reason, a second
+person, and a record, not a silent edit of the label (the market practice: a sensitivity label lowered with a
+justification, a blocked push bypassed with a reason and an approval). `x_downgrade` is a list, from the oldest entry
+to the newest, one entry for each downgrade:
+
+```yaml
+meta:
+  id: payroll-2026
+  x_classification: internal
+  x_downgrade:
+    - from: restricted
+      to: internal
+      reason: "the 2026 payroll was published in the annual report"
+      approved_by: "dpo@example.org"
+      ref: "https://example.org/acme/kg/pull/42"
+      date: "2026-11-16"
+```
+
+| Key | Form |
+|---|---|
+| `from` · `to` | the level before and the level after, in the slug form of `x_classification` |
+| `reason` | why, in text that is not empty (whitespace only, Unicode spaces included, counts as empty) |
+| `approved_by` | who approved, in text that is not empty; write the e-mail, which the gate compares with the commit author |
+| `ref` | the reference of the approval (the pull request, the ticket, the minutes), in text that is not empty |
+| `date` | the date of the approval, `YYYY-MM-DD` on the calendar, in quotes |
+
+Another key inside an entry is free. A list, and not a map, because a graph can be lowered more than once, and the
+earlier entry is the trail: replacing a map would erase the earlier downgrade from the file. The trail only grows:
+an entry already there is not deleted or edited, and the next one is appended after it.
+
+The contract judges only the form, and only when the key is present: a value that is not a list warns as
+`form.type.meta.x_downgrade`, an empty list as `form.range.meta.x_downgrade`, an entry that is not a map as
+`form.type.meta.x_downgrade.item`, a missing key as `form.required.meta.x_downgrade.<key>` (for example
+`form.required.meta.x_downgrade.approved_by`), and a value out of form as `form.pattern.meta.x_downgrade.<key>` or
+`form.type.meta.x_downgrade.<key>`. Each entry of the trail is judged. On a node, `x_downgrade` is not a profile and
+warns as `form.misplaced.node.x_downgrade`; on an edge, it is a free `x_` key.
+
+The contract does not say when an entry is required: a drop of the level is seen only between two versions of the
+graph, and in the order of the levels, which belongs to the organization's policy and not to the graph. That is the job
+of `kg_gate.py --classification-downgrade` (chapter 5), which compares each graph with the base and asks that the last
+entry record this drop, be appended after the trail of the base, which stays as it was, and name an approver who did
+not change the level.
+
+### `x_processing_purpose` (v4.26)
+
+The purpose of processing of the data the graph holds, as a pointer to a vocabulary with a pinned version. The
+contract carries no catalog of purposes: it judges only the form of the pointer, and the meaning stays in the
+vocabulary, either an external one, such as the DPV (Data Privacy Vocabulary) of the W3C privacy community group, or
+the adopter's own. It is a list, one item for each purpose:
+
+```yaml
+meta:
+  purpose: "the purpose of this graph"          # another key: the purpose of the GRAPH
+  x_processing_purpose:                         # the purpose of PROCESSING the data the graph holds
+    - ref: "https://w3id.org/dpv#ServiceProvision"
+      scheme: dpv
+      release: "https://w3id.org/dpv/2.0"
+    - ref: "docs/vocab/purposes.kg.yaml#T_PURPOSE_CUSTOMER_SUPPORT"
+      scheme: acme
+      label: "customer support"
+```
+
+| Key | Form |
+|---|---|
+| `ref` | required: an absolute `https://` IRI in a simple form (`https://` followed by text with no whitespace), for an external vocabulary, or the `<path>.kg.yaml#<id>` form of `externalRef`, for an `x_term` node of your own vocabulary in the same repository |
+| `scheme` | required: the slug of the vocabulary (lowercase, digits, and hyphen), as in `x_term.scheme`; it takes no dot, so it carries no version |
+| `release` | the `https://` IRI of the dated release of the vocabulary; required when `ref` is an IRI, because the namespace of a vocabulary such as the DPV does not change between versions, and the release is what pins one |
+| `label` | optional: the human text of the purpose, not empty; never personal data or a client's name, because it goes to git |
+
+A vocabulary of purposes shared by several repositories goes by the IRI form: the local form is valid only in the same
+repository, like `externalRef`. Another key without `x_` inside an item warns as `form.unknown-key`. The long name
+avoids the clash with `meta.purpose` (the purpose of the graph) and with `x_ritual.purpose` (the purpose of the
+ritual).
+
+The contract judges only the form, and only when the key is present: a value that is not a list warns as
+`form.type.meta.x_processing_purpose`, an empty list as `form.range.meta.x_processing_purpose`, an item that is not a
+map as `form.type.meta.x_processing_purpose.item`, a missing key as `form.required.meta.x_processing_purpose.<key>`
+(for example `form.required.meta.x_processing_purpose.release` on an IRI without a release), and a value out of form as
+`form.pattern.meta.x_processing_purpose.<key>` or `form.type.meta.x_processing_purpose.<key>`. Only the form of a local
+`ref` is judged: whether the file and the node exist, and whether the node has `x_term`, is not checked. Nor is the IRI
+validated: the host, a backslash, or a control character pass the simple form, and a `label` of invisible characters
+(U+200B, U+0085) passes as text, as in the other profiles. A repeated item does not warn. On a node,
+`x_processing_purpose` is not a profile and warns as `form.misplaced.node.x_processing_purpose`; on an edge, it is a
+free `x_` key. A graph without the key sees nothing new.
+
+### `x_ritual` (v4.25)
+
+An agent ritual is a recurring obligation that an executor runs and checks: every working day at 08:00, each person gets
+the briefing; at each new hire, the agent checks access and an owner. The ritual is a profile on a node type that
+already exists, `rule` (a business rule) or `policy` (a policy that governs rules), never a node type of its own. The
+definition and each run are separate objects, as a CronJob and its Jobs: the node with `x_ritual` is the definition,
+and a run that matters becomes an `evidence` node with a `TRACES_TO` edge to the ritual.
+
+```yaml
+- id: R_MORNING_BRIEFING
+  node_type: rule
+  plane: DEV
+  status: open
+  impact: 3
+  confidence: 0.9
+  label: "Every working day at 08:00 (America/Sao_Paulo), each person gets the briefing by direct message."
+  owner: ops-lead
+  reverify_every: P3D
+  x_ritual:
+    purpose: "no open item, late card or agent promise goes a day without its owner seeing it"
+    kind: deterministic
+    autonomy: notify
+    emits: com.example.ritual.briefing.completed
+    sources:
+      - channel: linear
+      - channel: slack
+        ref: "mentions and open threads of the day before"
+    delivery:
+      - channel: slack
+        to: "direct message to each person"
+    promote: on_failure
+    calendar:
+      rrule: "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=8;BYMINUTE=0;BYSECOND=0"
+      dtstart: "20261116T080000"
+      tz: America/Sao_Paulo
+```
+
+The cadence the contract judges is the one the node already has: `reverify_every` is the longest gap between two runs (`P3D` for a ritual from Monday to Friday, from Friday to Monday),
+which `kg_validate.py --due` already reports, and `reverify_on` is the triggering event (the CloudEvents `type`).
+`owner` is the role that approves a change to the ritual. `verified_at` and `verified_against` move with each run that
+passes: the date of the run and the run it cites.
+
+| Key | Required | Form |
+|---|---|---|
+| `purpose` | yes | what the ritual protects, in text that is not empty; the `label` says what it does |
+| `kind` | yes | `deterministic` (a script measures) or `judgment` (the agent reads and assesses) |
+| `autonomy` | yes | `notify` (only measures and warns) or `act` (acts when the action is safe) |
+| `emits` | yes | the CloudEvents `type` each run emits, with a reverse-DNS prefix (`com.example.ritual.briefing.completed`) |
+| `sources` | no | a list that is not empty of `{channel, ref}`: `channel` a slug, `ref` text |
+| `delivery` | no | a list that is not empty of `{channel, to}`: `channel` a slug, `to` text (the role or the destination) |
+| `promote` | no | which run becomes a node: `on_failure` (the default), `on_change`, or `every_run` |
+| `calendar` | no | `{rrule, dtstart, tz}`, the RFC 5545 recurrence |
+
+The channels have no list of values: they belong to the organization, and adding one does not change the contract.
+Another `x_` key inside the profile, the calendar, or an entry is free; any other key warns as `form.unknown-key`. There
+is no nested `status`: the result of a run lives in the `evidence` node.
+
+With `x_ritual`, a node without `owner` warns as `form.required.node.owner`, and a node with neither `reverify_every`
+nor `reverify_on` warns as `form.required.node.x_ritual.cadence` (`cadence` is a name for the rule, not a key): the
+calendar alone is not enough, because it is not judged yet. On another node type, the profile warns as
+`form.misplaced.node.x_ritual`; on an edge, it is a free `x_` key. A key out of form warns with its path, such as
+`form.enum.node.x_ritual.kind` or `form.pattern.node.x_ritual.sources.channel`.
+
+**The calendar.** `rrule` is the value of an RFC 5545 RRULE, without the `RRULE:` prefix, `dtstart` is its first
+instance, and `tz` is the IANA time zone, so the two lines go to iCalendar as they are:
+
+```text
+DTSTART;TZID=America/Sao_Paulo:20261116T080000
+RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=8;BYMINUTE=0;BYSECOND=0
+```
+
+The profile accepts a strict subset of the RFC, never a superset, so everything that passes is valid RFC 5545:
+
+- `rrule` in uppercase, `FREQ` first and once, each other part `NAME=VALUE` with one of the 14 names of the grammar
+  and no part repeated, never `COUNT` with `UNTIL`, `COUNT` and `INTERVAL` positive, the values in the ranges of the
+  grammar, and the rules between parts of the RFC prose: a numbered `BYDAY` only in `MONTHLY` or `YEARLY` (and not
+  with `BYWEEKNO`), `BYMONTHDAY` not in `WEEKLY`, `BYYEARDAY` not in `DAILY`, `WEEKLY`, or `MONTHLY`, `BYWEEKNO` only
+  in `YEARLY`, `BYSETPOS` only with another `BYxxx` part. `UNTIL` is a date-time, in UTC when `dtstart` is in UTC or
+  has a `tz`, and local when `dtstart` floats. Every rule warns as `form.pattern.node.x_ritual.calendar.rrule`.
+- `dtstart` is a date-time in the basic form of RFC 5545 (`20261116T080000`, on the calendar, from year 0001: the
+  year 0000, which the RFC grammar allows, warns, as in every date of the contract), not the extended form of RFC 3339: local with `tz`, or in UTC (`20261116T110000Z`) without it. Out of form it warns as
+  `form.pattern.node.x_ritual.calendar.dtstart`; `tz` with a UTC time, as `form.exclusive.node.x_ritual.calendar`; a
+  local time without `tz`, which would float with the machine that reads it, as
+  `form.required.node.x_ritual.calendar.tz`.
+- `tz` has the form of a name in the IANA time zone database (`America/Sao_Paulo`, `Etc/UTC`): parts of 1 to 14
+  ASCII letters, digits, `.`, `-`, `_`, or `+`, separated by `/`, each starting with a letter or `_` (as every name in
+  the database does, which also rules out `-`, `.`, `..`, and an offset such as `+0300`), and never `Etc/Unknown`. Out
+  of form it warns as `form.pattern.node.x_ritual.calendar.tz`. Whether the name exists in the database is not judged:
+  it depends on the machine (Windows has no database, and the system one changes version), and the same commit would
+  pass in one place and fail in another. So a name with the right form that is not in the database, such as `UTC-3`,
+  `GMT+3`, or `EST5`, passes.
+
+The calendar is judged only by its form. The contract does not expand the occurrences, compute the next run, check that
+`dtstart` is in step with the rule, or read `RDATE`, `EXDATE`, or the RFC 7529 extensions (`RSCALE`, `SKIP`): the next
+run is derived by whoever shows it, never written into the graph. The patterns in the schema are generated from a table
+of the grammar, with no lookahead, so every reader that passes the suite reads them the same way.
+
+**A run.** The executor emits one CloudEvents per run, with the `type` of `emits` and the `subject` set to the ritual
+(`<meta.id>#<node id>`), the shape of "Recording an external event" below. Not every run becomes a node: `promote`
+says which one does. A promoted run is an `evidence` node with `x_event`, its `x_outcome` (`pass`, `fail`, or `error`,
+recommended and not judged), and a `TRACES_TO` edge to the ritual. Do not record a failed run with `REFUTES` on the
+ritual: a day's failure says the obligation was not met that day, not that the rule is false.
+
+**The rhythm report.** `kg_validate.py --rituals` (chapter 5, since 4.55.0) reads the runs, from the graph and from the
+executor's run log, and lists per owner the ritual with an open failure, never run, late, by event only, or on time.
+The run log is the same CloudEvents, one line per run, with the result in the `kgssotoutcome` extension.
 
 ## Recording an external event (recommended shape, not normative)
 
@@ -828,12 +1338,24 @@ The schema cannot express these rules, and every reader must apply them:
 | the external end exists (only with the corpus) | MUST | `integrity.dangling-external` |
 | a PROD node backed only by testimony | SHOULD | `integrity.testimony-in-prod` |
 | `verified_at` earlier than `valid_from` | SHOULD | `integrity.verified-before-fact` |
+| an `evidence` with `impact` 4 or more and `provenance.locality: web`, without `valid_from` and without `x_valid_from_status` (since v4.28) | SHOULD | `integrity.web-evidence-without-valid-from` |
+| `x_valid_from_status` (`unknown` or `none`) together with `valid_from` (since v4.28) | SHOULD | `integrity.valid-from-status-conflict` |
+| `x_valid_from_status: none` on an `evidence` (since v4.28) | SHOULD | `integrity.valid-from-status-none-on-evidence` |
+| a pending `question` (not `done`, `superseded` or `refuted`) that a settled node `SUPERSEDES`, or that a `done` `decision` `SUPPORTS` or `TRACES_TO`, in the `edges` list (since v4.29) | SHOULD | `integrity.answered-question-open` |
+| a `trace` with text that is not a path (judged before `#`, `:` or `?`, so `x.sh:257,330` is a path), a URL, a node (`kg-node://`) or a list of them: a command (a pipe, a backtick or `$(` before the first `#` of a piece that is not a URL, or `grep`, `rg`, `bash`, `python`, `curl`, `jq`, `sed`, `awk`, `WebFetch`, `WebSearch` between spaces) or prose (since v4.29) | SHOULD | `integrity.trace-not-a-path` |
+| a `SUPPORTS` edge in the `edges` list from an assertion (`claim`, `decision`, `rule` or `policy`) to an `evidence` of the same graph: the inverted arrow, since the evidence supports the assertion (since v4.30) | SHOULD | `integrity.inverted-supports` |
 | a live `decision` with no `trace`, no `provenance`, and no outgoing `TRACES_TO` | SHOULD | `integrity.untraced-decision` |
-| a node that receives `REFUTES` and stays live (neither `superseded` nor `refuted`; a `done` `question` is already answered) | SHOULD (MUST later) | `integrity.refutes-unreconciled` |
+| a node that receives `REFUTES` and stays live (neither `superseded` nor `refuted`; a `done` `question` is already answered) | SHOULD | `integrity.refutes-unreconciled` |
 | a cited criterion, or an `amends`, that is not a node of this graph with `x_criterion` | SHOULD | `integrity.criterion-unknown` |
 | an amendment that points to a version of another criterion (another `x_criterion.id`), or whose chain of `amends` comes back to itself | SHOULD | `integrity.criterion-amends-mismatch` |
 | a cited `sha256` that is not the one of the cited version | SHOULD | `integrity.criterion-sha-mismatch` |
 | measured in the same `round` as the cited version, or before it was registered (see below) | SHOULD | `integrity.measured-post-hoc` |
 | the dates cannot tell whether the result came before or after the cited version | SHOULD | `integrity.measured-order-unknown` |
+| a node with `x_measurement` and no `x_measured_under` with at least one criterion (since v4.31) | SHOULD | `integrity.measurement-without-rule` |
+| `x_measurement.window.from` after `window.to`, when the order is certain (since v4.31) | SHOULD | `integrity.measurement-window-inverted` |
+| `x_measurement.fp_sample.false_positives` greater than `fp_sample.n` (since v4.31) | SHOULD | `integrity.measurement-fp-exceeds-sample` |
+| two `decision` nodes `done` with the same `x_decision.theme` and no path of `SUPERSEDES` between them (since v4.32) | SHOULD | `integrity.decision-theme-without-supersedes` |
+| a live `evidence` with `x_verification` from which no `SUPPORTS`, `REFUTES` or `TRACES_TO` leaves (since v4.33) | SHOULD | `integrity.verification-without-delivery` |
+| a live `evidence` with `x_verification` whose edge contradicts the verdict (since v4.33) | SHOULD | `integrity.verification-verdict-edge-mismatch` |
 
 An external edge counts as a link: a node linked only by one is not an orphan.

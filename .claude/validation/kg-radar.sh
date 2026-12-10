@@ -148,6 +148,145 @@ fi
     '             --freshness-tsv|--open-tsv|--weights-tsv|--status-tsv|--schema|--triples|--validade|--doorbell' >&2
   exit 2; }
 
+# ══ LEITURA POR FORMATO: .kg.json ENTRA PELO MESMO PARSER (2026-11-22) ═══════════════════════════
+# A kg-ssot 4.56.0 trouxe `kg_migrate.py format --to json`, e o contrato aceita o grafo em JSON
+# (`as_source`: todo nome que termina em `.json`, sensível a maiúsculas). Este radar lê YAML por
+# LINHA, e um .kg.json saía com "nenhum nó encontrado" e rc 1: o grafo correto reprovava, e a casa
+# perdia o radar no primeiro grafo migrado (sinal do hub, 2026-11-21; reproduzido aqui).
+# A CURA É NO PONTO DE LEITURA, e não um segundo awk: o JSON é lido pelo `json` da biblioteca
+# padrão e reescrito como YAML de BLOCO na gramática que o awk abaixo já lê (lista com traço
+# indentado, campo do nó na coluna do `id:`, todo texto entre aspas duplas sem escape, que o `trim`
+# do awk devolve cru). O arquivo traduzido é entrada DESTE awk, não YAML para outro leitor. Daí em
+# diante é o MESMO awk, com as MESMAS guardas: um formato, um veredito. Duas ordens são impostas,
+# porque o awk depende delas e o mapa do JSON não tem ordem: `id` abre o item de `nodes` e `from`
+# abre o item de `edges`.
+# TETO DECLARADO: o texto livre (label, verified_against) aparece CRU nos dois, e o escape que o
+# .kg.yaml escreveu à mão (\" entre aspas duplas, '' entre simples) não volta do JSON, que guarda só
+# o valor: nesses campos a saída mostra o valor, e o .kg.yaml mostrava a grafia. Veredito e colunas
+# estruturadas (id, tipo, plano, status, pesos, datas) e o rc são iguais, medidos nos 75 grafos de
+# docs/onion/graph convertidos pelo kg_migrate, em 15 modos. E a LINHA citada numa acusação (chave
+# repetida, "linhas 8 e 13") é a do arquivo traduzido, que o usuário não vê: o id e o campo é que valem.
+# Valor ANINHADO além do campo do nó vai em flow numa linha, e meta vem antes de nodes e edges: ver o
+# comentário de flow() abaixo. null vira campo vazio, como no .kg.yaml.
+# FAIL-CLOSED com rc 2 (erro de arquivo, nunca veredito): python3 ausente, sintaxe fora da RFC 8259,
+# NaN/Infinity, CHAVE REPETIDA e raiz que não é objeto. A chave repetida num campo de NÓ o YAML deste
+# radar acusa no --integrity; no JSON ela não sobrevive à tradução (o mapa guarda uma só), e o perfil JSON do
+# contrato a recusa como parse.duplicate-key, então aqui ela para a leitura com o nome do código.
+# O que o radar NÃO julga no .kg.yaml ele também não julga no .kg.json: faixa de número (I-JSON) e
+# profundidade são do contrato (kg-contract-check.sh), nos dois formatos.
+# O nome original segue em `arq` (o sufixo .proposal.kg.json liga o modo proposta), e o leitor do
+# contrato no --due recebe o arquivo ORIGINAL, que ele lê em JSON por conta própria.
+READ_FILE="$FILE"
+case "$FILE" in *.json)
+  command -v python3 >/dev/null 2>&1 || { printf 'kg-radar: %s é .kg.json e python3 está ausente: sem leitor de JSON, não opino (fail-closed).\n' "$FILE" >&2; exit 2; }
+  _json_tmp="$(mktemp -d)"; trap 'rm -rf "${_json_tmp}"' EXIT
+  _json_rc=0
+  python3 -I -B -c '
+import json, re, sys
+src, out = sys.argv[1], sys.argv[2]
+def die(code, msg):
+    sys.stderr.write("kg-radar: %s ilegível como .kg.json (%s): %s\n" % (src, code, msg))
+    sys.exit(2)
+try:
+    text = open(src, encoding="utf-8").read()
+except (OSError, UnicodeDecodeError) as exc:
+    die("parse.yaml-error", "leitura falhou: %s" % exc)
+if text.startswith("﻿"):
+    text = text[1:]
+if not text.strip(" \t\n\r"):
+    die("parse.empty-document", "arquivo vazio")
+dups = []
+def pairs(items):
+    obj = {}
+    for k, v in items:
+        if k in obj:
+            dups.append(k)
+        obj[k] = v
+    return obj
+def no_const(name):
+    raise ValueError("%s não é JSON (RFC 8259)" % name)
+try:
+    doc = json.loads(text, object_pairs_hook=pairs, parse_constant=no_const)
+except (ValueError, RecursionError) as exc:
+    die("parse.yaml-error", str(exc)[:200])
+if dups:
+    die("parse.duplicate-key", "chave repetida: %s" % ", ".join(sorted(set(map(str, dups))))[:200])
+if not isinstance(doc, dict):
+    die("parse.root-not-mapping", "a raiz não é objeto")
+BARE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
+def key(k):
+    return k if BARE.match(k) else json.dumps(k, ensure_ascii=False)
+def scalar(v):
+    if v is None:
+        # VAZIO, nunca a palavra null: no .kg.yaml o null escrito é `campo:` sem valor, e o awk lê vazio como
+        # ausente. Com "null" o awk lia o texto: layer null reprovava e trace null valia como proveniência.
+        return ""
+    if v is True:
+        return "true"
+    if v is False:
+        return "false"
+    if isinstance(v, str):
+        # O awk não lê escape: o trim tira UMA aspa de cada ponta e devolve o miolo cru. Então o texto vai
+        # entre aspas duplas SEM escapar, e o radar vê o valor do JSON. Só o caractere de controle (a quebra
+        # de linha partiria a linha do awk) sai no escape do JSON.
+        if any(ord(c) < 32 or ord(c) == 127 for c in v):
+            return json.dumps(v, ensure_ascii=False)
+        return chr(34) + v + chr(34)
+    return json.dumps(v)
+def first(d, k):
+    if isinstance(d, dict) and k in d:
+        return dict([(k, d[k])] + [(a, b) for a, b in d.items() if a != k])
+    return d
+lines = []
+def flow(v):
+    # Valor ANINHADO além do campo do nó vai em estilo flow numa linha só (JSON é YAML flow válido). O awk lê
+    # status:, trace:, impact: em QUALQUER coluna: em bloco, um x_prev: {status: done} sobrescrevia o status do
+    # nó, e uma lista de mapas com id virava nó fantasma (passada adversarial). Flow é o que o .kg.yaml escrito
+    # à mão costuma usar ali, e o awk o ignora do mesmo jeito.
+    if isinstance(v, (dict, list)):
+        return json.dumps(v, ensure_ascii=False)
+    return scalar(v)
+def put(pre, sv):
+    lines.append(pre + (" " + sv if sv != "" else ""))
+def emit_field_map(d, ind, lead=None, block_keys=()):
+    # Um mapa de CAMPOS (meta, item de nodes/edges/external_edges, provenance): chave por linha, valor escalar
+    # na linha ou aninhado em flow. Só o provenance do nó desce em bloco, porque o awk o lê pela coluna.
+    for i, (k, v) in enumerate(d.items()):
+        pre = (lead if (lead is not None and i == 0) else " " * ind) + key(k) + ":"
+        if k in block_keys and isinstance(v, dict) and v:
+            lines.append(pre); emit_field_map(v, ind + 2)
+        else:
+            put(pre, flow(v))
+for sect, k in (("nodes", "id"), ("edges", "from")):
+    if isinstance(doc.get(sect), list):
+        doc[sect] = [first(it, k) for it in doc[sect]]
+order = ["meta"] + [k for k in doc if k != "meta"]  # meta ANTES de nodes/edges: o awk fecha o meta na 1a seção
+for k in order:
+    if k not in doc:
+        continue
+    v = doc[k]
+    if isinstance(v, dict) and v:
+        lines.append(key(k) + ":"); emit_field_map(v, 2)
+    elif isinstance(v, list) and v:
+        lines.append(key(k) + ":")
+        for it in v:
+            if isinstance(it, dict) and it:
+                emit_field_map(it, 4, lead="  - ", block_keys=(("provenance",) if k == "nodes" else ()))
+            else:
+                put("  -", flow(it))
+    else:
+        put(key(k) + ":", flow(v))
+try:
+    body = "".join(l + "\n" for l in lines).encode("utf-8")
+except UnicodeEncodeError:
+    die("parse.yaml-error", "surrogate solto (I-JSON)")
+with open(out, "wb") as fh:
+    fh.write(body)
+' "$FILE" "${_json_tmp}/graph.kg.yaml" || _json_rc=$?
+  [ "${_json_rc}" -eq 0 ] || exit 2
+  READ_FILE="${_json_tmp}/graph.kg.yaml" ;;
+esac
+
 # ══ CAMPAINHA: SINAL SEM ACK ALÉM DO TETO (SAC-383) ══════════════════════════════════════════════
 # O prazo é o teto da própria campainha: ela marca `expired_at` quando esgota os avisos sem ack. Retido
 # (`held`) é o excesso da 1ª execução, que nunca toca e por isso nunca expira: entra na cobrança junto.
@@ -214,7 +353,7 @@ HOJE="$(date -u +%Y-%m-%d)"
 # ONION_KG_DUE_VALIDATOR troca o leitor (bancada e cópia mutante do radar, que mora fora do repo).
 DUE_STATE="skip"; DUE_REPORT=""; DUE_FILE=""
 case "$MODE" in --all|--freshness)
-  if grep -qE '^[[:space:]]*(-[[:space:]]+)?reverify_(every|on)[[:space:]]*:' -- "$FILE"; then
+  if grep -qE '^[[:space:]]*(-[[:space:]]+)?reverify_(every|on)[[:space:]]*:' -- "$READ_FILE"; then
     _due_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
     . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../utils/kg/kgssot-tools.sh" 2>/dev/null || kgssot_tools_dir() { return 1; }  # resolver único (sem ele: o caminho de hoje)
     _due_t="$(kgssot_tools_dir "${_due_root}")" || _due_t="${_due_root}/vendor/kg-ssot/tools"
@@ -224,7 +363,7 @@ case "$MODE" in --all|--freshness)
     elif ! command -v python3 >/dev/null 2>&1; then
       DUE_STATE="unmeasured"; DUE_REPORT="python3 ausente"
     else
-      _due_tmp="$(mktemp -d)"; trap 'rm -rf "${_due_tmp}"' EXIT
+      _due_tmp="$(mktemp -d)"; trap 'rm -rf "${_due_tmp}" "${_json_tmp:-}"' EXIT  # o tmp do .kg.json junto: trap novo substitui o anterior
       _due_rc=0
       python3 -I -B "${_due_v}" --due "${HOJE}" --format json -- "$FILE" >"${_due_tmp}/due.json" 2>"${_due_tmp}/due.err" || _due_rc=$?
       if [ "${_due_rc}" -ne 0 ]; then
@@ -299,7 +438,20 @@ esac
 # é uma linha curta e segue por -v.
 DUE_REPORT="$(printf '%s' "${DUE_REPORT}" | tr '\\' '/' | head -c 400)"
 
-awk -v mode="$MODE" -v radarSchema="$RADAR_SCHEMA" -v arq="$FILE" -v hoje="${HOJE}" -v dueState="${DUE_STATE}" -v dueFile="${DUE_FILE}" -v dueWhy="${DUE_REPORT}" "${STATUS_FACTOR}"'
+# ══ O BASH EXPANDE O PROGRAMA EM C; O AWK RODA NO LOCALE DE QUEM CHAMOU (SAC-792, 2026-12-05) ══
+# O comando abaixo é UMA palavra de ~100 KiB (o programa awk entre aspas). Em locale UTF-8 o bash gasta ~320 ms
+# nela, a cada chamada, antes de o awk nascer (medido por strace: ~416 ms de CPU entre ler o script e o clone;
+# 372 ms a chamada inteira contra 53 ms com LC_ALL=C). O custo é da EXPANSÃO da palavra, que roda no locale da
+# hora de executar, e não do parse: embrulhar estas linhas num `{ }` (parse do bloco inteiro antes do LC_ALL=C)
+# não muda o tempo (medido na bancada, 2026-12-05). Por isso a troca vale enquanto vier antes do comando. O lint chama o radar centenas de
+# vezes (paridade, integridade, marcador de nascimento, em 296 grafos), e foi isso que levou o lint de ~16 s
+# para mais de 590 s. Expandir em C é seguro: aspas simples copiam os bytes como estão, e nenhum byte de uma
+# sequência UTF-8 multibyte vale 0x27 (a aspa). O awk recebe o LC_ALL ORIGINAL pelo prefixo; vazio equivale a
+# não definido (glibc ignora LC_ALL vazio), então o awk vê o mesmo locale de antes e a saída fica igual byte a
+# byte. Esta é a ÚLTIMA instrução do script: o locale C não alcança mais nada do bash.
+_RADAR_CALLER_LC_ALL="${LC_ALL:-}"
+LC_ALL=C
+LC_ALL="${_RADAR_CALLER_LC_ALL}" awk -v mode="$MODE" -v radarSchema="$RADAR_SCHEMA" -v arq="$FILE" -v hoje="${HOJE}" -v dueState="${DUE_STATE}" -v dueFile="${DUE_FILE}" -v dueWhy="${DUE_REPORT}" "${STATUS_FACTOR}"'
 /^---[ \t]*$/ { docSeps++ }
 # ── DENYLIST, NÃO ALLOWLIST — a lição de 2026-08-07 ─────────────────────────────────────────
 # Quando `drifted`/`unverifiable` entraram (2026-08-06), os predicados escritos como ALLOWLIST
@@ -365,6 +517,18 @@ function pendingTarget(s, t) { return (s != "superseded" && s != "refuted" && !(
 function trabalhoPendente(s) { return (s != "confirmed" && s != "done" && s != "superseded" && s != "refuted") }
 
 function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); gsub(/^["'\'']|["'\'']$/, "", s); return s }
+
+# VALOR DE ENUM, POR IGUALDADE (2026-11-17). Os cinco enums da INTEGRIDADE eram conferidos com
+# index(lista, valor), que casa SUBSTRING: `edge_type: SUPPORT`, `node_type: clai`, `plane: D` e
+# `layer: aud` passavam com exit 0, e um valor com espaço que atravessa dois itens da lista
+# ("REFUTES SUPERSEDES") também, inclusive em external_edges, que já cercava o valor com espaços.
+# Vazio nunca pertence: campo obrigatório ausente continua reprovando.
+function enumHas(list, v,   n, a, k) {
+  if (v == "") return 0
+  n = split(list, a, " ")
+  for (k = 1; k <= n; k++) if (a[k] == v) return 1
+  return 0
+}
 
 # MISPLANED, sentido da palavra: `commit` em verified_against só é LEITURA DE FONTE quando nomeia
 # o commit lido. Quando nomeia o commit que o gate BARROU (commit-sonda, commit recusado/bloqueado,
@@ -571,6 +735,15 @@ section == "edges" && /^[[:space:]]*trigger:/ { v = $0; sub(/^[[:space:]]*trigge
 section == "edges" && /^[[:space:]]*on:/ { v = $0; sub(/^[[:space:]]*on:/, "", v); eon[ne] = trim(v); eonLegacy[ne] = 1; next }
 
 # meta: campos de governança de frescor/schema (proposta #1/#2 — ADR kg-freshness-gate)
+# A COLUNA DOS CAMPOS DE META é medida na PRIMEIRA chave de meta, e por isso esta regra vem ANTES de toda
+# regra de meta com `next` (2026-11-22). Ela morava depois de schema_version, baseline e review_after: com um
+# desses como 1a chave (a ordem mais comum de escrever), a coluna ficava em -1 e o review_after era descartado
+# em SILÊNCIO, e o --validade dizia que o grafo não o declarava. Latente no corpus (200 grafos com
+# review_after, 0 cegos: todos abrem o meta com outra chave), achado ao ler .kg.json com as chaves do topo em
+# ordem alfabética (passada adversarial do fix/kg-radar-json).
+section == "meta" && metaFieldIndent < 0 && /^[[:space:]]+[A-Za-z_][A-Za-z0-9_]*:/ {
+  metaFieldIndent = match($0, /[^[:space:]]/) - 1
+}
 section == "meta" && /^[[:space:]]*schema_version:/ { v = $0; sub(/^[[:space:]]*schema_version:/, "", v); metaSchema = trim(v); next }
 section == "meta" && /^[[:space:]]*baseline:/       { v = $0; sub(/^[[:space:]]*baseline:/, "", v);       metaBaseline = trim(v); next }
 # ⚠️ `review_after` É LIDO AQUI DESDE 2026-09-18, e a razão veio de dois sinais de campo do mesmo
@@ -618,9 +791,7 @@ section == "meta" && metaClosed == 0 && /^[[:space:]]+review_after:/ {
 # É redundante por construção: conteúdo de bloco YAML é sempre MAIS indentado que a chave que o
 # abre, logo nunca casa a indentação de um campo direto. Guarda que não pode rejeitar nada é
 # exatamente o que esta onda está removendo do resto da casa — não vou deixá-la aqui.
-section == "meta" && metaFieldIndent < 0 && /^[[:space:]]+[A-Za-z_][A-Za-z0-9_]*:/ {
-  metaFieldIndent = match($0, /[^[:space:]]/) - 1
-}
+# (a regra que mede a coluna dos campos de meta mora ANTES do schema_version: ver o comentário lá)
 
 # COMENTÁRIO INLINE SAI. `target:` é um CAMINHO que a selagem consome, e o exemplo do próprio
 # README traz ` # ← o gatilho` na mesma linha: sem esta poda o valor vira caminho+comentário. O
@@ -1320,16 +1491,16 @@ END {
     #
     # ELE NUNCA É SILENCIOSO. Um gate que afrouxa sem dizer é a mesma classe que esta casa persegue:
     # quem lê `✅` precisa saber que leu o ✅ de um fragmento, não o de um grafo.
-    isProposal = (metaTarget != "" || arq ~ /\.proposal\.kg\.yaml$/)
+    isProposal = (metaTarget != "" || arq ~ /\.proposal\.kg\.(yaml|json)$/)
     # `target:` PRESENTE MAS VAZIO: o arquivo se declara proposta e o modo não engata — fail-closed,
     # que é a direção certa, mas MUDO. Quem escreveu a chave acredita estar em modo proposta e
     # recebe exatamente o erro que o modo existe para não dar. Dizer o porquê custa uma linha.
     if (!isProposal && metaTargetSeen) {
       print "  ⚠ `target:` está presente em meta: mas VAZIO — o MODO PROPOSTA NÃO foi ativado."
-      print "    Declare o grafo de destino, ou renomeie o arquivo para *.proposal.kg.yaml."
+      print "    Declare o grafo de destino, ou renomeie o arquivo para *.proposal.kg.yaml (ou .kg.json)."
     }
     if (isProposal) {
-      propWhy = (metaTarget != "" ? "meta.target: " metaTarget : "sufixo .proposal.kg.yaml")
+      propWhy = (metaTarget != "" ? "meta.target: " metaTarget : "sufixo .proposal.kg." (arq ~ /json$/ ? "json" : "yaml"))
       print "  ◆ MODO PROPOSTA (" propWhy ") — este arquivo é FRAGMENTO, não grafo fechado."
       print "    Relaxados: grau 0 e referência para fora do arquivo. Todo o resto continua reprovando."
     }
@@ -1351,7 +1522,7 @@ END {
       if (!(eto[i]   in nodeSeen)) {
         if (isProposal) { dangling++ } else { print "  ✗ aresta " i ": to aponta nó inexistente: " eto[i]; problems++ }
       }
-      if (index(VE, etype[i]) == 0 || etype[i] == "") { print "  ✗ aresta " i ": edge_type inválido: [" etype[i] "]"; problems++ }
+      if (!enumHas(VE, etype[i])) { print "  ✗ aresta " i ": edge_type inválido: [" etype[i] "]"; problems++ }
       if (eon[i] != "" && !(eon[i] in nodeSeen)) {
         if (isProposal) { dangling++ } else { print "  ✗ aresta " i ": trigger aponta evento inexistente: " eon[i]; problems++ }
       }
@@ -1363,16 +1534,16 @@ END {
       if (xlocal[i] != "" && !(xlocal[i] in nodeSeen)) {
         if (isProposal) { dangling++ } else { print "  ✗ external_edges " i ": " xlocalKey[i] " aponta nó inexistente: " xlocal[i]; problems++ }
       }
-      if (index(VX, " " xtype[i] " ") == 0 || xtype[i] == "") { print "  ✗ external_edges " i ": edge_type fora da lista do contrato v4.3: [" xtype[i] "]"; problems++ }
+      if (!enumHas(VX, xtype[i])) { print "  ✗ external_edges " i ": edge_type fora da lista do contrato v4.3: [" xtype[i] "]"; problems++ }
     }
     for (i = 1; i <= nn; i++) {
       id = order[i]
       if (deg[id] == 0) {
         if (isProposal) { orphan++ } else { print "  ✗ nó órfão (grau 0): " id; problems++ }
       }
-      if (index(VN, ntype[id]) == 0 || ntype[id] == "") { print "  ✗ " id ": node_type inválido: [" ntype[id] "]"; problems++ }
-      if (index(VP, plane[id]) == 0 || plane[id] == "") { print "  ✗ " id ": plane inválido: [" plane[id] "]"; problems++ }
-      if (index(VL, layer[id]) == 0) { print "  ✗ " id ": layer inválido: [" layer[id] "]"; problems++ }
+      if (!enumHas(VN, ntype[id])) { print "  ✗ " id ": node_type inválido: [" ntype[id] "]"; problems++ }
+      if (!enumHas(VP, plane[id])) { print "  ✗ " id ": plane inválido: [" plane[id] "]"; problems++ }
+      if (!enumHas(VL, layer[id])) { print "  ✗ " id ": layer inválido: [" layer[id] "]"; problems++ }
       if (statusFactor(nstatus[id]) < 0) { print "  ✗ " id ": status inválido: [" nstatus[id] "]"; problems++ }
       if (impact[id] < 1 || impact[id] > 5) { print "  ✗ " id ": impact fora de 1-5: " impact[id]; problems++ }
       if (conf[id] < 0 || conf[id] > 1) { print "  ✗ " id ": confidence fora de 0-1: " conf[id]; problems++ }
@@ -1408,4 +1579,4 @@ END {
 
   exit (problems > 0 ? 1 : 0)
 }
-' "$FILE"
+' "$READ_FILE"

@@ -236,7 +236,7 @@ if dup_app:
 CATEGORIES = [
     ("Frontmatter & conformidade de artefato",
      "Campos obrigatórios, válidos e bem-formados no frontmatter de agentes e comandos.",
-     [1, 2, 3, 12, 17, 23, 51, 102]),
+     [1, 2, 3, 12, 17, 23, 51, 102, 122]),
     ("Higiene de artefato",
      "Tamanho saudável, nomes kebab-case, dialeto puro e links que resolvem.",
      [5, 6, 13, 14, 15, 22, 48, 60, 71, 74, 94, 98, 109]),
@@ -248,7 +248,7 @@ CATEGORIES = [
      [10, 11, 103, 104, 105, 107]),
     ("SSOT anti-drift",
      "Toda superfície DERIVADA fica em sincronia com a fonte única — contagens, mapas, catálogo, topologia.",
-     [8, 9, 16, 21, 27, 37, 39, 41, 50, 59, 62, 63, 70, 76, 80, 81, 83, 84, 85, 90, 92, 96, 108, 110]),
+     [8, 9, 16, 21, 27, 37, 39, 41, 50, 59, 62, 63, 70, 76, 80, 81, 83, 84, 85, 90, 92, 96, 108, 110, 123, 124, 126]),
     ("KG & proveniência",
      "Conhecimento nasce no grafo e não morre em prosa; proveniência com catraca "
      "(por citação e por marcador autodeclarado); e frescor doutrinário — afirmação "
@@ -268,7 +268,7 @@ CATEGORIES = [
     ("Processo com resíduo",
      "O trabalho PROPOSTO carrega rastro material de ter sido revisado — o gate cria a cadência, "
      "o worker testa a verdade.",
-     [56]),
+     [56, 125]),
     ("Integridade do próprio gate",
      "As demais categorias perguntam 'achei violação?'. Esta pergunta 'eu cheguei a "
      "olhar?' — porque varredura cega devolve zero violações, que é indistinguível de "

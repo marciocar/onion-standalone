@@ -19,6 +19,8 @@
 #   HARD  ID-AUSENTE       integrity.projection-id-missing: o id citado não existe em grafo nenhum que o produto
 #                          leu (os do repo, e os de outro repo que um par --with leu no commit da URL)
 #   HARD  GRAFO-NAO-LIDO   um grafo do projection_of que o produto não leu (rc 1): sem leitura não há veredito
+#   HARD  NAO-ANCORADA     `unanchored` (integrity.projection-unanchored, rc 1): a página com projection_faithful: true
+#                          tem um parágrafo que não cita id de grafo do projection_of (linha e começo do texto)
 #   SOFT  SEM-CITACAO      `uncited`: a página declara projection_of e não cita id entre crases (nada conferido)
 #   SOFT  EM-OUTRO-GRAFO   `elsewhere`: o id existe, mas num grafo que o projection_of não lista
 #   SOFT  FORA-DO-REPO     `outside`: o projection_of nomeia por URL um grafo de outro repo, não lido (contado)
@@ -101,7 +103,7 @@ else:
         dirs[:] = [x for x in dirs if x not in (".git", "node_modules", "vendor")]
         names += [os.path.relpath(os.path.join(d, f), root) for f in files if f.endswith(".md")]
 fm = re.compile(r"\A(?:﻿)?---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", re.S)
-key = re.compile(r"^projection_of[ \t]*:", re.M)
+key = re.compile(r"^[\"']?projection_of[\"']?[ \t]*:", re.M)  # a chave entre aspas também declara (YAML); o produto a lê
 n, urls = 0, []
 for name in names:
     if name.startswith("vendor/") or "/vendor/" in name or "fixture" in name:
@@ -210,10 +212,22 @@ case "${_krc}" in
   *) echo "kg-projection: kg_trace.py projection rc=${_krc} (entrada quebrada, ou vendor anterior à 4.35.0, sem o subcomando): $(head -1 "${_ke}" 2>/dev/null) — não pude julgar" >&2; exit 2 ;;
 esac
 
-python3 -I -B - "${_kj}" "${_krc}" "${FORMAT}" "${_npages}" "${STRICT}" "${_kp}" <<'PY'
+python3 -I -B - "${_kj}" "${_krc}" "${FORMAT}" "${_npages}" "${STRICT}" "${_kp}" "${ROOT}" <<'PY'
 import json, sys
 path, krc, fmt, ndisk = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
 strict, pairs_file = sys.argv[5] == "1", sys.argv[6]
+root = sys.argv[7] if len(sys.argv) > 7 else "."
+# A PÁGINA QUE SÓ O kg: DECLARA (kg-ssot 4.61, candidato 15 da v5): o produto a confere, mas o contrato dele diz
+# «ali nada reprova». Desde a 4.62 (SAC-632) o próprio produto separa os avisos dela nos baldes kg_* do JSON, e os
+# baldes sem prefixo ficam só com as páginas do projection_of. Os kg_* saem como INFO contado, fora do rc; só a
+# página com projection_of segue reprovando. Medido em 2026-12-01: 45 páginas do diário entraram como SEM-CITACAO na
+# 4.61, que misturava as duas nos mesmos baldes (o contorno kg_only() relia o frontmatter aqui; saiu com a 4.62).
+# Os outros avisos da página só com kg: (id morto, kg: que não dá grafo, frontmatter ou marca que não se lê, e o
+# grafo do kg: fora do projection_of) também contam no INFO: aviso que some sem contar é o verde calado.
+KG_INFO = (("kg_uncited", "SEM-CITACAO"), ("kg_elsewhere", "EM-OUTRO-GRAFO"), ("kg_outside", "FORA-DO-REPO"),
+           ("kg_superseded_cited", "CITA-SUPERSEDED"), ("kg_missing", "ID-AUSENTE"), ("kg_unresolved", "KG-SEM-GRAFO"),
+           ("kg_broken", "KG-ILEGIVEL"), ("kg_mismatch", "KG-FORA-DO-PROJECTION_OF"))
+info = []
 kp = [ln.rstrip("\n").split("\t") for ln in open(pairs_file, encoding="utf-8")]
 branch = [r[1:3] for r in kp if r[0] == "B" and len(r) >= 3]
 page_of = {}
@@ -227,7 +241,12 @@ except (OSError, ValueError):
 if not isinstance(d, dict) or d.get("schema_version") != "kg-ssot.projection/1":
     print(f"kg-projection: schema_version inesperado ({d.get('schema_version') if isinstance(d, dict) else type(d).__name__})"
           " — não pude julgar", file=sys.stderr); sys.exit(2)
-if not d.get("pages"):  # VACUIDADE: o disco tem página com projection_of e o produto não leu nenhuma
+if "kg_pages" in d and "kg_uncited" not in d:  # 4.61: a página só com kg: cai nos baldes do projection_of
+    print("kg-projection: o JSON traz kg_pages sem os baldes kg_* (kg-ssot 4.61, anterior à 4.62): a página só com kg: "
+          "se mistura à do projection_of — suba o vendor; não pude julgar", file=sys.stderr); sys.exit(2)
+# VACUIDADE: o disco tem página com projection_of e o produto não leu nenhuma. O `pages` do produto conta também a
+# página só com kg: (refutador de 02/12: uma kg: rastreada mascarava a projection_of não rastreada); o kg_pages sai
+if not (d.get("pages") or 0) - (d.get("kg_pages") or 0):
     print(f"kg-projection: o disco tem {ndisk} página(s) com projection_of e o produto julgou 0 (não rastreadas?) "
           "— não pude julgar", file=sys.stderr); sys.exit(2)
 rows = []
@@ -248,6 +267,10 @@ for m in d.get("missing") or []:
 for g in d.get("graph_errors") or []:
     rows.append(("HARD", "GRAFO-NAO-LIDO", g["page"], f"o grafo {g['graph']} do projection_of não foi lido: sem leitura "
                  "não há veredito sobre os ids desta página"))
+for u in d.get("unanchored") or []:
+    rows.append(("HARD", "NAO-ANCORADA", u["page"], f"linha {u.get('line', '?')}: o parágrafo «{u.get('text', '')}» não cita "
+                 "id de grafo do projection_of, e a página declara projection_faithful: true "
+                 "(integrity.projection-unanchored): cite o nó que o sustenta, ou tire a marca"))
 for p in d.get("uncited") or []:
     rows.append(("SOFT", "SEM-CITACAO", p, "declara projection_of e não cita nenhum id entre crases: nada foi conferido "
                  "(o id em texto corrido não é lido)"))
@@ -257,8 +280,11 @@ for e in d.get("elsewhere") or []:
 for o in d.get("outside") or []:
     rows.append(("SOFT", "FORA-DO-REPO", o["page"], f"`{o['id']}`: o projection_of nomeia por URL um grafo de outro "
                  f"repositório ({', '.join(o.get('declared') or [])}) que não foi lido (--with): contado, não julgado"))
+for key, code in KG_INFO:  # INFO: a página só com kg: (fora do rc)
+    for e in d.get(key) or []:
+        info.append((code, e if isinstance(e, str) else e.get("page", "-")))
 # o rc 1 do produto se confere contra os achados DELE, antes do NAO-FIXADO que o --strict eleva aqui
-judged_hard = bool(d.get("missing") or d.get("graph_errors"))
+judged_hard = bool(d.get("missing") or d.get("graph_errors") or d.get("unanchored"))
 pin_sev = "HARD" if strict else "SOFT"
 for u in unpinned:
     rows.append((pin_sev, "NAO-FIXADO", page_of.get(u, "-"), f"{u}: lido da árvore de trabalho, não do commit da URL: "
@@ -269,13 +295,15 @@ for u, pg in branch:
         rows.append((pin_sev, "NAO-FIXADO", pg, f"{u}: a URL nomeia um ramo, não um sha, e o grafo é lido na ponta "
                      "dele, que anda: link entre repositórios vai fixado no sha"))
 if krc == 1 and not judged_hard:
-    print("kg-projection: o produto saiu rc 1 e o JSON não traz id ausente nem grafo não lido: o rc e o JSON "
+    print("kg-projection: o produto saiu rc 1 e o JSON não traz id ausente, grafo não lido nem parágrafo não ancorado: o rc e o JSON "
           "discordam — não pude julgar", file=sys.stderr); sys.exit(2)
 for sev, code, pg, msg in rows:
     if fmt == "tsv":
         print(f"{sev}\t{code}\t{pg}\t{msg}")
     else:
         print(f"  ✗ {sev} [{code}] {pg}: {msg}")
+if fmt == "human" and info:
+    print(f"kg-projection: INFO {len(info)} aviso(s) de kg: (a página que só o kg: declara, e o kg: fora do projection_of; fora do rc, o contrato do produto não os reprova)")
 if fmt == "human":
     print(f"kg-projection: {d.get('pages', 0)} página(s), {d.get('cited', 0)} id(s) citado(s), "
           f"{d.get('resolved', 0)} resolvem; {len(rows)} achado(s)")

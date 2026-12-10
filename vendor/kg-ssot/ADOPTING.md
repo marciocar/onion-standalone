@@ -96,10 +96,12 @@ The published tags are listed by `git ls-remote --tags https://github.com/marcio
   - a vendor that differs from its stamp, unless you pass `--force`. This keeps a local edit from vanishing
     silently.
 - **Minimal profile:** if you only run the gate and the check, you can vendor the `gate` profile with
-  `--profile gate`. It has 17 files: the contract (MUST and SHOULD), `release.json`, the reader, the gate, the vendor
-  tool, the trace check with the query module it imports and its output schema (`tools/kg_trace.py`,
+  `--profile gate`. It has 21 files: the contract (MUST and SHOULD), `release.json`, the reader, the gate, the reader of
+  the kg-mcp area policy that the gate's `--classification-floor` uses (`tools/kg_policy.py`, since 4.52.0), the
+  vocabulary lint that the house-codes check of an Onion-adopted repository imports (`tools/kg_vocab.py`, since
+  4.53.0), the vendor tool, the trace check with the query module it imports and its output schema (`tools/kg_trace.py`,
   `tools/kg_query.py`, and `spec/trace.schema.json`, since 4.25.1), the vector module the query imports only for
-  `--semantic` and its pinned requirements (`tools/kg_vector.py` and `tools/requirements-vector.txt`, since 4.26.0), the language module and its catalog (`tools/kg_i18n.py` and `locale/pt_BR/LC_MESSAGES/kg-ssot.po`),
+  `--semantic` and its pinned requirements (`tools/kg_vector.py` and `tools/requirements-vector.txt`, since 4.26.0), the rhythm report that the reader's `--rituals` and the gate's `--rituals-overdue` import, with the pinned extra that expands its calendars (`tools/kg_rituals.py` and `tools/requirements-rituals.txt`, since 4.55.0), the language module and its catalog (`tools/kg_i18n.py` and `locale/pt_BR/LC_MESSAGES/kg-ssot.po`),
   `requirements.txt`, this guide, `LICENSE`, and `NOTICE`. The conformance suite stays out, so `kg_conformance.py` and
   the `spec/conformance/README.md` that this guide cites do not come along. The stamp records the profile, `check`
   verifies only what the profile brought, and the next update **inherits** the profile from the stamp
@@ -232,6 +234,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0  # the gate reads the commit that wrote an old baseline (contract-carried debt)
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -362,10 +366,22 @@ The PR that changes the tag does three things:
 From 4.47.0 on, add `--verify-attestation` to the update to refuse a tree that does not match the manifest the release
 attested; it needs `gh` and the network ([manual, chapter 6](docs/manual/06-adoption-and-ci.md)). In a sandbox where
 the user cache (`.cache` in the home directory) is read-only, run it with `XDG_CACHE_HOME` pointing to a writable directory, since `gh` writes the Sigstore
-trust root there; the verification stays whole.
+trust root there; if the data directory (`.local/share`) is read-only too, point `XDG_DATA_HOME` to a writable directory as well (seen in an adopter in 2026-11). The verification stays whole. When the Sigstore verifier of `gh` does not start, the update says so instead of reporting a failed release.
 
 A new SHOULD warning raises the debt by design. The contract's ramps (SHOULD today, MUST later) arrive this way, as a
 measured commitment.
+
+From contract v4.28 on, the baseline records the contract version and a hash per node. With such a baseline, a
+SHOULD code that a later contract starts to emit, on a node that did not change (its content and the edges that
+touch it), is contract-carried debt: the gate reports it on its own line, it is not a worsening, and `--update`
+records it without `--accept-regression`; it may only fall. A changed or new node is charged as before. The update
+to v4.28 meets a baseline written before: in the `.kg-ssot/gate/` folder, with the git history (`fetch-depth: 0` in
+CI), the gate reads the graphs from the commit that last wrote the baseline and the contract version from the kit's
+table of published identities (`spec/kg-contract-identities.json`), so the v4.28 warnings on nodes unchanged since
+that commit need no `--accept-regression`, with the vendored kit or the package. Only these cases go with
+`--accept-regression "<reason>"` once, as before, and the gate says why: the single file `--baseline X.json`, a
+shallow clone, a baseline changed since its commit or in no commit, and an identity outside the table. Either way, the `--update` of
+that PR writes the new baseline.
 
 From `contract-v4.0.x` to `contract-v4.1.x`, no verdict changes: four SHOULD warnings come in (a stamp without a
 target, testimony in PROD, verification before the fact, and a decision without an origin; the table is in
@@ -394,6 +410,351 @@ After `git add`, `check --index` confirms that the index holds the release bytes
 once, from the clone of the tag (`../kg-ssot/tools/kg_vendor.py update --tag kg-ssot-v4.8.1 --dest vendor/kg-ssot`).
 A rule of your own for the vendor in the root `.gitattributes` (`vendor/kg-ssot/** -text`) still works and can stay.
 
+From `kg-ssot-v4.53.0` to `kg-ssot-v4.54.0`, contract v4.24 comes in, SHOULD only: no graph that passed fails, and no MUST
+verdict changes. **One behavior change comes first:** an area policy with `levels` must give a ceiling to every shared
+area (the canonical area and each group, so every area a role reads). A policy that leaves one out, which loaded in
+4.53.0, is now invalid (`ceilings: with levels, every shared area has a ceiling; without one: AREAS`): the `kg-mcp`
+does not start with it (rc 2), one already running closes on the next reload, and `kg_gate.py --classification-floor`
+stops with `GATE BROKEN` (rc 2), even if you use the policy only for the floor. Before you update, give every shared
+area a ceiling; for an area that should serve every level you know, use the last of `levels`. A policy without `levels`
+is unchanged. To pin the policy, print its digest with `python3 -I -B vendor/kg-ssot/tools/kg_policy.py digest FILE`
+(with the package, `python3 -m kg_ssot.kg_policy digest FILE`), commit it to a file, and pass the same
+`--area-policy-digest @FILE` (or `sha256:HEX`) to `kg_gate.py` and to `kg_mcp.py`, both on this release: a policy with
+another digest stops the gate (rc 2) and keeps the server from starting. Two gate options are new and off by default,
+both with `--area-policy`: `--classification-cites` fails a graph that cites, in a structured field, a tracked graph of
+a higher level, and `--classification-downgrade` fails a drop of a graph's level against the base (`--touched`, or
+`--base REF` in the ratchet mode) without its entry in `meta.x_downgrade`, the new canonical profile of the trail
+(`from`, `to`, `reason`, `approved_by`, `ref`, `date`), approved by someone other than whoever changed the level. The
+SHOULD schema changes, so the gate prints the `· identity` notice on the first run and passes (unless
+`--strict-identity`), and `kg_gate.py --update` records the new identity. A graph that already carries an
+`x_downgrade` out of form, or on a node, gets a SHOULD warning that a baseline per graph or per node sees as new debt:
+fix the form (manual, chapter 3), or record it with the reason, `python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update
+--accept-regression "contract v4.24: the downgrade trail, debt that already existed"`. A graph without the key sees
+nothing new. One check is tighter: `kg_trace.py` (and so `kg_gate.py --sources`) now reads a trace or a
+`provenance.source` without the `<>` around it and without the `kg-node://` prefix, and stops at a `?`, so such a value
+that names a missing file is now `missing` (rc 1) where before it went unjudged. The vendor brings no new tool: the full
+release adds the 25 conformance cases of `spec/conformance/fixtures/latest/form/downgrade/`, and the `gate` profile keeps its 19 files. If you classify by sensitivity, read the rule that chapter 6 now declares ("Who
+reads through what"): a reader who is not a developer reads only through the `kg-mcp` over HTTP behind an
+authenticating proxy, and the command-line tools, `kg_audit.py`, and the `kg-mcp` over stdio or with a single store
+read every level, so give them only to developers.
+
+From `kg-ssot-v4.55.0` to `kg-ssot-v4.56.0`, contract v4.26 comes in, SHOULD only: no graph that passed fails, and no MUST
+verdict changes. The new canonical profile is `x_processing_purpose`, in `meta`: the purpose of processing of the data
+the graph holds, as a list of pointers to a vocabulary with a pinned version (`ref`, `scheme`, `release`, `label`),
+judged only by its form, with no catalog of purposes in the contract (manual, chapter 3). The SHOULD schema changes, so
+the gate prints the `· identity` notice on the first run and passes (unless `--strict-identity`), and `kg_gate.py
+--update` records the new identity. A graph that already carries an `x_processing_purpose` out of form, or on a node,
+gets a SHOULD warning that a baseline per graph or per node sees as new debt: fix the form, or record it with the
+reason, `python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update --accept-regression "contract v4.26: the purpose of
+processing, debt that already existed"`. A graph without the key sees nothing new. One tool gains a subcommand and
+changes no verdict: `kg_migrate.py format --to json` moves a graph from `.kg.yaml` to `.kg.json` and rewrites the
+pointers of the graphs that cite it, with the gate before and after on every file touched (manual, chapter 5). The
+vendor brings no new file, and the `gate` profile keeps its 21 files. The full release adds the 42 conformance cases of
+`spec/conformance/fixtures/latest/form/purpose/` (the suite goes from 745 to 787), and the links of the README and of the
+Brazilian Portuguese manual that a vendored copy could not resolve are fixed.
+
+From `kg-ssot-v4.56.0` to `kg-ssot-v4.56.1`, the contract does not change. The gate now measures the tracked `.kg.json`
+graphs as it measures the `.kg.yaml` ones, in every mode. A repository without `.kg.json` sees nothing new. One that
+tracks `.kg.json` outside fixtures, the vendor and `docs/materials` sees new graphs on the first run: those that pass
+MUST without SHOULD debt are recorded by `python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update`; for one that raises
+the debt or fails MUST, fix it or record it,
+`python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update --accept-regression "the .kg.json graphs entered the gate: debt
+that already existed"`. To keep a file out on purpose, use `--exclude GLOB`.
+
+From `kg-ssot-v4.68.0` to `kg-ssot-v4.69.0`, nothing is required for the gate: the contract (v4.33), its identity and
+the verdicts are the same, the gate prints no new notice, and there is no ratchet debt to accept. What changes for you
+is two behaviors of `tools/kg_validate.py`. First, `--json OUT` now refuses a destination that ends in `.kg.yaml` or
+`.kg.json`, or that is one of the files read (the same path resolved, or a hardlink): it is rc 2 and nothing is written,
+where before the graph was replaced by the spike report without a warning; a folder that does not exist is rc 2 with a
+message, instead of a traceback with rc 1. A script that wrote the report over a graph, or into a folder it had not
+created, now fails: point `--json` to a report file in a folder that exists. Second, the `message` of
+`integrity.dangling-from`, `-to`, `-trigger` and `-on` changes text, also in the `--format json` verdict; the `code`
+and the rc do not change, so a script that decides by `code` sees nothing, and one that compared the `message` text
+must compare the `code` instead. The reader also gains `--explain CODE` (it explains one code without reading any
+file), and `spec/kg-query-recipes.json` gains the recipe `dissect-triggers` (19 recipes); outside the `gate` profile,
+`tools/kg_migrate.py` gains `dates plan|apply` and the MCP `kg_schema_help` takes a `node_type` (manual, chapters 5 and
+9). In the `gate` profile, `tools/kg_validate.py`, `locale/`, `spec/kg-query-recipes.json`, `ADOPTING.md`,
+`spec/release.json` and the table `spec/kg-contract-identities.json` (which gains the tag 4.69.0 on the 4.33 identity)
+change, and the vendor brings no new file. Bring the release with `python3 -I -B vendor/kg-ssot/tools/kg_vendor.py
+update --tag kg-ssot-v4.69.0 --source https://github.com/marciocar/kg-ssot`.
+
+From `kg-ssot-v4.67.0` to `kg-ssot-v4.68.0`, nothing is required for the gate: the contract (v4.33), its identity and
+the verdicts are the same, the gate prints no new notice, and there is no ratchet debt to accept. Exit codes of
+`tools/kg_query.py` change: an unknown `--edge-type` (a type that is neither in the contract's `edge_type` enum nor used
+by the corpus) was rc 0 with only the center node and is now rc 2, with the value and the valid list; lower case is
+read as the type, with a warning on stderr, and `--edge-type` on a query that walks no edge is refused (rc 2) instead of
+ignored, while `--edges --edge-type`, rc 2 until now, now filters the edges. A script that called `kg_query` with such a type and expected rc 0 now fails: fix the type, or drop the option where no edge is walked. `kg_query` also
+gains named recipes (`--recipe`, from `spec/kg-query-recipes.json`), `--ids-file` and `--exclude-ids-file`, number
+comparisons in `--where`, and `--format brief` (manual, chapter 5). In the `gate` profile, `tools/kg_query.py`,
+`locale/`, `ADOPTING.md`, `spec/release.json` and the table `spec/kg-contract-identities.json` (which gains the tag
+4.68.0 on the 4.33 identity) change, and the vendor brings one new file, `spec/kg-query-recipes.json`. Bring the release
+with `python3 -I -B vendor/kg-ssot/tools/kg_vendor.py update --tag kg-ssot-v4.68.0 --source
+https://github.com/marciocar/kg-ssot`.
+
+From `kg-ssot-v4.66.2` to `kg-ssot-v4.67.0`, nothing is required for the gate: the contract (v4.33), its identity and
+the verdicts are the same, the gate prints no new notice, and there is no ratchet debt to accept. The reader explains
+more. Every MUST code of the conformance suite now comes out with a `hint` (manual, chapter 6); the hint of the five
+`strict-1` codes shows below the warning in `kg_validate.py --where`, and `kg_gate.py --touched` prints the reader's
+hint below each debt on a touched node. Only text is added: codes, keys and exit codes do not change, so a CI that
+decides by `code` sees nothing new. The full release gains `spec/examples/`, a minimal graph per node type, which is
+not in the `gate` profile. In the `gate` profile, `tools/kg_validate.py`, `tools/kg_gate.py`, `locale/`,
+`ADOPTING.md`, `spec/release.json` and the table `spec/kg-contract-identities.json` (which gains the tag 4.67.0 on the
+4.33 identity) change; the vendor brings no new file. Bring the release with `python3 -I -B
+vendor/kg-ssot/tools/kg_vendor.py update --tag kg-ssot-v4.67.0 --source https://github.com/marciocar/kg-ssot`.
+
+From `kg-ssot-v4.66.1` to `kg-ssot-v4.66.2`, nothing is required for the gate: the contract (v4.33), its identity and
+the verdicts are the same, the gate prints no new notice, and there is no ratchet debt to accept. It is a fix to
+`tools/kg_store.py` (manual, chapter 5) and to the run log of `tools/kg_rituals.py`: both now split JSON Lines records
+only at `\n`, so a U+2028, U+2029 or U+0085 inside a message no longer corrupts the store or hides a run, and the
+store writes those three escaped. In the `gate` profile, `tools/kg_rituals.py`, `ADOPTING.md`, `spec/release.json` and
+the table `spec/kg-contract-identities.json` (which gains the 4.33 identity of 4.66.1, with the tags 4.66.1 and 4.66.2)
+change; the vendor brings no new file. Bring the release with `python3 -I -B vendor/kg-ssot/tools/kg_vendor.py update
+--tag kg-ssot-v4.66.2 --source https://github.com/marciocar/kg-ssot`.
+
+From `kg-ssot-v4.66.0` to `kg-ssot-v4.66.1`, nothing is required for the gate unless you run it with
+`--strict-identity`, and no verdict changes: the contract stays v4.33, and the release surface no longer promises a v5
+or a future MUST. There is no v5 planned (decided on 2026-11-28): the contract stays v4, with the optional `strict-1`
+profile, which does not change. Only text changes: the descriptions of the SHOULD schema, of
+`spec/kg-migrate-profile.schema.json` and of two fixture manifests, the hint of
+`form.deprecated.node.provenance.method` in `tools/kg_validate.py` and its Brazilian Portuguese translation (with the translation of the `form.pattern` hint), this
+guide, the manual and the conformance suite README. The contract identity is the sha256 of the bytes of both schemas,
+so it changes while the contract version stays v4.33: the gate prints the `· identity` notice on the first run and
+passes (unless `--strict-identity`), and `python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update` records the new
+identity. There is no ratchet debt to accept. In the `gate` profile, the SHOULD schema, `tools/kg_validate.py`,
+`locale/`, `ADOPTING.md`, `spec/release.json` and the table `spec/kg-contract-identities.json` (which gains the tag
+4.66.0 on the 4.33 identity) change; the vendor brings no new file. Bring the release with `python3 -I -B
+vendor/kg-ssot/tools/kg_vendor.py update --tag kg-ssot-v4.66.1 --source https://github.com/marciocar/kg-ssot`.
+
+From `kg-ssot-v4.65.0` to `kg-ssot-v4.66.0`, nothing is required for the gate: the contract (v4.33), its identity and
+the verdicts are the same, the gate prints no new notice, and there is no ratchet debt to accept. It is a fix to
+`tools/kg_store.py` (manual, chapter 5), asked for by an adopter: several processes that open
+`kg_store.open_store(..., init=True)` on the same new, nested root at the same time no longer fail. The root is created
+with `exist_ok` (ancestors too), and the directory-and-not-a-symlink check still runs after it; in the git store,
+`git init` runs under the store lock (`.kg-store.lock`), and whoever arrives after it finds the `.git` ready. The vendor
+brings no new file. In the `gate` profile, only the table `spec/kg-contract-identities.json` changes, which gains the
+4.33 identity with the tag 4.65.0 (the identity itself does not change); `tools/kg_store.py` is in the full release,
+not in the `gate` profile. Measured on 2026-12-06 with 4 processes opening the same new root, 30 rounds per backend:
+before, 30, 29 and 28 rounds failed on `disk`, `versioned` and `git`; after, 0 of 30 on each. Bring the release with
+`python3 -I -B vendor/kg-ssot/tools/kg_vendor.py update --tag kg-ssot-v4.66.0 --source
+https://github.com/marciocar/kg-ssot`.
+
+From `kg-ssot-v4.64.0` to `kg-ssot-v4.65.0`, contract v4.33 comes in, SHOULD only: no graph that passed fails, and no
+MUST verdict changes. It is the verification profile, asked for by an adopter that checks every inference over a data
+set by an independent path before delivering it (manual, chapters 3 and 4): the node profile `x_verification`
+(`method`, `independent_path` and `verdict` required, an optional `external_truth`, and `divergence`, required when the
+verdict is `diverged`) on an `evidence` node, `form.exclusive.node.x_verification` for `external_truth` with the verdict
+`unverifiable`, `form.misplaced.node.x_verification` on another node type, and two reader warnings,
+`integrity.verification-without-delivery` and `integrity.verification-verdict-edge-mismatch`. The delivery is the edge
+that leaves the verification (`SUPPORTS`, `REFUTES` or `TRACES_TO`), not a field. The vendor brings no new file. In the
+`gate` profile, the SHOULD schema, `tools/kg_validate.py`, `tools/kg_gate.py`, the Brazilian Portuguese messages in
+`locale/` and the table `spec/kg-contract-identities.json` (which gains the 4.32 identity with the tag 4.64.0) change;
+the full release also gets 46 new conformance cases (the suite goes from 995 to 1041). The SHOULD contract changes, so
+the gate prints the `· identity` notice once, and `python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update` records the
+new identity. The form codes of `x_verification` and both warnings look only at the node itself and the edges that
+leave it, which the node hash covers, so they are inherited debt on an intact node (`INHERIT_SINCE` 4.33), not a
+regression, except an unknown key inside the profile (`form.unknown-key.node.x_verification.<name>`), which compares as
+before. If a baseline per node still reports it as worse, fix the profile or record it with the reason, `python3 -I -B
+vendor/kg-ssot/tools/kg_gate.py --update --accept-regression "contract v4.33: the verification profile, debt that
+already existed"`. Measured on 2026-12-05, no tracked graph of this repository outside the suite nor of the first
+adopter, at its pinned commit and at its head of that day, uses `x_verification`, so nobody gets new debt today. Bring
+the release with `python3 -I -B vendor/kg-ssot/tools/kg_vendor.py update --tag kg-ssot-v4.65.0 --source
+https://github.com/marciocar/kg-ssot`. `strict-1` does not change.
+
+From `kg-ssot-v4.63.0` to `kg-ssot-v4.64.0`, contract v4.32 comes in, SHOULD only: no graph that passed fails, and no
+MUST verdict changes. It is the decision ledger, asked for by the first adopter, which records each decision of the day
+as a dated node, in one graph per month per repository (manual, chapters 3 and 4): the node profile `x_decision`
+(`decided_by`, `source_url`, `rejected` and `theme`, all required) on a `decision` node, `form.misplaced.node.x_decision`
+on another node type, and one reader warning, `integrity.decision-theme-without-supersedes`. What a decision replaces is
+the `SUPERSEDES` edge, not a field. The vendor brings no new file. In the `gate` profile, the SHOULD schema,
+`tools/kg_validate.py`, `tools/kg_gate.py`, the Brazilian Portuguese messages in `locale/` and the table
+`spec/kg-contract-identities.json` (which gains the 4.31 identity with the tag 4.63.0) change; the full release also
+gets 49 new conformance cases (the suite goes from 946 to 995). The SHOULD contract changes, so the gate prints the
+`· identity` notice once, and `python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update` records the new identity. The
+form codes of `x_decision` look only at the node itself, so they are inherited debt on an intact node (`INHERIT_SINCE`
+4.32), not a regression, except an unknown key inside the profile (`form.unknown-key.node.x_decision.<name>`), which
+compares as before. The new warning is not inherited: it depends on the theme, the status and the edges of another
+decision, so an intact decision that starts to warn because another decision of the same theme closed compares as before
+and asks for `--accept-regression`, or for the missing `SUPERSEDES` edge. Measured on 2026-12-05, no tracked graph of
+this repository outside the suite nor of the first adopter, at its commit of that day, uses `x_decision` or a `theme`
+key, so nobody gets new debt today. Bring the release with `python3 -I -B vendor/kg-ssot/tools/kg_vendor.py update --tag
+kg-ssot-v4.64.0 --source https://github.com/marciocar/kg-ssot`. `strict-1` does not change.
+
+From `kg-ssot-v4.62.0` to `kg-ssot-v4.63.0`, contract v4.31 comes in, SHOULD only: no graph that passed fails, and no
+MUST verdict changes. It is the measurement node, asked for by the first adopter for the measured adherence of its
+pipeline (manual, chapters 3 and 4): the node profile `x_measurement` (`metric`, `window`, `source`, an optional
+`fp_sample` and `contestable_by`), three reader warnings, `integrity.measurement-without-rule`,
+`integrity.measurement-window-inverted` and `integrity.measurement-fp-exceeds-sample`, and `provenance.scheme: receipt`,
+judged by form only. The versioned rule (`x_criterion` and `x_measured_under`, v4.12) does not change. The vendor brings
+no new file. In the `gate` profile, the SHOULD schema, `tools/kg_validate.py`, `tools/kg_gate.py`, `tools/kg_trace.py`,
+the Brazilian Portuguese messages in `locale/` and the table `spec/kg-contract-identities.json` (which gains the tag
+4.62.0 on the 4.30 identity) change; the full release also gets 65 new conformance cases (the suite goes from 881 to
+946). The SHOULD contract changes, so the gate prints the `· identity` notice once, and `python3 -I -B
+vendor/kg-ssot/tools/kg_gate.py --update` records the new identity. The three warnings and the form codes of
+`x_measurement` look only at the node itself, so they are inherited debt on an intact node, not a regression. Two cases
+compare as before and would ask for `--accept-regression`: an unknown key inside the profile
+(`form.unknown-key.node.x_measurement.<name>`) and a `receipt` locator out of form
+(`form.pattern.node.provenance.locator`). Measured on 2026-12-04, no tracked graph of this repository outside the suite
+nor of the first adopter, at its commit of that day, uses `x_measurement` or `scheme: receipt`, so nobody gets new debt
+today. Bring the release with `python3 -I -B vendor/kg-ssot/tools/kg_vendor.py update --tag kg-ssot-v4.63.0 --source
+https://github.com/marciocar/kg-ssot`. `strict-1` does not change.
+
+From `kg-ssot-v4.61.0` to `kg-ssot-v4.62.0`, nothing is required for the gate: the contract (v4.30), its identity and
+the verdicts are the same, the gate prints no new notice, and there is no ratchet debt to accept. It is a fix to the
+`kg_trace projection` output of 4.60.0 (manual, chapter 5), reported by the first adopter when it moved its pin to
+4.61.0. The vendor brings no new file. In the `gate` profile, `tools/kg_trace.py` changes, and so do its Brazilian
+Portuguese messages in `locale/` and the table `spec/kg-contract-identities.json`, which gains the tag 4.61.0 (the
+4.30 identity does not change); the full release also gets the new `spec/projection.schema.json`. Since 4.60.0, a page that declares the projection by `kg:` only also
+fed `uncited`, `elsewhere`, `outside` and `superseded_cited`, mixed with the `projection_of` pages. Those entries now go
+to `kg_uncited`, `kg_elsewhere`, `kg_outside` and `kg_superseded_cited`, with the same shape, and the four old keys hold
+only `projection_of` pages again, as before 4.60.0. They are all warnings, so the rc does not change. If you read
+`uncited`, `elsewhere`, `outside` or `superseded_cited` from the JSON of the projection to see `kg:` pages, read the
+`kg_*` keys now. The four keys are additive in `kg-ssot.projection/1`, outside `required`; if you validate the output
+against your own copy of `spec/projection.schema.json`, which has `additionalProperties: false`, update the copy, as in
+4.60.0. Measured on 2026-12-02, rc 0 before and after, with the same pages: on the first adopter, at its commit of that
+day and without `--with`, every entry of the four old keys came from `kg:` pages and moves (46 pages that cite no id, 123 ids elsewhere, 31
+in another repository not read and 36 superseded or refuted); in this repository, 3, 62, 6 and 14 move, and 1, 8 and
+14 `projection_of` entries stay in `elsewhere`, `outside` and `superseded_cited`.
+
+From `kg-ssot-v4.60.0` to `kg-ssot-v4.61.0`, nothing is required: the contract (v4.30), its identity and the verdicts
+are the same, the gate prints no new notice, and there is no ratchet debt to accept. The `gate` profile brings no new
+file and keeps its 21 files. It closes the final lot of the v5 decision with candidates 4 and 11. Candidate 4, the short
+factual label, was already the warning `form.range.node.label` (a SHOULD of the contract since v2, up to 280 characters
+counted in Unicode code points): the limit does not change, so the count of labels above 280 is the same before and
+after (2,160 nodes on the first adopter, at its commit of 2026-11-30; 220 nodes in 9 of the 51 graphs of this
+repository). The full release adds 2 conformance cases to `spec/conformance/fixtures/latest/form/narrative/` (the suite
+goes from 879 to 881): a label of 140 letters, each followed by a combining accent in the decomposed Unicode form (NFD),
+has 280 code points and does not warn, and one more letter warns; a reader of your own that counts bytes, converts to
+the composed form (NFC) or counts what a person sees as a character will fail one of them. Candidate 11 is
+documentation only (manual, chapter 3): the direction of the `source_tier` scale is now written down. If you stamp a
+tier, 10 is the strongest source and 3 or less is weak; tier 1 is not "primary source". Measured on 2026-11-30, about
+one inverted reading in 3,366 nodes with a tier (2,040 on the first adopter, at its commit of that day, and 1,326 in
+this repository); the destination of candidate 11 stays open with the maintainer.
+
+From `kg-ssot-v4.59.0` to `kg-ssot-v4.60.0`, nothing is required: the contract (v4.30) and the verdicts are the same,
+the vendor brings no new file, the gate prints no new notice, and there is no ratchet debt to accept. It is a tool
+change, candidate 15 of the v5 decision (manual, chapter 5). `kg_trace projection` now reads the `kg:` key of a note or a
+summary as the declaration of its projection: a page with `kg:` and no `projection_of`, which the scan used to skip, is
+checked and counted in `kg_pages`. Nothing on it fails, so the rc does not change: an id that resolves in no graph of the
+`kg:` goes to `kg_missing`, a `kg:` that names no graph that reads goes to `kg_unresolved`, a graph of the `kg:` that
+`projection_of` does not list goes to `kg_mismatch`, and a page that only `kg:` brings in and that does not read (a front
+matter that does not read or a body that is not UTF-8), or that has a malformed `projection_ignore` or
+`projection_faithful`, goes to `kg_broken`, all warnings. Measured on 2026-11-30, rc 0 before and after: on the first adopter, at its commit of that
+day, 1 page checked before and 174 after; in this repository, 48 and 73. The new pages also feed `elsewhere`, `outside`,
+`uncited` and `superseded_cited`. The five keys are additive in `kg-ssot.projection/1`; if you validate the output
+against your own copy of `spec/projection.schema.json`, which has `additionalProperties: false`, update the copy, as
+with `superseded_cited` in 4.46.0. To make a page fail on a missing id, declare `projection_of`.
+
+From `kg-ssot-v4.58.0` to `kg-ssot-v4.59.0`, contract v4.30 comes in, SHOULD only: no graph that passed fails, and no
+MUST verdict changes. One reader warning from the v5 decision (manual, chapter 4). `integrity.inverted-supports` warns on
+a `SUPPORTS` edge of the `edges` list that leaves a `claim`, `decision`, `rule` or `policy` and reaches an `evidence` of
+the same graph; it is rare (9 edges in 4 graphs of this repository outside the fixtures of the conformance suite, and 47 edges in the core). The fix is to swap `from`
+and `to`, or, when the `evidence` aggregates or restates the assertion, or the assertion only led to the measurement, to
+use `TRACES_TO` from the `evidence` instead of the swap. An edge between graphs is not judged. The SHOULD contract
+changes, so the gate prints the `· identity` notice once, and `python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update`
+records the new identity. The warning depends on the `node_type` of both ends of the edge, which a node's hash does not
+see, so it is not inherited debt: where it appears, turn the arrow around, or record the debt once, `python3 -I -B
+vendor/kg-ssot/tools/kg_gate.py --update --accept-regression "contract v4.30: inverted SUPPORTS edges"`. `strict-1`
+does not change.
+
+From `kg-ssot-v4.57.0` to `kg-ssot-v4.58.0`, contract v4.29 comes in, SHOULD only: no graph that passed fails, and no
+MUST verdict changes. Two reader warnings from the v5 decision (manual, chapter 4). `integrity.trace-not-a-path` warns on
+a `trace` with a command or prose instead of a path, a URL or a node; it is frequent (913 of the 3324 nodes of this
+repository and 1673 of the 9507 nodes of the core, 18% to 27%), and the fix is to keep only the
+anchor in `trace` and move how it was measured to `provenance.method` and the place inside the source to
+`provenance.locator`. It is contract-carried debt: with the `.kg-ssot/gate/` folder and the git history (`fetch-depth: 0`
+in CI), a node unchanged since the commit that wrote the baseline does not worsen and needs no `--accept-regression`; run
+`python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update` to record the new identity. `integrity.answered-question-open`
+warns on a pending `question` that a settled node `SUPERSEDES`, or that a `decision` `done` `SUPPORTS` or `TRACES_TO`; it
+depends on the status of another node, so it is not inherited debt. Where it appears, close the question (`done`), or,
+if it really stays open, turn the edge around (the question `TRACES_TO` the decision it came from), or record the debt
+once, `python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update --accept-regression "contract v4.29: answered questions
+still open"`. The same command covers `integrity.trace-not-a-path` in the four cases where inherited debt does not apply
+(the single file `--baseline X.json`, a shallow clone, a baseline changed since its commit or in no commit, and an identity
+outside the table). `strict-1` does not change.
+
+From `kg-ssot-v4.56.1` to `kg-ssot-v4.57.0`, contracts v4.27 and v4.28 come in, SHOULD only: no graph that passed
+fails, and no MUST verdict changes (one exception in the gate: a touched node that already used an `x_valid_from_status`
+key of its own next to `valid_from` now fails `--touched`). v4.27 brings the conditional synonym of `x_term` (`scope.level: condition` with
+`scope.when`); v4.28 brings `x_valid_from_status` (`unknown` or `none`) and four warnings, among them
+`integrity.web-evidence-without-valid-from` for a web evidence of impact 4 or more without `valid_from` (manual,
+chapter 4). The gate gains the opt-in strict profile `strict-1` (`--touched BASE --profile strict-1`) and
+`--profile-report`, and contract-carried debt (above): with the `.kg-ssot/gate/` folder and the git history
+(`fetch-depth: 0` in CI), the new v4.28 warnings on nodes unchanged since the commit that wrote the baseline need no
+`--accept-regression`, with the vendored kit or the package; run `python3 -I -B vendor/kg-ssot/tools/kg_gate.py
+--update` to record the new identity and the per-node hashes. In the four cases that still ask for it (the single
+file `--baseline X.json`, a shallow clone, a baseline changed since its commit or in no commit, and an identity
+outside the table), fix the graphs or record the debt once, `python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update
+--accept-regression "contract v4.28: web evidence without valid_from, debt that already existed"`. The vendor
+brings `spec/kg-contract-identities.json` and the strict profile files.
+
+From `kg-ssot-v4.54.0` to `kg-ssot-v4.55.0`, contract v4.25 comes in, SHOULD only: no graph that passed fails, and no MUST
+verdict changes. The new canonical profile is `x_ritual`, the agent ritual, on a `rule` or `policy` node, with its
+calendar (an RFC 5545 RRULE in a strict subset, `dtstart`, and an IANA time zone), judged only by its form (manual,
+chapter 3). The SHOULD schema changes, so the gate prints the `· identity` notice on the first run and passes (unless
+`--strict-identity`), and `kg_gate.py --update` records the new identity. A graph that already carries an `x_ritual` out
+of form, or on another node type, gets a SHOULD warning that a baseline per graph or per node sees as new debt: fix the
+form, or record it with the reason, `python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update --accept-regression
+"contract v4.25: the agent ritual, debt that already existed"`. A graph without the key sees nothing new. Two tools are
+new and change no verdict: `kg_validate.py --rituals WHEN` lists the rituals per owner (open failure, never run, late,
+by event, on time), reading the graph and, with `--runs`, the executor's run log in CloudEvents; and `kg_gate.py
+--rituals-overdue`, off by default, fails an overdue ritual (run it in a scheduled job, since it reads the clock). The
+calendar is expanded only with the new `rituals` extra (`tools/requirements-rituals.txt`, with hashes, or `pip install
+"kg-ssot[rituals]"`). So the `gate` profile goes from 19 to 21 files (`tools/kg_rituals.py` and
+`tools/requirements-rituals.txt`), and `update` brings them. The `kg-mcp` gains `--serve-ref` (serve exactly the tree
+of a branch or a signed tag, with `--verify-signers` and `--serve-state`) and `--secret-file`. The full release adds
+the 124 conformance cases of `spec/conformance/fixtures/latest/form/ritual/` (the suite goes from 621 to 745).
+
+From `kg-ssot-v4.52.0` to `kg-ssot-v4.53.0`, nothing is required: the contract (v4.23) and the verdicts are the same, and
+the full release brings no new file. The `gate` profile now carries `tools/kg_vocab.py`, which was already in the full
+release, and has 19 files. One output can differ: `kg_audit.py` now checks the graphs the package reads with the
+reference reader, and a graph among them that fails the MUST is broken input (rc 2, no package) instead of a package with
+a false gap; a confirmed piece of evidence whose `verified_at` is not a date stops the package instead of showing an
+`evidence-unstamped` gap.
+
+From `kg-ssot-v4.51.0` to `kg-ssot-v4.52.0`, contract v4.23 comes in, SHOULD only: no graph that passed fails, and no MUST
+verdict changes. It adds the disposal deadline of the whole graph, in `meta`: `x_dispose_by` (a calendar date),
+`x_dispose_basis` (the basis, text that is not empty), and `x_hold` (a suspension with `reason` and `until`), judged
+only by their form, never by the date coming due; on a node, the three keys warn as `form.misplaced.node.<key>`. A graph
+that already used one of these names as a free `x_` key with another shape gets a SHOULD warning: a baseline per graph
+or per node sees it as a new debt code, and the fix is the shape (manual, chapter 3), or, to record it as debt with the
+reason, `python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update --accept-regression "contract v4.23: disposal profile
+out of form, debt recorded"`. `kg_validate.py --due` lists the disposal that came due, the one held, and the conflict
+with a node's `retain_for`; the lists show up only when they have something, so a scheduled job that reads the
+`kg-ssot.due/1` JSON of a graph without the profile reads the same bytes; a report that carries the new lists does not
+validate against the 4.51 schema, so a job that validates it brings the new `spec/due.schema.json`. A `days_late` of 0
+now reads `(on the date)`. The date opens the disposal procedure, and no
+tool deletes anything. The vendor brings one new file, `tools/kg_policy.py`, the pure reader of the kg-mcp area policy,
+also in the `gate` profile, which now has 18 files. Opt-in: `kg_gate.py --classification-floor LEVEL --area-policy FILE`
+fails a graph at the level or above, in the order of the policy's `levels`; it reads every tracked `.kg.yaml` and
+`.kg.json`, the vendor included, so with the full release vendored add `--exclude 'vendor/kg-ssot/*'`; in CI it blocks the merge, not the entry
+of the data, and the manual gives the pre-commit recipe with `--touched`.
+
+From `kg-ssot-v4.50.0` to `kg-ssot-v4.51.0`, contract v4.22 comes in, SHOULD only: no graph that passed fails, and no MUST
+verdict changes. It adds the `private-cite:<id>` marker for citing a node in a private repository from a public graph:
+`private-cite:` and a random id of 22 to 43 base64url characters, one per citation (`kg_trace.py private-cite-id`
+prints one), with the repository, commit, and path kept in a resolution table inside the private repository, never in
+the graph, and with `provenance.node_sha256` left out. A `provenance.source` that starts with `private-cite:` and is out
+of that form warns as `form.pattern.node.provenance.source`. No graph uses the marker before this version, so the
+update itself brings no new debt. If your gate fails later, while you migrate citations, the fix is the id: write a
+marker from `private-cite-id`. A baseline per graph or per node (`--granularity node`) sees that warning as a new SHOULD
+debt code; to accept it as debt instead, with the reason, which keeps the ratchet against growth: `python3 -I -B
+vendor/kg-ssot/tools/kg_gate.py --update --accept-regression "contract v4.22: private-cite marker out of form, debt
+recorded while migrating"`, or your own gate's equivalent. The form does not prove randomness or uniqueness; the id
+comes from `private-cite-id`. `kg_trace.py check` never reads the marker in form and never counts it as missing; its JSON
+output gains `schemes.private_cite` and `skipped.private_cite` only when they are above 0. A value that starts with
+`private-cite:` and is out of form is checked as an ordinary source and counts as missing, so `--strict-sources` and
+`kg_gate.py --sources` fail on it. Opt-in: `kg_gate.py --private-repos FILE` fails a private repository cited without the
+marker; FILE is private, one pattern per line (a URL prefix, `owner/repo`, or `repo@`; `#` starts a comment only at the
+beginning of a line, and a pattern with a space or a `#` inside is rc 2), and the output names graph, node, and field,
+never the pattern, with a key, node id, or graph path that contains a pattern masked. It searches values and keys,
+after `%xx` decoding (once: double encoding is not covered) and NFC; look-alike characters are not covered, and a pattern
+with an invisible format character (Unicode Cf) is rc 2. A YAML comment in a graph that parses is not read, and it does
+not read a `.kg.json`, nor, by default, the fixtures, `docs/materials/`, and the vendor, nor what `--exclude` leaves out
+(manual, chapter 5). In a `trace`, and only there, the marker may carry the node fragment, since the prose rule swaps
+only the repository name: `plans#D_PLAN_1112` becomes `private-cite:Qm3x7Rk2vTz9LpWc4HnYa8#D_PLAN_1112`, counted as a
+private citation, never as missing. After the `#` goes only the node id; the path, the commit, and the file name
+stay in the private table. A trace whose fragment carries `/`, `.`, `:`, `#`, `@`, or a space counts as missing, loudly. A commit hash alone or a bare word is a valid id and cannot be told apart, so the node id after the `#` is public: it must not name a private subject, file, path, or commit. In `provenance.source` and `provenance.locator` the marker is the whole value.
+
 From `kg-ssot-v4.49.0` to `kg-ssot-v4.50.0`, the contract (v4.21) and its verdicts are the same, and the vendor brings no new
 file. Two things can change. If you run `kg-mcp --area-policy`, a key repeated in the same object or a policy file
 larger than 1 MiB now makes the policy invalid, even without `roles`: the server does not start with it, and one
@@ -405,7 +766,8 @@ only retyped. Opt-in: `roles` and `members` in the area policy, and `kg_migrate.
 From `kg-ssot-v4.48.0` to `kg-ssot-v4.49.0`, contracts v4.20 and v4.21 come in, SHOULD only: no graph that passed
 fails, and no MUST verdict changes. v4.20 adds the `x_classification` profile in `meta`. v4.21 adds two warnings:
 `form.deprecated.node.provenance.method`, the Portuguese class of `provenance.method` (`medição`, `leitura`, `juízes`,
-`derivado`, `testemunho`), which still passes and leaves in v5, not before 2027-03-31 (write `measurement`, `reading`,
+`derivado`, `testemunho`), which still passes and stays a warning in v4 (no v5 is planned since the decision of 2026-11-28; the optional
+`strict-1` profile fails it on a touched node) (write `measurement`, `reading`,
 `judges`, `derived`, or `testimony`); and `form.required.node.provenance` at the SHOULD level, an `evidence` node that is
 not `unverifiable` or a `decision` `done` without `provenance`. When your graphs carry them, both are new SHOULD debt
 codes, and `kg_gate.py` fails after the update, with a baseline per graph or per node (`--granularity node`). Measured on the first adopter, at the
@@ -854,7 +1216,7 @@ From `kg-ssot-v4.10.0` to `kg-ssot-v4.11.0`, contract v4.4 comes in: one SHOULD 
 verdicts.
 - **`integrity.refutes-unreconciled`:** a node that receives `REFUTES` and stays live (neither `superseded` nor
   `refuted`; only a `question` that is `done` does not warn). The graph asserts and refutes the same thing. One
-  adopter's radar already fails this case as a contradiction; here it warns now and becomes MUST in a future version.
+  adopter's radar already fails this case as a contradiction; here it warns, and no major version that would make it MUST is planned.
 - **The strict YAML profile:** the unnamed `!` tag (also `!<!>`), a `!!timestamp` whose text is not a date, and a tab
   outside quotes, blocks, and comments fail as `parse.yaml-error`, in the reference and in the JS reader. The tab
   already failed in the reference; the `!` tag and `!!timestamp` change. Measured on 2026-10-20, none of the 1,391
@@ -929,7 +1291,8 @@ most 128 nested collections, and unique keys. In `.kg.json`, these points fail (
 **The gate still measures only `.kg.yaml`**: a `.kg.json` committed to the repository is not measured by
 `kg_gate.py`. Since 4.14.0 (contract v4.7), `external_edges` can also point to `.kg.json`, and the gate reads those as
 targets. If you keep `.kg.json` in the repository and want CI to enforce it, run `kg_validate.py` on them in a step of
-its own.
+its own. (This held up to 4.56.0. After it, the gate measures a tracked `.kg.json` like a `.kg.yaml`, in every mode;
+the changelog says what the first run after the update shows.)
 
 ## 5. From v3 to v4
 
@@ -947,7 +1310,7 @@ What changes in v4:
 - **An unknown key without the `x_` prefix fails** at the top level, in `meta`, in a node, and in an edge
   (`form.unknown-key.<scope>.<key>`), and a name without `x_` that is not even a slug fails as
   `form.pattern.<scope>.key`. Inside `provenance`, an unknown key still only warns.
-- **`provenance.method` has a vocabulary** (SHOULD in v4, MUST in v5): `'<class>: <detail>'`. The class says **what
+- **`provenance.method` has a vocabulary** (SHOULD in v4; no v5 is planned): `'<class>: <detail>'`. The class says **what
   kind of evidence supports the claim**: `medição` (measurement: whoever established the claim ran and recorded the
   command), `leitura` (reading: a primary document), `juízes` (judges: a panel of agents or judges), `testemunho`
   (testimony: a person or session stated it; this includes a third party's measurement read here), or `derivado`
@@ -961,7 +1324,7 @@ What changes in v4:
   Since contract v4.16 the canonical class names are in English (`measurement`, `reading`, `judges`, `derived`,
   `testimony`); the five Portuguese words above are still accepted as aliases, with no warning.
   **Watch out:** if your CI requires new graphs to come out clean at the SHOULD level too, this warning already fails
-  there in v4, not only in v5. Adjust the generators that write `provenance` first.
+  there in v4. Adjust the generators that write `provenance` first.
 
 The path, in a single PR:
 1. `python3 -I -B vendor/kg-ssot/tools/kg_vendor.py update --tag kg-ssot-v4.19.1 --source https://github.com/marciocar/kg-ssot`

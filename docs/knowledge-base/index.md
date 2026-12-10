@@ -1,6 +1,6 @@
 # 📚 Índice - Knowledge Bases
 
-> **Última atualização**: 2026-10-20 | **Gerado por**: `/docs:build-index` · contagens conferidas contra o disco pela REGRA 110 (`.claude/validation/kb-index-check.sh`)
+> **Última atualização**: 2026-11-25 | **Gerado por**: `/docs:build-index` · contagens conferidas contra o disco pela REGRA 110 (`.claude/validation/kb-index-check.sh`)
 
 Índice das **Knowledge Bases** do Sistema Onion — conhecimento estruturado para consumo por IA e referência técnica.
 
@@ -8,8 +8,8 @@
 
 ## 📊 Estatísticas
 
-- **108 documentos de conteúdo** de knowledge base (exceto `index.md` e READMEs de (sub)categoria)
-- **55** em `concepts/` · **9** em `frameworks/` · **7** em `tools/` · **5** em `platforms/` · **4** em `patterns/` · **1** em `architectures/` · **2** em `meta/` · **8** em `agentic-patterns/` (+ 4 READMEs de (sub)categoria) · **4** em `education/` (+ 1 README de categoria) · **13** em `decisions/` (+ 1 README de categoria)
+- **122 documentos de conteúdo** de knowledge base (exceto `index.md` e READMEs de (sub)categoria)
+- **65** em `concepts/` · **9** em `frameworks/` · **7** em `tools/` · **5** em `platforms/` · **4** em `patterns/` · **1** em `architectures/` · **2** em `meta/` · **8** em `agentic-patterns/` (+ 4 READMEs de (sub)categoria) · **4** em `education/` (+ 1 README de categoria) · **17** em `decisions/` (+ 1 README de categoria)
 
 ---
 
@@ -17,14 +17,14 @@
 
 ```
 docs/knowledge-base/
-├── concepts/            # 55 — Conceitos fundamentais
+├── concepts/            # 65 — Conceitos fundamentais
 ├── frameworks/          # 9  — Frameworks e metodologias
 ├── tools/               # 7  — Ferramentas e recursos
 ├── platforms/           # 5  — Plataformas e tecnologias
 ├── patterns/            # 4  — Padrões de implementação (SDAAL, apresentações, policy-as-data, GLPI→Zoho)
 ├── architectures/       # 1  — C4 + ADR patterns
 ├── meta/                # 2  — Padrões de criação de comandos + identidade/produto
-├── decisions/           # 13 — ADRs: por que o mecanismo é como é + 1 README
+├── decisions/           # 17 — ADRs: por que o mecanismo é como é + 1 README
 ├── education/           # 4  — Vertical educacional (fonte≠derivação: theories/ + applications/) + 1 README
 └── agentic-patterns/    # 8  — Como IA + harness colaboram (KB viva do campo) + 4 READMEs
     ├── harness/         #     Internals de harnesses específicos
@@ -34,7 +34,7 @@ docs/knowledge-base/
 
 ---
 
-## 🧠 Conceitos Fundamentais (55)
+## 🧠 Conceitos Fundamentais (65)
 
 - [Abstraction Patterns Catalog](concepts/abstraction-patterns-catalog.md) — catálogo de padrões de abstração
 - [Onboarding do adotante](concepts/adopter-onboarding.md) — a fonte canônica da orientação de adoção (vendorizada); guias por adotante apontam para cá, não duplicam
@@ -47,6 +47,7 @@ docs/knowledge-base/
 - [Consolidated to Tasks Patterns](concepts/consolidated-to-tasks-patterns.md) — transformação de conhecimento consolidado em tasks
 - [Constellation of Studies](concepts/constellation-of-studies.md) — **CANDIDATO** — a constelação de estudos `discuss/*`: mapa macro das N estrelas (fase · next_action · convergência de tags), read-only
 - [Context Window Optimization](concepts/context-window-optimization.md) — otimização de contexto, prompt caching e custo multi-agente
+- [Nomes do ecossistema](concepts/ecosystem-naming.md) — prefixo por tipo (company-brain-, second-brain-, onion-, onion-vps-); peça antiga ganha alias registrado e gatilho de rename, nunca rename no susto; as guardas varrem o alias como o id
 - [Decision Snapshot Retention](concepts/decision-snapshot-retention.md) — rastreabilidade atômica sustentável: payload mínimo (decisão, não universo) + política de retenção
 - [Discussion Worktrees](concepts/discussion-worktrees-pattern.md) — frentes de discussão isoladas (pensa, não entrega); estende parallel-worktrees
 - [Domain Context Lifecycle](concepts/domain-context-lifecycle.md) — contexto de domínio como SSOT viva (CRUD+), não snapshot; fundamenta a regra L0 e o ciclo *Manage*
@@ -61,6 +62,8 @@ docs/knowledge-base/
 - [Meeting Transcription to Knowledge Base](concepts/meeting-transcription-to-knowledge-base.md) — framework EXTRACT
 - [Multi-repo Federation](concepts/multi-repo-federation.md) — contratos spec-as-code + ledger git (topologia peer)
 - [Onion Abstraction Doctrine](concepts/onion-abstraction-doctrine.md) — quando algo vira SDAAL (e quando não vira): Teste do Eixo (≥2 impls reais · escolha do `.env` · consumidor cego) + Teste do Gatilho; 3ª irmã das doutrinas de decisão
+- [Acelerar o caminho do merge ao CI](concepts/merge-to-ci-acceleration.md) — por que uma leva de PRs leva horas (a bancada de 67 mil linhas mudada dos dois lados, projeções, worktree fora do head), a fila de merge só existe em organização, e a ordem das curas sem perder cobertura (SAC-625)
+- [O escritor pós-merge das projeções geradas](concepts/postmerge-projection-writer.md) — por que as projeções saem do PR e são escritas na main depois do merge, o regime por repo (chave dupla), o escritor sem bypass (check-run publicado pelo job, fast-forward com teto) e o custo declarado (SAC-626)
 - [Onion Dogfooding Doctrine](concepts/onion-dogfooding-doctrine.md) — padrão master de evolução: rodar de verdade → aprender → resolver (fix → re-dogfood); o "re-" unificado (toda verdade tem TTL) + `read(KG)`/`write(KG)` no loop
 - [Doutrina do `/meta:drive`](concepts/onion-drive-doctrine.md) — contrato do driver de plano: o laço, o roteamento por KIND de nó, a tabela de selagem e os anti-padrões
 - [Elenxo & Bulbo](concepts/onion-elenxo-doctrine.md) — **a doutrina fundacional**: o método que se refuta em público (5 etapas obrigatórias — prescrição que reprova, não rótulo) + a arquitetura de 4 camadas com porosidade epistêmica; inclui a tabela empréstimo-vs-cunhagem
@@ -78,18 +81,25 @@ docs/knowledge-base/
 - [Onion Working Method](concepts/onion-working-method.md) — porta de entrada do método: Seleção (catálogo) + Execução (PFR + coordenação por modo) + Validação (dogfood + adversarial) + Disciplina; mapa de fontes meta-spec/KB/ADR/RFC
 - [Parallel Work Worktrees](concepts/parallel-work-worktrees-pattern.md) — trabalho paralelo em worktrees independentes
 - [Public Door vs Private Core](concepts/public-door-vs-private-core.md) — porta pública ≠ core privado: a fronteira entre onde a família se adota e onde ela evolui
+- [Second Brain e a central](concepts/second-brain-central.md) — o company-brain é o produto, o second-brain a versão pessoal e a central o uso dele no WhatsApp (canal e agente, sem memória própria); mapa da POC (SAC-947, SAC-950)
 - [Secret Handling (Agent)](concepts/secret-handling-agent.md) — regra dura: agente nunca pede/aceita segredo em texto claro; receituário capability-split → terminal real → efêmero → fora-de-banda → container (crédito: adotante de campo, dogfood real)
+- [Mandar imagem para a sessão](concepts/send-image-to-session.md) — ponte de imagem do Windows à sessão na VPS: atalho por sftp (principal) e Gokapi pelo navegador (segundo); a imagem chega pelo caminho do arquivo
 - [Session Memory Lifecycle](concepts/session-memory-lifecycle.md) — memória persistente do harness como 4º contexto auditável, irmã de domain-context-lifecycle
 - [Fonte ≠ Derivação](concepts/source-vs-derivation.md) — fronteira física entre conhecimento-fonte e nossa leitura dele; família do "declarado ≠ verificado"
 - [Spec-as-Code Strategy](concepts/spec-as-code-strategy.md) — hierarquia de especificações (L0-L3)
 - [Spec-Driven Development](concepts/spec-driven-development.md) — metodologia emergente de desenvolvimento com IA
 - [Specification-Driven AI Abstraction Layer (SDAAL)](concepts/specification-driven-ai-abstraction-layer.md) — padrão-pai das camadas de abstração
 - [Task Manager Abstraction](concepts/task-manager-abstraction.md) — instância canônica do SDAAL (API-first; MCP opcional)
+- [Operar as sessões no tmux](concepts/tmux-operation-guide.md) — guia em linguagem simples: servidor, sessão, janela e painel; atalhos (`Ctrl-b d`, `s`, `[`, `o`, `z`, `x`); copiar e colar por OSC 52 com Shift+arrastar de reserva; a config da casa (`onion-attach --install-tmux`); entrar pelo nome com `onion-attach`; o que fazer quando a sessão some; limites medidos
 - [Transfer Heuristic (Aristóteles)](concepts/transfer-heuristic-aristotle.md) — **CANDIDATO** — régua de transferência *igual → transfere / diferente → desenha* (lente de Aristóteles); invocada por `/meta:adopt`
 - [Transformer Architecture](concepts/transformer-architecture.md) — Transformer: a arquitetura por trás do reasoner do Onion
 - [Verify-External-for-Current](concepts/verify-external-for-current.md) — forcing function: claim sobre atual/emergente/popular (versão·device·player·framework·tendência) ⇒ verify externo (web) obrigatório; WebFetch é budget separado do WebSearch; sem verificar → declarar "não verificado". O `verify(vivo)` do SSOT-as-runtime aplicado ao mundo externo
 - [Sem dependência de serviço externo](concepts/no-external-service-dependency.md) — decisão do maestro (2026-10-27): o núcleo roda local e aberto; serviço externo, sobretudo pago, só como ponte opcional declarada com alternativa local nomeada. Critério: funciona sem rede para terceiro, ou nomeia o caminho local. Caso aplicado: o Gamma
+- [Linguagem Simples por superfície](concepts/plain-language-by-surface.md) — a régua da ABNT NBR ISO 24495-1:2024 onde um humano lê (maestro, docs, commit, card, público), fora do tráfego de máquina: 11 itens com o sinal que mede cada um; decisão `D_PLAIN_LANGUAGE_STITCH_1121` (costurar)
+- [Catraca de decisões](concepts/decision-ratchet-doctrine.md) — quem decide cada ato (2026-11-20): classe A automático (hoje só o que não muda estado), B «pode rodar» digitado pelo maestro, C só o maestro; força da prova em eixo separado; lista fixa de C que nunca desce; afrouxar só com histórico medido; livro para explicação e auditoria, com o teto declarado
 - [Base atual, sempre](concepts/keep-current-doctrine.md) — ordem eterna do maestro (2026-10-16): construir sobre a origin/main recém-buscada e as versões atuais; defasagem é subida ou nomeada; faltou pacote ⇒ pedir autorização e instalar. Cobrada pelo hook `session-currency-check.sh` (medidor `currency-census.sh`)
+- [Nascimento de peça](concepts/piece-birth.md) — quando uma peça está pronta e quem merja o quê (2026-11-21, card SAC-479): porta de 4 critérios (registro com members-validate rc 0, dono com card de arranque, sponsor, revisão separada) e a condição permanente do pin depois do merge; o PR de nascimento vai ao maestro ou ao core, depois a sessão dona merja o próprio repo; deploy e produção ficam com o maestro, repo de outro dono nunca; decisão `D_PIECE_BIRTH_DOCTRINE_1121`
+- [Um dono por repo, com escritores orquestrados](concepts/one-owner-orchestrated-writers.md) — a superação do I3 (2026-11-29, card SAC-575): de «um escritor por repo» para «um dono por repo»; cinco condições (dono registrado que comanda, escrita por pedido ou aceite, branch e worktree próprias, merge serializado pelo dono, rastro); escrever sem o dono saber segue proibido; afrouxar as cinco condições, as guardas de segredo e de .env ou a dispensa de CI segue com o maestro; decisão `D_I3_ONE_OWNER_ORCHESTRATED_WRITERS_1129`
 - [Worklog Protocol](concepts/worklog-protocol.md) — sessões retomáveis com eficácia de IA (STATE.md, leitura Tier 0→3, checkpoint)
 
 ---
@@ -147,7 +157,7 @@ docs/knowledge-base/
 
 ---
 
-## 🧭 Decisões — ADRs (13 + 1 README)
+## 🧭 Decisões — ADRs (17 + 1 README)
 
 > Por que o mecanismo é como é. Ver o [README](decisions/README.md) para o formato.
 
@@ -156,8 +166,12 @@ docs/knowledge-base/
 - [Transporte × execução](decisions/onion-adr-comms-transport-vs-execution-2026-06.md) — o eixo de risco da comunicação: transporte automático, execução com gate
 - [Constelação de Estudos](decisions/onion-adr-constellation-operating-model-2026-07.md) — estudos isolados e core observatório sob convite (proposto, gated)
 - [`/meta:create-vertical`](decisions/onion-adr-create-vertical-2026-07.md) — generalizar o padrão hub-onion para scaffoldar verticais de projeto
+- [Destino declarado em cada decisão](decisions/onion-adr-decision-destination-2026-11.md) — mecanismo (com card da guarda) ou desenho (só texto); a dívida de decisão sem guarda fica contável; superação declarada do `status` do MADR
+- [Catraca de decisões automáticas](decisions/onion-adr-decision-ratchet-2026-11.md) — classe pelo ato, força separada, afrouxar só com histórico; as opções do Delphi de 7 sessões e o dissenso registrado
 - [Design estende o KG](decisions/onion-adr-design-extends-kg-2026-07.md) — sem grafo próprio para o design: divergir vs reger, atom-map como join
 - [Contexto de domínio como SSOT viva](decisions/onion-adr-domain-context-lifecycle-2026-06.md) — o ciclo de vida CRUD+ dos contextos de domínio
+- [Merge de guarda em lote](decisions/onion-adr-guard-merge-batch-2026-11.md) — «pode rodar lote» só com CI verde e revisão isolada, registro por merge; confronto com merge queue e merge trains
+- [Fila única de passo pesado](decisions/onion-adr-heavy-step-queue-2026-11.md) — teto de 2 pre-commits ou bancadas ao mesmo tempo na máquina compartilhada; confronto com o `concurrent` do GitLab Runner
 - [Ledger de co-evolução](decisions/onion-adr-ledger-format-location-2026-06.md) — formato e localização: o markdown fica, repo neutro gated
 - [Relay manual entrega-sem-commit](decisions/onion-adr-manual-relay-subprotocol-2026-06.md) — o sub-protocolo do transporte manual de co-evolução (`/meta:co-relay`)
 - [Git hooks nativos](decisions/onion-adr-native-githooks-standard-2026-06.md) — `core.hooksPath` é o padrão de pre-commit; husky/lefthook são opção do adotante

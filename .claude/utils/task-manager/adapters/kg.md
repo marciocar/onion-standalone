@@ -1,0 +1,108 @@
+# Adapter `kg` — a FONTE das tarefas no grafo (local, sem rede)
+
+> Provider local do task manager (SAC-853, 2026-12-07). Executa a decisão D_ONION_TRACKER_SOURCE_WINDOW_SPLIT_1205
+> (opção A, grafo da curadoria): a **fonte** é o grafo, e a **janela** (Linear hoje) vira projeção de mão única.
+> O executável é `kg.py`; a declaração é `kg.capabilities.tsv` (REGRA 103 e REGRA 104).
+
+## Configuração
+
+| Variável | Obrigatória | O que é |
+|---|---|---|
+| `TASK_MANAGER_PROVIDER` | sim | `kg` |
+| `KG_TASKS_ROOT` | sim | caminho **absoluto** do armazém, **fora** de worktree git (o `kg_store` recusa disco e versionado dentro de worktree). Não é segredo: o `env-check.sh --get` o entrega. |
+| `KG_TASKS_RETRIES` | não | tentativas no conflito dos verbos que relêem (default 20) |
+| `KG_TASKS_HOLD_S` | não | só para a bancada: segundos de pausa entre ler e gravar (teto 10), para sobrepor processos de verdade |
+
+Sem `KG_TASKS_ROOT` o executável sai com rc 2: nunca cai num default dentro do repo. Não há default no código; o
+caminho **recomendado, PROVISÓRIO** `$HOME/.local/share/onion/kg-tasks/<repo>`, combinado com a vps-ops: ele ainda depende da decisão de como sessões em outras máquinas escrevem no armazém (SAC-881, a troca do Linear pelo grafo);
+o primeiro uso de verdade espera o backup cifrado desse caminho (SAC-879).
+
+**Durabilidade:** o armazém é `VersionedStore` (cabeça em disco, `.kg-store/events.jsonl` e `.kg-store/blobs/`): o
+histórico por card fica, sem git, e é verificável: cada evento aponta para um blob cujo sha256 confere, e os seq são
+contínuos (caso `history` da bancada, com blob apagado, adulterado e buraco no seq reprovando). Nenhum backup o cobre
+ainda: o caminho provisório entra no backup cifrado antes da primeira escrita de verdade (SAC-879).
+
+**Limites declarados:** o `env-check.sh --test` roda um `item.list`, e o init do armazém cria a raiz se ela não existe
+(o teste de conexão tem esse efeito). Raiz dentro de pasta `.git` sai rc 2; um repo bare fora de `.git` não é
+detectado (o `kg_store` só reconhece worktree). Argumento que não é texto UTF-8 sai rc 2 antes de qualquer gravação.
+
+**Dependências:** `python3`, PyYAML e a kg-ssot vendorizada em `vendor/kg-ssot/` (o `kg_store` e o `kg_validate`). Repo sem
+o vendor (uma porta ou um adotante que não vendoriza a kg-ssot) não roda o provider: o executável sai com rc 2 nomeando o
+que falta. Teste de conexão: `env-check.sh --test` com `TASK_MANAGER_PROVIDER=kg` abre o armazém e lista, sem rede.
+
+## Topologia (medida antes do código)
+
+Um armazém `VersionedStore` do `kg_store` (kg-ssot vendorizada) por instalação, **um grafo por card**
+(`cards/kg-<n>.kg.yaml`). O flock do armazém serializa todas as sessões (um escritor por vez); o sha otimista é por
+grafo, logo por card. Medição e escolha em `docs/onion/graph/tm-kg-provider-2026-12.kg.yaml`
+(D_TM_KG_TOPOLOGIA_CARD_PARTITION_20261207): o grafo por repo recusava 19-66% das escritas por sha; a partição por
+card, 0-3,6%. As leituras com 250 e 775 cards (E_TM_KG_LEITURAS_20261207): o item.list do pulso leva
+0,8-1,8 s, e o armazém, fora do repo, não acrescenta grafo à varredura do lint, do pulso nem do CI.
+
+## Modelo do card
+
+- Nó `KG_<n>` (`node_type: artifact`; `label` = título; `narrative` = descrição) e a âncora `KG_<n>_BOARD` no
+  mesmo grafo (o contrato reprova nó solto: `integrity.orphan-node`).
+- `x_task` (extensão `x_*`, **fora** do contrato v4): `key`, `state`, `created_at`, `updated_at`, `priority`,
+  `project`, `parent`, `history[]`, `comments[]`.
+- `status` do contrato deriva do estado: `Done` → `done`, `Canceled` → `superseded`, o resto → `open`.
+- O `state.type` devolvido segue o vocabulário do Linear (`backlog`, `unstarted`, `started`, `completed`,
+  `canceled`), que o pulso da batuta e o `/engineer:cycle` já leem.
+- A mãe de uma subtarefa vai em `x_task.parent`; nunca aresta entre grafos.
+
+## Mapa da interface → executável
+
+```text
+createTask(input)            → tm.sh item.create --title T [--description D] [--parent KG-n] [--state S] [--priority 0-4] [--project P]
+getTask(id)                  → tm.sh item.read KG-n [--lean]
+updateTask(id, patch)        → tm.sh item.update KG-n [--title T] [--description D] [--expected-sha256 SHA]
+listTasks(filter)            → tm.sh item.list [--state N] [--state-type a,b] [--older-than-days N] [--project P] [--with-description] [--limit N]
+createSubtask(parent, input) → tm.sh hierarchy.subtask_create KG-n --title T [--description D]
+getSubtasks(id)              → tm.sh hierarchy.subtask_list KG-n
+updateStatus(id, state)      → tm.sh status.transition KG-n <estado> [--expected-sha256 SHA] [--by quem]
+addComment(id, body)         → tm.sh comment.add KG-n "texto" | --body-file <arquivo>
+getComments(id)              → tm.sh comment.list KG-n
+searchTasks(query)           → tm.sh search.query "<texto>" [--limit N]
+getProjectList()             → tm.sh project.list
+getProject(name)             → tm.sh project.read <nome>
+validateTaskId(id)           → tm.sh id.validate <id>
+```
+
+Estados: `Backlog`, `Todo`, `In Progress`, `In Review`, `Done`, `Canceled` (o nome casa sem diferenciar caixa).
+Transição para o estado atual devolve `{"unchanged": true}` e não grava. Prioridade vai de 0 a 4 (a escala do Linear);
+fora disso, opção sem valor, `--state-type` desconhecido, `--older-than-days` fora de 0-36500, `--parent` vazio,
+id fora da forma `KG-<n>` (inclusive com quebra de linha) e `--limit` < 1 saem rc 2. A transição sem mudança ainda
+confere o `--expected-sha256`: sha velho é conflito. Um texto que começa com `--` vai depois do
+separador `--`. As listas usam os envelopes do adapter do Linear: `item.list` e `search.query` em `issues`,
+`comment.list` em `comments` e `hierarchy.subtask_list` em `subtasks`, todos com `count`.
+
+## Concorrência
+
+- `item.create`, `hierarchy.subtask_create` e `comment.add` relêem e tentam de novo no conflito: não dependem do que
+  o outro escreveu.
+- `status.transition` e `item.update` **não** tentam de novo: gravam com o sha lido (ou o `--expected-sha256` do
+  chamador). No conflito saem rc 1 com `reason: conflict` e `head_sha256` no stdout, e quem chamou relê e decide.
+
+## Fora desta fatia
+
+Arquivar (`item.archive`), estimativa, prazo, anexos, atividade como verbo, lote e a projeção para a janela (o
+projetor de mão única para o Linear). O servidor kg-writer (`ops/mcp-onion-kg-writer`) não escreve no armazém de
+tarefas: os escritores são as sessões, pelo `tm.sh`.
+
+## Medições
+
+Todas com `TASK_MANAGER_PROVIDER=kg` e `KG_TASKS_ROOT` num diretório de `mktemp -d`, pelo `tm.sh`, na worktree do
+SAC-853 (kg-ssot 4.66.1). A bancada `.claude/validation/task-manager-kg-bench.py` refaz o comportamento no lint.
+
+- MEDIDO AO VIVO 2026-12-07 item.create: `tm.sh item.create --title "Card A" --description "desc A" --project Core` devolveu KG-1 com rc 0; o grafo `cards/kg-1.kg.yaml` existe no armazém e passa no kg_validate (rc 0) e no kg_gate (3 grafos, 3 passam MUST, 0 de dívida).
+- MEDIDO AO VIVO 2026-12-07 item.read: `tm.sh item.read KG-1` devolveu título, descrição, estado, comentários, atividade e as subtarefas KG-2 e KG-3; card inexistente (KG-99) sai rc 1.
+- MEDIDO AO VIVO 2026-12-07 item.update: `tm.sh item.update KG-1 --title "Card A2"`, relido pelo item.read, traz o título novo e a descrição intacta.
+- MEDIDO AO VIVO 2026-12-07 item.list: `tm.sh item.list --state-type started,backlog` devolveu 3 cards, do mais novo ao mais velho, com o state.type do vocabulário do Linear.
+- MEDIDO AO VIVO 2026-12-07 hierarchy.subtask_create: `tm.sh hierarchy.subtask_create KG-1 --title "Sub C"` criou KG-3 com x_task.parent KG-1.
+- MEDIDO AO VIVO 2026-12-07 hierarchy.subtask_list: `tm.sh hierarchy.subtask_list KG-1` devolveu KG-2 e KG-3.
+- MEDIDO AO VIVO 2026-12-07 status.transition: `tm.sh status.transition KG-1 "in progress"` gravou In Progress (type started) com o histórico Backlog → In Progress; estado desconhecido sai rc 2.
+- MEDIDO AO VIVO 2026-12-07 comment.add: `tm.sh comment.add KG-1 "primeiro comentário"` gravou o corpo com acento, devolvido idêntico pelo comment.list.
+- MEDIDO AO VIVO 2026-12-07 comment.list: `tm.sh comment.list KG-1` devolveu o comentário com id KG-1#c1 e a data da gravação.
+- MEDIDO AO VIVO 2026-12-07 search.query: `tm.sh search.query sub` achou os 2 cards com «sub» no título.
+- MEDIDO AO VIVO 2026-12-07 project.list: `tm.sh project.list` devolveu o projeto Core, o único com card.
+- MEDIDO AO VIVO 2026-12-07 project.read: `tm.sh project.read Core` devolveu 1 card, contado por estado.

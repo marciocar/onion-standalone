@@ -157,7 +157,7 @@ escada (sem `x_dissect_level`: a ideia não sustenta o veredito de uso, nem prec
   `candidata-fora-do-repo`.
 
 **Quem cobra:** o item 9 do `dissect-object-check.sh` (§6), com os códigos `sem-registro-de-ideias`,
-`peca-sem-ideias`, `ideias-tipo-descoberto`, `ideia-sem-comparativo`, `ideia-sem-fonte`, `ideia-sem-destino`,
+`peca-sem-ideias`, `ideias-tipo-descoberto`, `ideia-sem-label`, `ideia-sem-comparativo`, `ideia-sem-fonte`, `ideia-sem-destino`,
 `ideia-candidata-sem-valor`, `ideia-tipo-invalido`, `ideia-mal-formada` e `ideia-sem-peca`, e o
 item 10 com `gatilho-orfao`, `candidata-inexistente` e `candidata-mal-formada`. Ele
 julga **forma e cobertura**. Se a ideia é boa e se o valor está bem estimado, quem julga é o
@@ -317,14 +317,46 @@ no core **antes** do N0 do estudo que a pede, nunca durante. Família aposentada
 | `app` | aplicativo · app de consumo | identidade datada | verbos da superfície observável | artefato aberto do próprio app **ou** uso observado com protocolo commitado | plano `x_absorb_*` (só mecanismo) | absorver · costurar · parquear · rejeitar | core |
 | `categoria` | categoria de produto · mercado | o recorte e os atores candidatos | régua de funcionalidades com ≥ 3 atores e capital datado | ler ou rodar a implementação de referência aberta | `x_dissect_pursue` | perseguir · costurar · parquear · rejeitar | projeto-novo |
 | `ideia` | tese · hipótese | análogos: quem fez, onde, resultado | o valor alegado e para quem | o menor experimento pré-registrado que mede a tese | `x_dissect_pursue` | perseguir · parquear · rejeitar | declarado na Etapa 0 |
+| `padrao` | padrão · padrão de projeto · linguagem de padrões | a forma do padrão (nome, problema, contexto, solução), datada na fonte | os usos conhecidos alegados, com fonte | níveis de maturidade declarados e conferidos: proto (entrada) com 2 ou mais usos de fontes distintas; estabelecido com 3 ou mais (2 para derivado); clássico = estabelecido + longevidade, que só promove | plano `x_absorb_*` | absorver · costurar · parquear · rejeitar | core |
+| `midia` | mídia · conteúdo | identidade datada do item e as unidades de análise | o codebook (unidade, categorias exclusivas e exaustivas, regras) | o codebook rodado por codificadores independentes, com o alfa de Krippendorff calculado localmente contra o limiar da Etapa 0 | plano `x_absorb_*` ou sinal ao panorama | absorver · costurar · parquear · rejeitar | panorama |
 
 **Regras de família:**
 
 - **Como escolher** (ordem de predicados; a 1ª pergunta que responder "sim" decide, e a Etapa 0 registra as
   respostas até ela): 1. tem superfície executável aberta (código, CLI, API, schema)? → `ferramenta` · 2. é uma
-  prescrição de trabalho para adotar? → `pratica` · 3. interessa o mecanismo de um produto fechado? → `app` ·
-  4. interessa o dinheiro ou o lugar no mercado de uma empresa? → `ator` · 5. o estudo pede três ou mais atores de
-  um mesmo mercado? → `categoria` · 6. o objeto ainda não existe e é uma tese? → `ideia`.
+  solução recorrente nomeada (padrão de projeto, linguagem de padrões) e a pergunta é se ela se sustenta? →
+  `padrao` · 3. é uma prescrição de trabalho para adotar? → `pratica` · 4. interessa o mecanismo de um produto
+  fechado? → `app` · 5. interessa o dinheiro ou o lugar no mercado de uma empresa? → `ator` · 6. o estudo pede
+  três ou mais atores de um mesmo mercado? → `categoria` · 7. o objeto ainda não existe e é uma tese? → `ideia` ·
+  8. é um conteúdo publicado (vídeo, texto, conversa, áudio, site) e interessa o que ele diz? → `midia`.
+  O `padrao` vem antes da `pratica` porque um padrão nomeado também é prescrição, e a pergunta dele é a
+  recorrência (numeração de 2026-11-27; Etapa 0 anterior cita a numeração antiga).
+- **O N2 do `padrao` são níveis de maturidade, e os pisos moram no registro** (item 13, decisão do maestro de
+  2026-11-27, `Q_PATTERN_MATURITY_LEVELS` da curadoria, que revê a catraca disjuntiva de `Q_PATTERN_SEAL_REVISION`).
+  O estudo que chega ao N2, ou que absorve ou costura, declara `meta.x_dissect_maturity` e o checador confere:
+  **proto** é a entrada, com `proto_min` (2, o piso de 2 domínios do GoF) `x_dissect_known_use: {source}` de fontes
+  distintas em nós do N2 (o pai do derivado não conta); **estabelecido** pede `established_min` (3) ou, com `meta.x_dissect_derived: {from: <fonte do pai>}`,
+  `established_min_derived` (2); **clássico** é estabelecido promovido por `x_dissect_longevity: {since, source}`
+  (data válida e não futura; a idade mínima não é conferida). A longevidade **só promove**: não há piso de anos e ela nunca substitui uso, porque nenhuma
+  fonte primária exige idade para entrar e um piso de anos barraria os padrões de agente em construção, que entram
+  como proto, declarados. Fontes contam distintas pelo texto normalizado (URL sem esquema, `www.`, fragmento
+  nem barra final, mas com a query; o arquivo normalizado, não a linha), e nó `refuted`/`superseded` não conta.
+  Absorver e costurar exigem a maturidade declarada; parquear ou rejeitar só a conferem se a declaram, para o N2
+  que refuta a recorrência ficar registrado no N2. O `padrao` está em `RATCHET_FAMILIES`: sem `n2_ratchet` no
+  registro, o item 12 reprova. As contagens são contestadas e não medidas (as fontes variam entre 2 e 3), e a contestação fica
+  no registro como `CONSTRAINS` (`C_PATTERN_THRESHOLD_CONTESTED`); o `--registry` cobra a forma dos pisos e a aresta.
+- `midia` estuda **o que o conteúdo diz**; quem publica é estudo de `ator`, e a ferramenta citada, de `ferramenta`.
+- **Família forjada depois do registro v1 traz a prova N2** (item 12 do checador, decisão do maestro de
+  2026-11-27, `D_DISSECT_OBJECT_TAXONOMY_MAP` da curadoria: «forjar só o sustentado»). O spec declara
+  `n2_proof: {source, decision, mechanism, limits}`: `source` e `decision` são ponteiros `<repo>:<caminho>#<ID>`
+  distintos (a evidência do mecanismo e o selo do maestro, este num nó `D_` ou `Q_`), `mechanism` diz o que roda
+  no N2 e `limits` lista, em texto, o que ficou declarado sem provar (vazia vale, ausente não). O checador confere
+  a forma do ponteiro e não resolve o alvo noutro repo. Repo privado entra pelo apelido do papel (`curadoria:`),
+  nunca pelo id, porque o registro viaja às portas públicas (REGRA 106). As seis famílias v1 nasceram antes da
+  régua e ficam fora dela, pelo par id → nome: renomear uma delas não herda a isenção.
+- O N2 da `midia` está **lido, não verificado**: o cálculo local do alfa ainda não foi reproduzido, e o checador
+  ainda não cobra o alfa no estudo. A pergunta aberta é `Q_MEDIA_N2_LOCAL_RUN`, no registro.
+  A família `run_dissect_object_selftests` do lint roda `dissect-object-check.sh --registry` sobre o registro real.
 - `app` cobre **só o mecanismo**; o negócio de um app é outro estudo, da família `ator`, porque ator **não absorve**.
 - No `app`, N2 sem artefato aberto nem uso observado com protocolo deixa o estudo **no nível 1**, e o veredito fica
   limitado a `parquear`. A lacuna não promove o estudo.
@@ -393,9 +425,10 @@ segue com o sentido de sempre.
 e o contrato ok já passaram num grafo que ele reprovou no CI.
 
 **Quem cobra:** `bash .claude/validation/dissect-object-check.sh <grafo>` (rc 0 sem achado · 1 com achado · 3 não
-mediu, nunca aprovação) confere os 10 itens — família e aresta, veredito da família, destino, quem paga e o não
+mediu, nunca aprovação) confere os itens do estudo (1 a 11, e o 13 dos níveis de maturidade do `padrao`) — família e aresta, veredito da família, destino, quem paga e o não
 verificado, Etapa 0 no git, superação com busca na web, gatilho na lista branca e não disparado, app sem artefato no
-nível 1, o registro de ideias e a candidata nomeada pelo parque (§1c) — e `--context` projeta as famílias e os estudos do corpus. Ele julga **forma, pertença e ordem no git**, não
+nível 1, o registro de ideias, a candidata nomeada pelo parque (§1c) e a síntese — e `--context` projeta as famílias e os estudos do corpus; `--registry` confere o item 12 (a prova N2 de família nova) sobre o próprio registro. Ele julga **forma, pertença e ordem no git**, não
 qualidade: se a superação entrega e se o gatilho mede a coisa certa é trabalho do Elenxo. Estudo anterior a
 2026-10-24 (sem `x_study_destination`) fica fora por desenho; rodar o checador direto sobre ele lista o que falta
 para migrar. Bancada: `run_dissect_object_selftests`.
+**A síntese é obrigatória no estágio final:** sem `<pasta-do-grafo>/SYNTHESIS.md` citando o grafo da pasta (no `kg:` ou num link) o item 11 reprova (`synthesis-ausente`, `synthesis-nao-cita-o-grafo`); o `--stage plan` não a cobra. Catraca (PR #339 da curadoria, 2026-11-18): o estudo com Etapa 0 anterior a 2026-11-13 e **não tocado** desde o commit em que a régua chegou ao repo recebe a mesma lista como `aviso item 11`, com rc 0; tocado ou criado depois, é cobrado inteiro, e a tolerância não cobre nenhum outro item.

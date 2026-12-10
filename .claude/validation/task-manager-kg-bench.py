@@ -1,0 +1,604 @@
+#!/usr/bin/env python3
+"""Bancada do provider `kg` do task manager (SAC-853): a catraca COMPORTAMENTAL, par da REGRA 104.
+
+Roda pela família run_task_manager_kg_selftests do lint-selftest.sh. Local e sem rede: cada caso cria um armazém
+num diretório temporário (KG_TASKS_ROOT, fora de worktree git) e chama o `tm.sh` de verdade com
+TASK_MANAGER_PROVIDER=kg. A verificação lê o armazém POR FORA do adapter (kg_store e kg_validate vendorizados), para
+que um adapter que diga ok sem gravar não passe.
+
+Por que existe: a REGRA 104 (Executável do adapter e declaração de capacidades listam os mesmos verbos) confere a
+LISTA, não o comportamento. O spike SAC-837 mediu um mutante que respondia ok sem gravar com a REGRA 104 verde. A
+decisão D_ONION_TRACKER_SOURCE_WINDOW_SPLIT_1205 pede a catraca dupla: esta bancada (o card criado pelo tm.sh existe
+no grafo, passa no contrato e no gate, e a ida e volta não perde campo) mais a REGRA 104.
+
+Três partes, no molde das bancadas do Linear e do ClickUp:
+  1. CASOS: pelo tm.sh, um por comportamento;
+  2. CÓPIA LIMPA: a árvore copiada roda os casos-alvo dos mutantes e TEM de ficar verde antes de qualquer mutante contar;
+  3. MUTANTES: cada um reverte UMA cura na cópia e EXIGE que o caso dela reprove.
+Saída: `ok   …` por caso verde, `FALHA (n):` no fim com `- …` por vermelho; última linha com as contagens; rc 0 ou 1.
+"""
+import glob
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = (sys.argv[1] if len(sys.argv) > 1 else
+        subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip() or os.getcwd())
+TM_DIR = os.path.join(ROOT, ".claude", "utils", "task-manager")
+VENDOR = os.path.join(ROOT, "vendor", "kg-ssot", "tools")
+sys.path.insert(0, VENDOR)
+import kg_store  # noqa: E402
+import kg_validate  # noqa: E402
+import yaml  # noqa: E402
+
+SCRATCH = tempfile.mkdtemp(prefix="tm-kg-bench-")
+
+
+def new_root():
+    return os.path.join(tempfile.mkdtemp(dir=SCRATCH), "store")
+
+
+def spawn(tm_dir, root, *args, hold=None):
+    """O mesmo que run(), em segundo plano: devolve o Popen (a concorrência de verdade, processos separados)."""
+    return subprocess.Popen(["bash", os.path.join(tm_dir, "tm.sh"), *args], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, errors="replace", env=_env(root, hold), cwd=SCRATCH)
+
+
+def reap(p):
+    try:
+        out, err = p.communicate(timeout=60)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        return 124, None, "timeout"
+    try:
+        return p.returncode, json.loads(out) if out.strip() else None, err.strip()
+    except ValueError:
+        return p.returncode, None, err.strip()
+
+
+def _env(root, hold=None):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("LINEAR_", "TM_", "CLICKUP_", "KG_TASKS"))}
+    env.update({"TASK_MANAGER_PROVIDER": "kg", "TM_ENV_FILE": os.path.join(SCRATCH, "nao-existe.env"), "LC_ALL": "C.UTF-8"})
+    if root is not None:
+        env["KG_TASKS_ROOT"] = root
+    if hold is not None:
+        env["KG_TASKS_HOLD_S"] = str(hold)
+    return env
+
+
+def run(tm_dir, root, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("LINEAR_", "TM_", "CLICKUP_", "KG_TASKS"))}
+    env.update({"TASK_MANAGER_PROVIDER": "kg", "TM_ENV_FILE": os.path.join(SCRATCH, "nao-existe.env"), "LC_ALL": "C.UTF-8"})
+    if root is not None:
+        env["KG_TASKS_ROOT"] = root
+    try:
+        p = subprocess.run(["bash", os.path.join(tm_dir, "tm.sh"), *args], capture_output=True, text=True, errors="replace", env=env,
+                           timeout=60, cwd=SCRATCH)
+    except subprocess.TimeoutExpired:
+        return 124, None, "timeout: o verbo não terminou em 60 s"
+    try:
+        out = json.loads(p.stdout) if p.stdout.strip() else None
+    except ValueError:
+        out = None
+    return p.returncode, out, p.stderr.strip()
+
+
+def graph(root, key):
+    """O grafo do card lido POR FORA do adapter: (doc, nó) ou (None, motivo)."""
+    try:
+        st = kg_store.VersionedStore(root)
+        doc = yaml.safe_load(st.read(f"cards/{key.lower()}.kg.yaml"))
+    except (kg_store.StoreError, OSError) as exc:
+        return None, f"o grafo de {key} não existe no armazém ({type(exc).__name__})"
+    node = next((n for n in doc.get("nodes", []) if n.get("id") == key.replace("-", "_")), None)
+    return (doc, node) if node else (None, f"o grafo de {key} não tem o nó do card")
+
+
+def must_ok(root):
+    """O contrato MUST (kg_validate) sobre todos os grafos do armazém: None se todos passam."""
+    files = sorted(glob.glob(os.path.join(root, "cards", "*.kg.yaml")))
+    if not files:
+        return "nenhum grafo de card no armazém"
+    p = subprocess.run([sys.executable, "-I", "-B", os.path.join(VENDOR, "kg_validate.py"), *files],
+                       capture_output=True, text=True, timeout=120)
+    return None if p.returncode == 0 else f"kg_validate rc {p.returncode}: {(p.stdout + p.stderr).strip()[:200]}"
+
+
+def gate_ok(root):
+    """O kg_gate do adotante sobre os grafos do armazém num repo git descartável: nenhum na dívida herdada."""
+    g = tempfile.mkdtemp(dir=SCRATCH)
+    shutil.copytree(os.path.join(root, "cards"), os.path.join(g, "cards"))
+    git = ["git", "-C", g, "-c", "user.email=bench@local", "-c", "user.name=bench"]
+    for a in (["init", "-q"], ["add", "."], ["commit", "-qm", "cards"]):
+        subprocess.run(git + a, capture_output=True, check=True)
+    gate = [sys.executable, "-I", "-B", os.path.join(VENDOR, "kg_gate.py"), "--repo", g]
+    u = subprocess.run(gate + ["--update"], capture_output=True, text=True, timeout=120)
+    p = subprocess.run(gate, capture_output=True, text=True, timeout=120)
+    if u.returncode != 0 or p.returncode != 0:
+        return f"kg_gate update rc {u.returncode}, gate rc {p.returncode}: {(u.stdout + p.stdout + p.stderr).strip()[-200:]}"
+    # A dívida herdada se lê da BASE gravada (um registro por grafo, campo `must`), nunca da prosa do kg_gate:
+    # a frase muda com a língua (KG_SSOT_LANG/LANG) e com a versão. Registro com `must` não vazio = grafo na dívida.
+    recs = sorted(glob.glob(os.path.join(g, ".kg-ssot", "gate", "graphs", "*.json")))
+    if not recs:
+        return "kg_gate --update não gravou registro de grafo em .kg-ssot/gate/graphs"
+    held = []
+    for r in recs:
+        try:
+            with open(r, encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except (OSError, ValueError) as e:
+            return f"kg_gate: registro da base ilegível {os.path.basename(r)}: {e}"
+        if not isinstance(rec, dict) or rec.get("must"):
+            held.append(r)
+    if held:
+        return f"kg_gate: {len(held)} grafo(s) na dívida herdada: {', '.join(os.path.basename(r) for r in held)[:200]}"
+    return None
+
+
+# ── casos ──────────────────────────────────────────────────────────────────────────────────────────
+def c_create(tm):
+    root = new_root()
+    rc, out, err = run(tm, root, "item.create", "--title", "Card da catraca", "--description", "corpo", "--project", "Core")
+    if rc != 0 or not out or out.get("identifier") != "KG-1":
+        return f"item.create rc {rc}: {err[:150]}"
+    doc, node = graph(root, "KG-1")
+    if doc is None:
+        return node
+    if node.get("label") != "Card da catraca" or node["x_task"].get("state") != "Backlog":
+        return f"o nó lido do grafo não bate: label {node.get('label')!r}, estado {node['x_task'].get('state')!r}"
+    return must_ok(root) or gate_ok(root)
+
+
+def c_roundtrip(tm):
+    root = new_root()
+    sent = {"title": "Ida e volta ç", "description": "descrição\ncom duas linhas", "project": "Core", "priority": 2}
+    rc, out, err = run(tm, root, "item.create", "--title", sent["title"], "--description", sent["description"],
+                       "--project", sent["project"], "--priority", str(sent["priority"]), "--state", "Todo")
+    if rc != 0:
+        return f"item.create rc {rc}: {err[:150]}"
+    body = "comentário com acento e `crase`\nsegunda linha"
+    rc, _, err = run(tm, root, "comment.add", "KG-1", body)
+    if rc != 0:
+        return f"comment.add rc {rc}: {err[:150]}"
+    rc, out, err = run(tm, root, "item.read", "KG-1")
+    if rc != 0 or not out:
+        return f"item.read rc {rc}: {err[:150]}"
+    got = {"title": out.get("title"), "description": out.get("description"),
+           "project": (out.get("project") or {}).get("name"), "priority": out.get("priority")}
+    if got != sent:
+        return f"item.read perdeu campo: enviado {sent}, lido {got}"
+    if out["state"] != {"name": "Todo", "type": "unstarted"}:
+        return f"estado lido {out['state']}"
+    if [c["body"] for c in out.get("comments", [])] != [body]:
+        return f"comentário lido {[c['body'] for c in out.get('comments', [])]!r}"
+    rc, lst, err = run(tm, root, "item.list", "--with-description")
+    row = next((i for i in (lst or {}).get("issues", []) if i["identifier"] == "KG-1"), None)
+    if rc != 0 or not row or row.get("description") != sent["description"] or row.get("title") != sent["title"]:
+        return f"item.list rc {rc} não devolve o card com os mesmos campos: {str(row)[:150]}"
+    doc, node = graph(root, "KG-1")
+    if doc is None or node.get("narrative") != sent["description"] or node["x_task"]["comments"][0]["body"] != body:
+        return "o grafo, lido por fora do adapter, não guarda a descrição ou o comentário enviados"
+    return must_ok(root)
+
+
+def c_transition(tm):
+    root = new_root()
+    run(tm, root, "item.create", "--title", "T")
+    rc, out, err = run(tm, root, "status.transition", "KG-1", "Done", "--by", "bench")
+    if rc != 0 or not out or out.get("to") != "Done":
+        return f"status.transition rc {rc}: {err[:150]}"
+    doc, node = graph(root, "KG-1")
+    if doc is None:
+        return node
+    hist = [(h.get("from"), h.get("to")) for h in node["x_task"]["history"]]
+    if node.get("status") != "done" or node["x_task"]["state"] != "Done" or hist != [(None, "Backlog"), ("Backlog", "Done")]:
+        return f"grafo: status {node.get('status')!r}, estado {node['x_task']['state']!r}, histórico {hist}"
+    rc, out, _ = run(tm, root, "status.transition", "KG-1", "done")
+    doc, node = graph(root, "KG-1")
+    if rc != 0 or not (out or {}).get("unchanged") or len(node["x_task"]["history"]) != 2:
+        return f"transição para o mesmo estado gravou histórico falso (rc {rc}, {len(node['x_task']['history'])} entradas)"
+    rc, _, _ = run(tm, root, "status.transition", "KG-1", "Inexistente")
+    if rc != 2:
+        return f"estado desconhecido saiu rc {rc} (esperado 2)"
+    return must_ok(root)
+
+
+def c_conflict(tm):
+    root = new_root()
+    run(tm, root, "item.create", "--title", "C")
+    rc, out, err = run(tm, root, "status.transition", "KG-1", "Todo", "--expected-sha256", "0" * 64)
+    if rc != 1 or not out or out.get("reason") != "conflict":
+        return f"sha velho não deu conflito: rc {rc}, {str(out)[:120]} {err[:80]}"
+    doc, node = graph(root, "KG-1")
+    if doc is None or node["x_task"]["state"] != "Backlog":
+        return "o conflito gravou mesmo assim"
+    return None
+
+
+def c_list_filter(tm):
+    root = new_root()
+    for t in ("A", "B", "C"):
+        run(tm, root, "item.create", "--title", t)
+    run(tm, root, "status.transition", "KG-2", "In Progress")
+    run(tm, root, "status.transition", "KG-3", "Done")
+    rc, out, err = run(tm, root, "item.list", "--state-type", "backlog,started")
+    got = [i["identifier"] for i in (out or {}).get("issues", [])]
+    if rc != 0 or got != ["KG-2", "KG-1"]:
+        return f"item.list --state-type backlog,started devolveu {got} (rc {rc}), esperado KG-2, KG-1"
+    rc, out, _ = run(tm, root, "item.list", "--limit", "1")
+    if rc != 0 or not out or out.get("count") != 1 or not out.get("truncated"):
+        return f"item.list --limit 1 não marcou truncated: {str(out)[:150]}"
+    return None
+
+
+def c_parent(tm):
+    root = new_root()
+    run(tm, root, "item.create", "--title", "Mãe")
+    rc, _, _ = run(tm, root, "hierarchy.subtask_create", "KG-9", "--title", "órfã")
+    if rc != 1:
+        return f"subtarefa de mãe inexistente saiu rc {rc} (esperado 1)"
+    rc, out, err = run(tm, root, "hierarchy.subtask_create", "KG-1", "--title", "Filha")
+    if rc != 0:
+        return f"subtask_create rc {rc}: {err[:120]}"
+    rc, subs, _ = run(tm, root, "hierarchy.subtask_list", "KG-1")
+    if rc != 0 or [s["identifier"] for s in (subs or {}).get("subtasks", [])] != ["KG-2"]:
+        return f"subtask_list devolveu {subs}"
+    rc, out, _ = run(tm, root, "item.read", "KG-1")
+    if rc != 0 or (out or {}).get("hierarchy", {}).get("subtasks") != [{"identifier": "KG-2"}]:
+        return f"item.read KG-1 não traz a subtarefa na hierarquia: {str((out or {}).get('hierarchy'))[:100]}"
+    return must_ok(root)
+
+
+def c_root(tm):
+    rc, _, err = run(tm, None, "item.list")
+    if rc != 2 or "KG_TASKS_ROOT" not in err:
+        return f"sem KG_TASKS_ROOT saiu rc {rc} ({err[:80]}), esperado 2"
+    rel = f"relativo-{os.urandom(4).hex()}"
+    rc, _, _ = run(tm, f"{rel}/store", "item.list")
+    if rc != 2:
+        return f"KG_TASKS_ROOT relativo saiu rc {rc}, esperado 2"
+    if os.path.exists(os.path.join(SCRATCH, rel)):
+        return "KG_TASKS_ROOT relativo criou pasta antes de recusar"
+    root = new_root()
+    for args, why in ((["item.create", "--title", "x", "--priority", "9"], "prioridade 9"),
+                      (["item.create", "--title", "--description", "d"], "--title sem valor"),
+                      (["item.list", "--state-type", "bogus"], "--state-type desconhecido")):
+        rc, _, _ = run(tm, root, *args)
+        if rc != 2:
+            return f"{why} saiu rc {rc}, esperado 2"
+    return None
+
+
+def c_inrepo(tm):
+    """O armazém nunca entra na varredura do repo: KG_TASKS_ROOT dentro de um repo git sai rc 2 e não cria a pasta."""
+    repo = tempfile.mkdtemp(dir=SCRATCH)
+    subprocess.run(["git", "init", "-q", repo], check=True, capture_output=True)
+    root = os.path.join(repo, "docs", "kg-tasks")
+    rc, _, err = run(tm, root, "item.list")
+    if rc != 2 or "git" not in err:
+        return f"KG_TASKS_ROOT dentro de repo git saiu rc {rc} ({err[:80]}), esperado 2"
+    if os.path.exists(os.path.join(repo, "docs")):
+        return "KG_TASKS_ROOT dentro de repo git criou pasta antes de recusar: o armazém entraria na varredura do repo"
+    return None
+
+
+def c_strict(tm):
+    """Entrada fora da forma sai rc 2 (achados do refutador isolado): id com quebra de linha, dias infinitos, mãe vazia,
+    limite da busca < 1; e a transição sem mudança com sha velho dá conflito."""
+    root = new_root()
+    run(tm, root, "item.create", "--title", "A")
+    rc, out, _ = run(tm, root, "id.validate", "KG-1\n")
+    if rc != 0 or (out or {}).get("valid") is not False:
+        return f"id.validate aceitou 'KG-1\\n': {out}"
+    for args, why in ((["item.read", "KG-1\n"], "item.read com quebra de linha"),
+                      (["item.list", "--older-than-days", "inf"], "--older-than-days inf"),
+                      (["item.list", "--older-than-days", "1e9"], "--older-than-days 1e9"),
+                      (["item.list", "--older-than-days", "9999999999"], "--older-than-days 9999999999 (estoura o timedelta)"),
+                      (["item.create", "--title", "x", "--parent", ""], "--parent vazio"),
+                      (["search.query", "A", "--limit", "0"], "search --limit 0")):
+        rc, _, err = run(tm, root, *args)
+        if rc != 2 or "Traceback" in err:
+            return f"{why} saiu rc {rc} ({err[:80]}), esperado 2 sem traceback"
+    for args, why in ((["item.create", "--title", "bad\udcff"], "título não UTF-8 (surrogate)"),
+                      (["comment.add", "KG-1", "c\udcff"], "comentário não UTF-8 (surrogate)"),
+                      (["item.update", "KG-1", "--title", "x", "--expected-sha256", ""], "--expected-sha256 vazio"),
+                      (["item.list", "--older-than-days", "1_0"], "--older-than-days 1_0")):
+        rc, _, err = run(tm, root, *args)
+        if rc != 2 or "Traceback" in err:
+            return f"{why} saiu rc {rc} ({err[:80]}), esperado 2 sem traceback"
+    rc, out, _ = run(tm, root, "item.read", "KG-1")
+    if rc != 0 or (out or {}).get("title") != "A" or (out or {}).get("comments"):
+        return f"a entrada recusada tocou o KG-1: rc {rc} {str(out)[:80]}"
+    rc, _, _ = run(tm, os.path.join(tempfile.mkdtemp(dir=SCRATCH), ".git", "kg"), "item.list")
+    if rc != 2:
+        return f"KG_TASKS_ROOT dentro de .git saiu rc {rc}, esperado 2"
+    open(os.path.join(root, "cards", "kg-1.kg.yaml"), "a", encoding="utf-8").write("\n  : : [\n")
+    rc, _, err = run(tm, root, "item.read", "KG-1")
+    if rc != 1 or "Traceback" in err:
+        return f"card corrompido no disco saiu rc {rc} ({err[:80]}), esperado 1 sem traceback"
+    root = new_root()
+    run(tm, root, "item.create", "--title", "A")
+    run(tm, root, "item.create", "--title", "B")
+    open(os.path.join(root, "cards", "kg-2.kg.yaml"), "w", encoding="utf-8").close()  # 0 byte: YAML válido, forma errada
+    rc, out, err = run(tm, root, "item.list")
+    if rc != 0 or [i["identifier"] for i in (out or {}).get("issues", [])] != ["KG-1"] or "Traceback" in err:
+        return f"um card vazio derrubou o item.list dos outros: rc {rc} {str(out)[:60]} ({err[:80]})"
+    rc, _, err = run(tm, root, "item.read", "KG-2")
+    if rc != 1 or "Traceback" in err:
+        return f"card vazio no item.read saiu rc {rc} ({err[:80]}), esperado 1 sem traceback"
+    rc, out, _ = run(tm, root, "status.transition", "KG-1", "Backlog", "--expected-sha256", "0" * 64)
+    if rc != 1 or (out or {}).get("reason") != "conflict":
+        return f"transição sem mudança com sha velho saiu rc {rc} {str(out)[:80]} (esperado conflito)"
+    return None
+
+
+def history_defects(root):
+    """O histórico do VersionedStore é verificável: cada evento de escrita do .kg-store/events.jsonl aponta para um blob
+    em .kg-store/blobs/<sha256>.yaml cujo sha256 confere, os seq vão de 1 a N sem buraco e a cabeça de cada nome é a
+    última versão registrada. Devolve a lista de defeitos (vazia = íntegro)."""
+    import hashlib
+    meta = os.path.join(root, ".kg-store")
+    out, last = [], {}
+    try:
+        lines = [ln for ln in open(os.path.join(meta, "events.jsonl"), encoding="utf-8").read().splitlines() if ln.strip()]
+        events = [json.loads(ln) for ln in lines]
+    except (OSError, ValueError) as exc:
+        return [f"events.jsonl ilegível: {exc}"]
+    if not events:
+        return ["events.jsonl vazio"]
+    seqs = [e.get("seq") for e in events]
+    if seqs != list(range(1, len(events) + 1)):
+        out.append(f"seq não contínuos: {seqs[:12]}")
+    for e in events:
+        if e.get("op") == "delete":
+            last[e["name"]] = None
+            continue
+        blob = os.path.join(meta, "blobs", f"{e.get('sha256')}.yaml")
+        if not os.path.isfile(blob):
+            out.append(f"seq {e.get('seq')}: blob ausente {os.path.basename(blob)}")
+            continue
+        got = hashlib.sha256(open(blob, "rb").read()).hexdigest()
+        if got != e.get("sha256"):
+            out.append(f"seq {e.get('seq')}: blob adulterado (sha {got[:12]} ≠ {str(e.get('sha256'))[:12]})")
+        last[e["name"]] = e.get("sha256")
+    for name, sha in last.items():
+        head = os.path.join(root, name)
+        if sha and (not os.path.isfile(head) or hashlib.sha256(open(head, "rb").read()).hexdigest() != sha):
+            out.append(f"cabeça de {name} não é a última versão registrada")
+    return out
+
+
+def c_history(tm):
+    """No armazém real do adapter (criado pelo tm.sh), o histórico é verificável; e o verificador reprova o blob
+    apagado, o blob adulterado e o buraco no seq (os controles negativos são os mutantes do armazém)."""
+    root = new_root()
+    for args in (["item.create", "--title", "A"], ["item.create", "--title", "B", "--parent", "KG-1"],
+                 ["comment.add", "KG-1", "um"], ["status.transition", "KG-1", "Done"], ["item.update", "KG-2", "--title", "B2"]):
+        rc, _, err = run(tm, root, *args)
+        if rc != 0:
+            return f"{' '.join(args)} saiu rc {rc} ({err[:80]})"
+    events = open(os.path.join(root, ".kg-store", "events.jsonl"), encoding="utf-8").read().splitlines()
+    if len(events) != 5:
+        return f"esperava 5 eventos (um por escrita), achei {len(events)}"
+    bad = history_defects(root)
+    if bad:
+        return f"histórico íntegro reprovou: {bad[:3]}"
+    meta = os.path.join(root, ".kg-store")
+    first = json.loads(events[0])["sha256"]
+
+    def corrupt(how):
+        cp = os.path.join(tempfile.mkdtemp(dir=SCRATCH), "store")
+        shutil.copytree(root, cp)
+        blob = os.path.join(cp, ".kg-store", "blobs", f"{first}.yaml")
+        if how == "apagado":
+            os.remove(blob)
+        elif how == "adulterado":
+            open(blob, "a", encoding="utf-8").write("# adulterado\n")
+        else:  # buraco no seq: some o evento 2
+            ev = os.path.join(cp, ".kg-store", "events.jsonl")
+            lines = open(ev, encoding="utf-8").read().splitlines()
+            open(ev, "w", encoding="utf-8").write("\n".join(lines[:1] + lines[2:]) + "\n")
+        return cp
+
+    for how in ("apagado", "adulterado", "buraco"):
+        if not history_defects(corrupt(how)):
+            return f"o verificador não reprovou o armazém com blob {how}" if how != "buraco" else "o verificador não reprovou o buraco no seq"
+    return must_ok(root)
+
+
+def c_concurrency(tm):
+    """Processos reais sobrepostos pela costura KG_TASKS_HOLD_S (pausa entre ler e gravar)."""
+    root = new_root()
+    a, b = spawn(tm, root, "item.create", "--title", "A", hold=1.5), spawn(tm, root, "item.create", "--title", "B", hold=1.5)
+    (ra, oa, ea), (rb, ob, eb) = reap(a), reap(b)
+    if ra != 0 or rb != 0:
+        return f"dois item.create simultâneos: rc {ra}/{rb} ({ea[:60]} {eb[:60]}); os dois têm de entrar (retry)"
+    if {oa["identifier"], ob["identifier"]} != {"KG-1", "KG-2"} or graph(root, "KG-2")[0] is None:
+        return f"ids dos creates simultâneos: {oa['identifier']}, {ob['identifier']}"
+    a, b = spawn(tm, root, "comment.add", "KG-1", "um", hold=1.5), spawn(tm, root, "comment.add", "KG-1", "dois", hold=1.5)
+    (ra, _, ea), (rb, _, eb) = reap(a), reap(b)
+    doc, node = graph(root, "KG-1")
+    bodies = sorted(c["body"] for c in node["x_task"]["comments"]) if doc else []
+    if ra != 0 or rb != 0 or bodies != ["dois", "um"]:
+        return f"dois comment.add simultâneos: rc {ra}/{rb}, comentários {bodies} ({ea[:60]} {eb[:60]})"
+    t = spawn(tm, root, "status.transition", "KG-1", "Done", hold=2.0)
+    time.sleep(0.6)
+    rc, _, err = run(tm, root, "comment.add", "KG-1", "três")
+    rt, ot, et = reap(t)
+    doc, node = graph(root, "KG-1")
+    if rc != 0 or rt != 1 or (ot or {}).get("reason") != "conflict":
+        return f"transition sobreposta a um comment: comment rc {rc}, transition rc {rt} {str(ot)[:80]} (esperado conflito, sem retry)"
+    if node["x_task"]["state"] != "Backlog" or len(node["x_task"]["comments"]) != 3:
+        return "a transition recusada gravou, ou o comment sumiu"
+    return must_ok(root)
+
+
+def c_filters(tm):
+    root = new_root()
+    run(tm, root, "item.create", "--title", "A", "--project", "P1")
+    run(tm, root, "item.create", "--title", "B", "--project", "P2")
+    run(tm, root, "status.transition", "KG-2", "done")
+    for args, want in ((["--state", "Done"], ["KG-2"]), (["--project", "P1"], ["KG-1"]),
+                       (["--older-than-days", "1"], []), (["--older-than-days", "0"], ["KG-2", "KG-1"])):
+        rc, out, err = run(tm, root, "item.list", *args)
+        got = [i["identifier"] for i in (out or {}).get("issues", [])]
+        if rc != 0 or got != want:
+            return f"item.list {' '.join(args)} devolveu {got} (rc {rc}), esperado {want}"
+    return None
+
+
+def c_body(tm):
+    root = new_root()
+    run(tm, root, "item.create", "--title", "A")
+    f = os.path.join(SCRATCH, "corpo.md")
+    open(f, "w", encoding="utf-8").write("corpo do arquivo\ncom acento é")
+    rc, _, err = run(tm, root, "comment.add", "KG-1", "--body-file", f)
+    rc2, _, err2 = run(tm, root, "comment.add", "KG-1", "--", "--negrito")
+    bad = os.path.join(SCRATCH, "ruim.bin")
+    open(bad, "wb").write(b"\xff\xfe")
+    rc3, _, err3 = run(tm, root, "comment.add", "KG-1", "--body-file", bad)
+    rc4, out, _ = run(tm, root, "comment.list", "KG-1")
+    bodies = [c["body"] for c in (out or {}).get("comments", [])]
+    if rc != 0 or rc2 != 0 or bodies != ["corpo do arquivo\ncom acento é", "--negrito"] or (out or {}).get("count") != 2:
+        return f"--body-file rc {rc}, -- rc {rc2}, comentários {bodies!r} ({err[:60]} {err2[:60]})"
+    if rc3 != 2 or "Traceback" in err3:
+        return f"--body-file não UTF-8 saiu rc {rc3}: {err3[:100]}"
+    return None
+
+
+def c_parity(tm):
+    """REGRA 104 sobre a árvore (a cópia tem o layout do repo): executável e declaração com os mesmos verbos."""
+    base = os.path.dirname(os.path.dirname(os.path.dirname(tm)))
+    p = subprocess.run(["bash", os.path.join(ROOT, ".claude", "validation", "task-manager-executable-check.sh"), base,
+                        "--format", "tsv"], capture_output=True, text=True, timeout=120)
+    bad = [line for line in p.stdout.splitlines() if "/kg." in line]
+    return None if not bad else f"REGRA 104 vermelha para o kg: {bad[0][:160]}"
+
+
+CASES = [
+    ("create", "item.create grava o card no grafo, lido por fora do adapter, e o armazém passa no contrato e no gate", c_create),
+    ("roundtrip", "ida e volta sem perda: create + comment.add voltam iguais no item.read, no item.list e no grafo", c_roundtrip),
+    ("transition", "status.transition grava estado, status do contrato e histórico; estado desconhecido sai rc 2", c_transition),
+    ("conflict", "sha velho no --expected-sha256 dá conflito rc 1 e nada é gravado", c_conflict),
+    ("list", "item.list filtra por state.type, ordena do mais novo e marca truncated no --limit", c_list_filter),
+    ("parent", "subtarefa exige mãe existente e aparece no subtask_list", c_parent),
+    ("root", "sem KG_TASKS_ROOT, ou com caminho relativo, sai rc 2 sem tocar disco", c_root),
+    ("inrepo", "KG_TASKS_ROOT dentro de repo git sai rc 2 sem criar pasta: o armazém nunca entra na varredura do repo", c_inrepo),
+    ("strict", "id com quebra de linha, dias fora da escala, mãe vazia e busca com limite < 1 saem rc 2; sem mudança com sha velho é conflito", c_strict),
+    ("history", "histórico do armazém real: evento → blob com sha que confere, seq contínuos, cabeça = última versão; blob apagado, adulterado e buraco no seq reprovam", c_history),
+    ("concurrency", "processos sobrepostos: 2 creates e 2 comments entram (retry); a transition sobreposta dá conflito sem retry", c_concurrency),
+    ("filters", "item.list filtra por --state, --project e --older-than-days", c_filters),
+    ("body", "comment.add por --body-file e depois de --; arquivo não UTF-8 sai rc 2 sem traceback", c_body),
+    ("parity", "REGRA 104 verde para o kg (executável e declaração listam os mesmos verbos)", c_parity),
+]
+
+# (âncora no kg.py, substituição, caso que TEM de reprovar)
+MUTANTS = [
+    ('    if not isinstance(nodes, list):  # vazio, texto solto, lista na raiz: YAML válido com a forma errada\n',
+     '    if False:\n', "strict"),
+    ('            a.encode("utf-8")\n', '            pass\n', "strict"),
+    ('    if expected is not None and not SHA_RE.fullmatch(expected):\n', '    if False:\n', "strict"),
+    ('        if "older_than_days" in o and not NUM_RE.fullmatch(o["older_than_days"]):\n', '        if False:\n', "strict"),
+    ('    if ".git" in pathlib.PurePath(root).parts:\n', '    if False:\n', "strict"),
+    ('    except yaml.YAMLError as exc:\n', '    except KeyError as exc:\n', "strict"),
+    ('    if not isinstance(key, str) or not KEY_RE.fullmatch(key):\n',
+     '    if not isinstance(key, str) or not KEY_RE.match(key):\n', "strict"),
+    ('    if days is not None and not 0 <= days <= 36500:\n', '    if False:\n', "strict"),
+    ('            if expected and expected != sha:\n', '            if False:\n', "strict"),
+    ('    if parent is not None:\n', '    if parent:\n', "strict"),
+    ('        return kg_store.VersionedStore(root, init=True)\n',
+     '        os.makedirs(root, exist_ok=True)\n        return kg_store.VersionedStore(root, init=True)\n', "inrepo"),
+    ('        res = st.write(name_of(key), dump(doc), message=f"tm item.create {key}", expected_sha256=kg_store.NEW)\n',
+     '        res = {"written": True, "sha256": "0" * 64, "ref": 0, "reason": None}\n', "create"),
+    ('            node["narrative"] = o["description"]\n        xt = {', '            pass\n        xt = {', "roundtrip"),
+    ('        cs.append({"at": ts, "body": body,', '        [].append({"at": ts, "body": body,', "roundtrip"),
+    ('        node["status"] = STATES[state][1]\n', '        pass\n', "transition"),
+    ('            res = write(st, key, doc, message, expected or sha)', '            res = write(st, key, doc, message, None)', "conflict"),
+    ('        if types and v["state"]["type"] not in types:', '        if False:', "list"),
+    ('        load(st, parent)  # a mãe precisa existir', '        pass', "parent"),
+    ('    if not os.path.isabs(root):', '    if False:', "root"),
+    ('    if not 0 <= prio <= 4:', '    if prio < 0:', "root"),
+    ('    return mutate(pos[0], change, f"tm comment.add {pos[0]}", retry=True)',
+     '    return mutate(pos[0], change, f"tm comment.add {pos[0]}", retry=False)', "concurrency"),
+    ('    return mutate(key, change, f"tm status.transition {key} -> {state}", expected=o.get("expected_sha256"))',
+     '    return mutate(key, change, f"tm status.transition {key} -> {state}", expected=o.get("expected_sha256"), retry=True)',
+     "concurrency"),
+    ('    for attempt in range(1, retries() + 1):', '    for attempt in range(1, 2):', "concurrency"),
+    ('        if o.get("state") and v["state"]["name"].lower() != o["state"].lower():', '        if False:', "filters"),
+    ('        if o.get("project") and (v["project"] or {}).get("name") != o["project"]:', '        if False:', "filters"),
+    ('        if before and (v["updatedAt"] or "") >= before:', '        if before and (v["updatedAt"] or "") < before:', "filters"),
+    ('        except (OSError, UnicodeDecodeError) as exc:', '        except OSError as exc:', "body"),
+    ('        if a == "--":', '        if False:', "body"),
+    ('        subs = [k for k, n in all_cards(st) if n["x_task"].get("parent") == key]', '        subs = []', "parent"),
+    ('            return UNCHANGED\n', '            pass\n', "transition"),
+    ('        print("\\n".join(CAPABILITIES))', '        print("\\n".join(CAPABILITIES + ["item.archive"]))', "parity"),
+    ('               "edges": [{"from": nid, "to": f"{nid}_BOARD", "edge_type": "TRACES_TO"}]}',
+     '               "edges": []}', "create"),
+]
+
+
+def copy_tree(dst):
+    """A árvore mínima com o layout do repo: o kg.py acha o vendor por parents[3] e a REGRA 104 lê adapters/."""
+    tm = os.path.join(dst, ".claude", "utils", "task-manager")
+    os.makedirs(os.path.join(tm, "adapters"))
+    for n in ("tm.sh", "env-check.sh"):
+        shutil.copy2(os.path.join(TM_DIR, n), os.path.join(tm, n))
+    for n in ("kg.py", "kg.capabilities.tsv"):
+        shutil.copy2(os.path.join(TM_DIR, "adapters", n), os.path.join(tm, "adapters", n))
+    os.makedirs(os.path.join(dst, "vendor", "kg-ssot"))
+    os.symlink(VENDOR, os.path.join(dst, "vendor", "kg-ssot", "tools"))
+    return tm
+
+
+def main():
+    fails, oks, killed, clean_bad = [], 0, 0, []
+    by_id = {c[0]: c for c in CASES}
+    try:
+        for cid, desc, fn in CASES:
+            why = fn(TM_DIR)
+            if why:
+                fails.append(f"({cid}) {desc}: {why}")
+            else:
+                oks += 1
+                print(f"ok   ({cid}) {desc}")
+        cp = copy_tree(os.path.join(SCRATCH, "copy"))
+        target_cases = sorted({m[2] for m in MUTANTS})
+        clean_bad = [f"({c}) {w}" for c in target_cases if (w := by_id[c][2](cp))]
+        if clean_bad:
+            fails.append("cópia limpa NÃO ficou verde no arranjo dos mutantes — nenhum mutante conta: " + "; ".join(clean_bad))
+        else:
+            print(f"ok   cópia limpa verde nos {len(target_cases)} casos-alvo dos mutantes")
+        target = os.path.join(cp, "adapters", "kg.py")
+        src = open(target, encoding="utf-8").read()
+        for old, new, want in MUTANTS:
+            if src.count(old) != 1:
+                fails.append(f"mutante não aplicou (âncora {src.count(old)}×): {old.strip()[:60]!r} → ({want})")
+                continue
+            with open(target, "w", encoding="utf-8") as fh:
+                fh.write(src.replace(old, new))
+            why = by_id[want][2](cp)
+            if why and not clean_bad:
+                killed += 1
+                note = ""
+                if want == "create" and "write" in old and not c_parity(cp):
+                    note = " — e a REGRA 104 segue VERDE nele: a paridade não vê o card que não nasce"
+                print(f"ok   mutante morde → ({want}) reprova [{' '.join(old.split())[:50]}]: {' '.join(why.split())[:90]}{note}")
+            elif not clean_bad:
+                fails.append(f"mutante NÃO morde: ({want}) segue verde com a cura revertida: {' '.join(old.split())[:70]}")
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write(src)
+    finally:
+        shutil.rmtree(SCRATCH, ignore_errors=True)
+    if fails:
+        print("\nFALHA (%d):\n- %s" % (len(fails), "\n- ".join(fails)))
+    print(f"\ntask-manager-kg-bench: {oks}/{len(CASES)} caso(s) verdes; {killed}/{len(MUTANTS)} mutante(s) mordem; "
+          f"cópia limpa {'VERMELHA' if clean_bad else 'verde'}")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

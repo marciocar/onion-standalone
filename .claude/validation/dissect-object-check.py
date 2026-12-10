@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """dissect-object-check — o checador de forma da dissecação de QUALQUER objeto (família, Etapa 0, veredito, destino).
 
-Cobra, por comando, os 10 itens (8 da §6, o registro de ideias e a candidata do parque da §1c) da doutrina (.claude/commands/common/prompts/dissect-doctrine.md) sobre o grafo
+Cobra, por comando, os itens do estudo (8 da §6, o registro de ideias, a candidata do parque da §1c, a síntese e os níveis de maturidade do N2), e o item 12 sobre o registro, da doutrina (.claude/commands/common/prompts/dissect-doctrine.md) sobre o grafo
 de UM estudo e o git log. Determinístico, sem LLM e sem rede.
 
   item 1  x_dissect_tool, x_dissect_family e a aresta TRACES_TO para o registro existem e concordam
@@ -27,6 +27,30 @@ de UM estudo e o git log. Determinístico, sem LLM e sem rede.
   item 10 a candidata que o parque nomeia (x_dissect_candidate: [repo:]caminho#ID) existe e não foi rejeitada depois:
           rejeitada, o gatilho do parque ficou órfão (caso real: o parque do canal neutro da curadoria nomeia o MCP
           Agent Mail, rejeitado pela licença em 2026-11-06). No parque JÁ SELADO sai como AVISO, para o destino reabrir.
+  item 11 o estudo final traz <pasta-do-grafo>/SYNTHESIS.md, e ela cita o grafo da mesma pasta (no kg: do frontmatter
+          ou num link): a síntese é projeção do grafo, não documento solto. Sem ela o estudo passava na forma (caso
+          medido em 2026-11-12: uma dissecação da curadoria só ganhou a síntese depois de cobrada). Stage plan não cobra.
+          CATRACA: Etapa 0 anterior a SYNTHESIS_SINCE e estudo não tocado desde que a régua chegou ao repo saem como
+          AVISO (o adotante que confere todos os estudos quando a régua muda; PR #339 da curadoria, 2026-11-18).
+
+  item 12 o REGISTRO (modo --registry): toda família nascida depois do registro v1 traz a prova N2 do mecanismo em
+          x_dissect_family_spec.n2_proof {source, decision, mechanism, limits}: source e decision são ponteiros
+          <repo>:<caminho>#<ID> distintos (a evidência e o selo do maestro, este num nó D_ ou Q_), mechanism diz o que
+          roda no N2 e limits lista o que ficou declarado sem provar (vazia vale, ausente não). O checador confere a
+          FORMA do ponteiro, não resolve o alvo noutro repo. Repo privado entra pelo apelido do papel (curadoria:),
+          nunca pelo id (REGRA 106). As seis famílias v1 (FAMILIES_V1, pelo par id → pref) nasceram antes da régua,
+          pela decisão de 2026-10-24, e ficam fora; o conjunto só encolhe. Nasceu com a família «midia»
+          (D_DISSECT_OBJECT_TAXONOMY_MAP da curadoria, 2026-11-27: forjar só o que tem prova N2).
+  item 13 os NÍVEIS DE MATURIDADE do N2 (família com n2_ratchet no registro: padrao, decisão do maestro de 2026-11-27,
+          Q_PATTERN_MATURITY_LEVELS da curadoria). O estudo que chega ao N2, ou que absorve ou costura, declara
+          meta.x_dissect_maturity (proto | estabelecido | classico) e o checador confere: a ENTRADA é proto, com
+          proto_min (2, o piso do GoF) usos conhecidos de fontes distintas no N2 (x_dissect_known_use {source},
+          fonte normalizada; o pai do derivado não conta); estabelecido pede established_min (3) ou, com meta.x_dissect_derived: {from: <pai>},
+          established_min_derived (2); clássico é estabelecido PROMOVIDO por longevidade (x_dissect_longevity
+          {since, source}, data não futura), que nunca é porta de entrada. Os pisos vêm do REGISTRO. Nó refuted ou
+          superseded não conta. Absorver e costurar exigem a maturidade; parquear ou rejeitar só a conferem se a
+          declaram. Padrão de agente em construção entra como proto, declarado. A família de RATCHET_FAMILIES sem
+          n2_ratchet reprova no item 12.
 
 PEÇAS (achado da curadoria em 2026-10-26): um objeto pode ter peças de vereditos diferentes (costurar uma, parquear
 outra). O meta declara `x_dissect_pieces: [ids]` (2 ou mais), e cada peça tem o SEU `x_dissect_verdict`, o mesmo campo
@@ -43,6 +67,7 @@ Modos:
       --allow-uncommitted: quem conduz confere ANTES de commitar; só stage0-nao-commitado e n0-nao-commitado deixam
       de ser achado. O gate do comando roda sem ela.
   dissect-object-check.py --context      projeção para a sessão (peça 3): famílias e estudos
+  dissect-object-check.py --registry     o item 12 sobre o próprio registro; rc 0 · 1 · 3 (o lint o roda)
 
 ORIGEM: protótipo de um adotante de curadoria (o checador e a bancada dele), absorvido no core por
 decisão do maestro de 2026-10-24, com o registro de famílias em .claude/validation/dissect-families.kg.yaml.
@@ -50,7 +75,7 @@ decisão do maestro de 2026-10-24, com o registro de famílias em .claude/valida
 TETO DECLARADO: o checador confere FORMA, PERTENÇA e ORDEM no git. Se a superação de fato entrega o valor, ou se o
 gatilho mede a coisa certa, é trabalho do Elenxo. O que ele não faz é executar texto vindo de um .kg.yaml: o gatilho
 só roda como argumentos de uma lista branca do kg_query, sem shell. E ele só julga quem o chama: o lint não o roda
-sobre o corpus, e o passo de GATE do /meta:dissect é quem o exige.
+sobre o corpus (só o --registry, sobre o registro), e o passo de GATE do /meta:dissect é quem o exige.
 """
 import hashlib
 import json
@@ -82,6 +107,14 @@ DEST_PROJECT = re.compile(r"^projeto:[a-z0-9][a-z0-9-]*$")
 PURSUE = {"estudo", "projeto-novo"}
 SEALED_BY = re.compile(r"^[A-Za-z0-9._-]+:[^\s#]+#[A-Z][A-Z0-9_]*$")
 N2_EVIDENCE_OK = {"artefato-aberto", "uso-observado"}
+SINCE = re.compile(r"^\d{4}(-\d{2}(-\d{2})?)?$")  # item 13: a longevidade se data por ano, mês ou dia
+# item 12: as famílias do registro v1 (decisão de 2026-10-24) nasceram antes da régua da prova N2 e ficam fora dela;
+# toda família forjada depois traz n2_proof. Conjunto congelado: família nova nunca entra aqui, só sai.
+# A isenção vale pelo PAR id → pref: trocar o nome de uma família v1 não cria família nova isenta (refutador, 2026-11-27).
+FAMILIES_V1 = {"T_FAMILY_FERRAMENTA": "ferramenta", "T_FAMILY_PRATICA": "pratica", "T_FAMILY_ATOR": "ator",
+               "T_FAMILY_APP": "app", "T_FAMILY_CATEGORIA": "categoria", "T_FAMILY_IDEIA": "ideia"}
+# o selo da prova N2 aponta um nó de decisão ou uma pergunta selada (D_ ou Q_)
+SEAL_NODE = re.compile(r"#[DQ]_[A-Z0-9_]+$")
 STAGE0_HEADINGS = re.compile(r"^## ([1-8])\.", re.M)
 UNCOMMITTED_CODES = {"stage0-nao-commitado", "n0-nao-commitado"}
 # a lista branca do gatilho: só flags de seleção do kg_query; nada que leia estado transitório
@@ -91,6 +124,14 @@ TRIGGER_FLAGS = {"--id", "--id-prefix", "--type", "--status", "--plane", "--laye
 # a mesma lista, para o update não pôr em vermelho o corpus de um adotante que roda o checador sobre TODOS os estudos
 # no CI (a curadoria tem 22) e travar atualizações alheias à colheita. A dívida fica visível e a colheita, a cargo dele.
 IDEAS_SINCE = "2026-11-07T00:00:00+00:00"
+# o item 11 nasceu sem o corte que o item 9 tem, e o update ea93c767 da curadoria (PR #339, 2026-11-18) pôs em vermelho
+# 14 estudos que o PR não tocava: a régua nova virava refém da dívida que ela mesma expõe. A catraca do item 11 tem duas
+# condições, e as duas têm de valer para o achado sair como AVISO: a Etapa 0 é anterior ao corte, e o estudo não foi
+# tocado desde que a régua chegou a ESTE repo (o 1º commit em que o checador traz RULE_MARKER). Estudo criado ou tocado
+# depois disso é cobrado inteiro; e a tolerância só cobre o item 11: dívida em outro item reprova como sempre.
+SYNTHESIS_SINCE = "2026-11-13T00:00:00+00:00"
+RULE_MARKER = {11: "def synthesis_check("}
+CHECKER_REL = ".claude/validation/dissect-object-check.py"
 IDEA_KINDS = ("funcionalidade", "estrategia", "decisao-de-desenho")
 IDEA_ONION = {"temos", "nao-temos", "diferente"}
 # o destino que consome a ideia: o nó de um repo (o mesmo formato do selo), uma issue (SAC-123) ou a URL dela
@@ -253,6 +294,14 @@ def check(path, stage, allow_uncommitted=False, expect_verdict=None, max_level=N
     if stage == "plan":
         return findings
 
+    # item 11 — a SYNTHESIS.md do estudo final, projeção do grafo da mesma pasta (caso medido: uma dissecação da
+    # curadoria passou na forma sem síntese, e só a ganhou depois de cobrada)
+    # catraca: o estudo anterior à régua e não tocado desde que ela chegou recebe a mesma lista como aviso (rc 0)
+    del CATRACA_WHY[:]
+    synth_legacy = registered_before(by_id.get("S_STAGE0"), SYNTHESIS_SINCE) and untouched_since_rule(11, study_dir)
+    why = (" (%s)" % CATRACA_WHY[0]) if CATRACA_WHY else ""
+    synthesis_check((lambda item, code, detail: add(item, code, detail + why)) if not synth_legacy else (lambda item, code, detail: note(11, code, "estudo anterior a %s e não tocado desde que a régua chegou, aviso e não achado: %s" % (SYNTHESIS_SINCE[:10], detail))), path, study_dir)
+
     # item 4 — quem paga e o que não foi verificado
     if not (isinstance(meta.get("x_who_pays"), str) and meta["x_who_pays"].strip()):
         add(4, "sem-x_who_pays", "meta.x_who_pays ausente ou vazio (quem paga e se abre via de bilhetagem)")
@@ -336,7 +385,130 @@ def check(path, stage, allow_uncommitted=False, expect_verdict=None, max_level=N
                 add(8, "app-acima-do-nivel-1", "N2 sem artefato aberto nem uso observado; nós nos níveis %s" % deep)
             if any(v != "parquear" for v in verdicts):
                 add(8, "app-sem-artefato-veredito", "N2 sem artefato limita o veredito a parquear; achado %s" % verdicts)
+
+    # item 13 — os níveis de maturidade do N2, para a família que declara n2_ratchet no registro
+    if isinstance(spec, dict) and "n2_ratchet" in spec:
+        ratchet_check(add, meta, nodes, levels, verdicts, spec["n2_ratchet"])
     return findings
+
+
+MATURITY = ("proto", "estabelecido", "classico")
+# as famílias cuja catraca do N2 é obrigatória, pelo par id → pref: apagar o n2_ratchet do registro desligava o item 13
+# inteiro com tudo verde (refutador, 2026-11-27). Conjunto que só cresce.
+RATCHET_FAMILIES = {"T_FAMILY_PADRAO": "padrao"}
+
+
+def ratchet_ok(r):
+    """a forma do n2_ratchet: os três pisos inteiros ≥ 1 em ordem (proto ≤ derivado ≤ estabelecido) e a promoção a
+    clássico por longevidade como booleano."""
+    if not isinstance(r, dict):
+        return False
+    p, e, ed = r.get("proto_min"), r.get("established_min"), r.get("established_min_derived")
+    ints = all(isinstance(x, int) and not isinstance(x, bool) and x >= 1 for x in (p, e, ed))
+    return ints and p <= ed <= e and isinstance(r.get("classic_by_longevity"), bool)
+
+
+def source_key(src):
+    # a fonte normalizada: URL sem esquema, sem www., host em minúsculas, sem fragmento nem barra final, COM a query
+    # (dois item?id= do HN são threads distintas); arquivo:linha vira o arquivo normalizado. Três linhas do mesmo
+    # arquivo, ou a mesma URL por http/https, www ou #x, são UMA fonte (refutador, 2026-11-27).
+    src = src.strip()
+    m = re.match(r"^https?://(?:www\.)?([^/?#]+)([^#]*)", src, re.I)
+    if m:
+        path, _, q = m.group(2).partition("?")
+        return m.group(1).lower() + path.rstrip("/") + ("?" + q if q else "")
+    return os.path.normpath(re.sub(r":\d+(-\d+)?$", "", src))
+
+
+def since_date(since):
+    """AAAA[-MM[-DD]] como data real (o 1º dia que falta), ou None para data inválida (13º mês, ano 0000)."""
+    import datetime
+    try:
+        parts = [int(x) for x in since.split("-")] + [1, 1]
+        return datetime.date(parts[0], parts[1], parts[2])
+    except ValueError:
+        return None
+
+
+def ratchet_check(add, meta, nodes, levels, verdicts, ratchet):
+    """item 13: os níveis de maturidade. Entrada = proto com proto_min usos de fontes distintas; o nível é declarado
+    (meta.x_dissect_maturity) e conferido; estabelecido pede established_min (ou o do derivado); clássico é estabelecido
+    promovido por longevidade, que nunca substitui uso."""
+    if not ratchet_ok(ratchet):
+        raise NotMeasured("n2_ratchet fora da forma no registro (rode dissect-object-check.sh --registry)")
+    import datetime
+    today = datetime.date.today()
+    uses, long_ok = set(), False
+    for n in nodes:
+        if n.get("status") in ("refuted", "superseded"):
+            continue  # uso ou longevidade refutados não contam
+        ku = n.get("x_dissect_known_use")
+        if ku is not None:
+            if isinstance(ku, dict) and isinstance(ku.get("source"), str) and IDEA_SOURCE.match(ku["source"].strip()):
+                lv = level_of(n)
+                if isinstance(lv, int) and lv >= 2:  # o uso conta no N2, onde a recorrência é conferida
+                    uses.add(source_key(ku["source"]))
+            else:
+                add(13, "uso-conhecido-mal-formado", "%s: x_dissect_known_use exige {source} com URL ou arquivo:linha; achado %r" % (n.get("id"), ku))
+        lg = n.get("x_dissect_longevity")
+        if lg is not None:
+            when = since_date(str(lg.get("since"))) if isinstance(lg, dict) and SINCE.match(str(lg.get("since") or "")) else None
+            if (when is not None and when <= today and isinstance(lg.get("source"), str)
+                    and IDEA_SOURCE.match(lg["source"].strip())):
+                long_ok = True
+            else:
+                add(13, "longevidade-mal-formada", "%s: x_dissect_longevity exige {since: AAAA[-MM[-DD]] válida e não futura, source: URL ou arquivo:linha}; achado %r" % (n.get("id"), lg))
+    der = meta.get("x_dissect_derived")
+    derived = isinstance(der, dict) and isinstance(der.get("from"), str) and bool(IDEA_SOURCE.match(der["from"].strip()))
+    if der is not None and not derived:
+        add(13, "derivado-mal-formado", "meta.x_dissect_derived exige {from: URL ou arquivo:linha do padrão-pai}; achado %r" % (der,))
+    if derived:
+        uses.discard(source_key(der["from"]))  # o pai não é uso do derivado
+    positive = any(v in ("absorver", "costurar") for v in verdicts)
+    mat = meta.get("x_dissect_maturity")
+    if (mat is not None or positive) and mat not in MATURITY:
+        add(13, "maturidade-ausente", "meta.x_dissect_maturity exige um de %s (o nível é declarado e conferido; absorver e costurar o exigem); achado %r" % ("|".join(MATURITY), mat))
+    if not positive and mat is None:
+        return  # parquear ou rejeitar sem alegar maturidade: o N2 que refuta a recorrência fica registrado no N2
+    if len(uses) < ratchet["proto_min"]:
+        add(13, "catraca-n2-nao-cumprida", "%d uso(s) conhecido(s) de fontes distintas, abaixo da entrada proto (%d); a longevidade não substitui uso, e padrão sem recorrência fica no N1" % (len(uses), ratchet["proto_min"]))
+        return
+    if mat in ("estabelecido", "classico"):
+        need = ratchet["established_min_derived"] if derived else ratchet["established_min"]
+        if len(uses) < need:
+            add(13, "maturidade-acima-da-prova", "%s pede %d uso(s) de fontes distintas%s; achados %d: declare proto" % (mat, need, " (derivado)" if derived else "", len(uses)))
+    if mat == "classico" and not (long_ok and ratchet["classic_by_longevity"]):
+        why = "a promoção por longevidade está desligada no registro" if long_ok else "sem longevidade provada (x_dissect_longevity)"
+        add(13, "classico-sem-longevidade", "clássico é estabelecido promovido por longevidade: %s" % why)
+
+
+def synthesis_check(add, path, study_dir):
+    """o estudo final traz <pasta>/SYNTHESIS.md, e ela cita o grafo da pasta (no kg: do frontmatter ou num link)."""
+    synth = os.path.join(study_dir, "SYNTHESIS.md")
+    if not os.path.isfile(synth):
+        add(11, "synthesis-ausente", "%s não existe: o estudo final traz a síntese, a projeção humana do grafo" % synth)
+        return
+    with open(synth, encoding="utf-8") as fh:
+        text = fh.read()
+    # o caminho, não o nome: o kg: resolve da raiz do repo e o link da pasta da síntese, e os dois têm de cair no
+    # grafo medido (o ponteiro velho de um estudo movido ou renomeado tem o mesmo nome e outra pasta; refutador do #1638)
+    cited = []
+    fm = re.match(r"\A---\r?\n(.*?)\r?\n---[ \t]*\r?\n", text, re.S)
+    if fm:
+        try:
+            front = yaml.safe_load(fm.group(1))
+        except yaml.YAMLError:
+            front = None
+        kg = front.get("kg") if isinstance(front, dict) else None
+        cited += [str(k).split("#", 1)[0].lstrip("/") for k in (kg if isinstance(kg, list) else [kg]) if k]
+    for link in re.findall(r"\]\(\s*<?([^)\s>]+)", text):
+        target = link.split("#", 1)[0]
+        if not target or re.match(r"^[a-z][a-z0-9+.-]*:", target):  # âncora local ou URL não é o grafo do repo
+            continue
+        cited.append(target.lstrip("/") if target.startswith("/") else os.path.join(study_dir, target))
+    graph = os.path.normpath(path)
+    if not any(os.path.normpath(c) == graph for c in cited):
+        add(11, "synthesis-nao-cita-o-grafo", "%s não cita %s no kg: do frontmatter (caminho da raiz) nem num link (caminho da pasta): a síntese é projeção do grafo, não documento solto" % (synth, graph))
 
 
 def registered_before(s0, since):
@@ -354,6 +526,71 @@ def registered_before(s0, since):
     return when < datetime.datetime.fromisoformat(since)
 
 
+RULE_ARRIVAL = {}  # item → commit em que a régua chegou a este repo ("" = não chegou à história)
+
+
+def rule_arrival(item):
+    """o 1º commit deste repo em que o checador traz o marcador da régua do item (git log -S, do mais antigo)."""
+    if item not in RULE_ARRIVAL:
+        rc, out = git("log", "--reverse", "--format=%H", "-S", RULE_MARKER[item], "--", CHECKER_REL)
+        RULE_ARRIVAL[item] = out.split()[0] if rc == 0 and out.split() else ""
+    return RULE_ARRIVAL[item]
+
+
+def authored(commit, parents, study_dir):
+    """o commit MUDOU a pasta: difere de TODOS os pais (o merge que só traz a pasta de um dos lados não a tocou); no
+    1º commit do repo, mudou se a pasta já estava nele."""
+    if not parents:
+        return bool(git("diff-tree", "--root", "--no-commit-id", "--name-only", "-r", commit, "--", study_dir)[1].strip())
+    return all(git("diff", "--quiet", p, commit, "--", study_dir)[0] != 0 for p in parents)
+
+
+CATRACA_WHY = []  # o porquê de a catraca não ter sido avaliada (vai junto do achado, nunca em silêncio)
+
+
+def untouched_since_rule(item, study_dir):
+    """True só quando a régua do item já está na história e a pasta do estudo não mudou desde ela. Três provas, todas
+    têm de valer:
+      · a árvore: nada não commitado na pasta;
+      · a descendência: nenhum commit do arrival em diante (--ancestry-path) mudou a pasta. O commit da base que o PR
+        ainda não tinha não conta;
+      · o relógio: o último commit que MUDOU a pasta em TODA a história tem data de commit anterior à do arrival. Fecha
+        o ramo lateral bifurcado antes da régua e mergeado depois (revisão de 2026-11-18, cenários S5 e S1): o commit
+        dele não descende do arrival e o merge que o traz é idêntico ao pai lateral, então só a data o enxerga.
+    Mudar é diferir de TODOS os pais. Medido no PR #339 da curadoria: o update nasce num commit sem os estudos e um merge
+    junta a main; esse merge difere do pai do update em 989 arquivos dos estudos sem ter mexido em nenhum, e por isso a
+    alternativa "o último commit da pasta é ancestral do arrival" foi descartada (ali o arrival não tem os estudos, e ela
+    reprovaria todos). A régua fora da história, ou a história rasa, não tolera: cobra, e diz por quê.
+    LIMITES DECLARADOS (2ª revisão, 2026-11-18): (1) a prova do relógio confia na data de commit, então um estudo
+    novo criado num ramo bifurcado antes da régua com GIT_COMMITTER_DATE antedatado escapa POR DESENHO — a régua é
+    conformidade, não fronteira (quem forja a data também pode editar o checador); (2) a mudança FEITA e datada antes
+    da régua, num ramo mergeado depois, recebe aviso de propósito: quem a fez não conhecia a régua, e é o caso do #339."""
+    del CATRACA_WHY[:]
+    arrival = rule_arrival(item)
+    if git("rev-parse", "--is-shallow-repository")[1].strip() == "true":
+        CATRACA_WHY.append("história rasa, catraca não avaliada")
+        return False
+    if not arrival:
+        return False
+    if git("status", "--porcelain", "--", study_dir)[1].strip():
+        return False
+    rc_a, head_a = git("log", "-1", "--format=%H %ct %P", arrival)
+    rc, out = git("log", "--ancestry-path", "--full-history", "--format=%H %ct %P", "%s..HEAD" % arrival, "--", study_dir)
+    rc_h, hist = git("log", "--full-history", "--format=%H %ct %P", "--", study_dir)
+    if rc != 0 or rc_a != 0 or rc_h != 0:
+        return False
+    when_arrival = int(head_a.split()[1])
+    for line in [head_a.strip()] + out.splitlines():
+        commit, _, *parents = line.split()
+        if authored(commit, parents, study_dir):
+            return False
+    for line in hist.splitlines():  # do mais novo ao mais antigo: o 1º que mudou a pasta decide
+        commit, ct, *parents = line.split()
+        if authored(commit, parents, study_dir):
+            return int(ct) < when_arrival
+    return True
+
+
 def ideas_check(add, meta, nodes, by_id):
     """item 9: a colheita de ideias. Forma, cobertura dos 3 tipos por objeto e valor da candidata; não a qualidade."""
     ideas = [n for n in nodes if "x_dissect_idea" in n]
@@ -368,6 +605,11 @@ def ideas_check(add, meta, nodes, by_id):
         if not isinstance(idea, dict):
             add(9, "ideia-mal-formada", "%s: x_dissect_idea tem de ser um mapa {kind, onion, why, source}" % nid)
             continue
+        lab = n.get("label")
+        if not (isinstance(lab, str) and lab.strip()):
+            # o label é MUST do contrato do grafo, mas o radar só o mede no corpus inteiro; aqui o colhedor o vê na hora
+            # (a curadoria completou 6 nós sem label à mão em 2026-11-24, no 2º lote fino)
+            add(9, "ideia-sem-label", "%s: o nó da ideia exige label (a frase que diz a ideia); achado %r" % (nid, lab))
         kind = idea.get("kind")
         if kind not in IDEA_KINDS:
             add(9, "ideia-tipo-invalido", "%s: kind=%r; exigido %s" % (nid, kind, " | ".join(IDEA_KINDS)))
@@ -631,8 +873,22 @@ def trigger_whitelist(args):
             if val not in TRIGGER_PERSISTENT_STATUS:
                 return "--status %s lê estado transitório; o gatilho lê o que persiste (%s)" % (val, ", ".join(sorted(TRIGGER_PERSISTENT_STATUS)))
             persistent = True
-        if flag == "--edge-type" and val == "SUPERSEDES" and "--around" in flags:
-            persistent = True  # sem --around o kg_query ignora --edge-type (medido: o total não muda)
+        # sem --around nenhuma aresta é percorrida, e o kg_query da kg-ssot 4.68.0 recusa o --edge-type (rc 2,
+        # «--edge-type goes with --around, --chain or --edges»; antes ele o ignorava e o total não mudava)
+        if flag == "--edge-type" and "--around" not in flags:
+            return "--edge-type %s sem --around: nenhuma aresta é percorrida e o kg_query recusa (rc 2); use --around <id> --edge-type SUPERSEDES" % val
+        # o kg_query 4.68 lê a minúscula e a lista com vírgula como o tipo; o gatilho fica na forma canônica,
+        # um tipo por opção, em maiúsculas, para a lista branca julgar o que o kg_query vai percorrer
+        if flag == "--edge-type" and val != val.upper() or flag == "--edge-type" and "," in val:
+            return ("--edge-type %s: escreva um tipo por opção, em maiúsculas (%s); e no gatilho com --around só vale "
+                    "SUPERSEDES" % (val, " ".join("--edge-type " + t.strip().upper() for t in val.split(",") if t.strip())
+                                    or "--edge-type SUPERSEDES"))
+        if flag == "--edge-type" and val == "SUPERSEDES":
+            persistent = True
+        # --depth e --direction são opções de percurso: sem --around o kg_query as ignora em silêncio (rc 0, o total
+        # não muda), e o gatilho pareceria ler a vizinhança sem ler
+        if flag in ("--depth", "--direction") and "--around" not in flags:
+            return "%s sem --around: nenhuma aresta é percorrida e o kg_query ignora a opção; use --around <id>" % flag
         # com --around, o total só cresce pela superação se a vizinhança alcança quem supera
         # (profundidade ≥ 1, direção in ou both) e se nenhuma outra aresta conta (CONSTRAINS é a do refutador)
         if flag == "--edge-type" and "--around" in flags and val != "SUPERSEDES":
@@ -644,6 +900,53 @@ def trigger_whitelist(args):
     if not persistent:
         return "o gatilho não lê o que persiste: exija --status superseded|done ou --around <id> --edge-type SUPERSEDES"
     return ""
+
+
+def registry_check():
+    """item 12: a família forjada depois do registro v1 traz a prova N2 do mecanismo, com a evidência e o selo por
+    ponteiro e os limites declarados. Sem isso a família entrava por prosa, e o N2 dela era o que o texto dissesse."""
+    findings = []
+
+    def add(item, code, detail):
+        findings.append((item, code, detail))
+    registry_families()  # registro sem família viva: rc 3, como no estudo
+    doc = load(REGISTRY)
+    edges = [e for e in (doc.get("edges") or []) if isinstance(e, dict)]
+    live = {m.get("id"): m.get("node_type") for m in (doc.get("nodes") or []) if isinstance(m, dict) and m.get("status") not in ("superseded", "refuted")}
+    for n in doc.get("nodes") or []:
+        if not isinstance(n, dict) or n.get("status") == "superseded":
+            continue
+        spec = n.get("x_dissect_family_spec")
+        if not isinstance(spec, dict) or not isinstance(n.get("x_term"), dict):
+            continue
+        nid = n.get("id")
+        if RATCHET_FAMILIES.get(nid) == str(n["x_term"].get("pref")) and "n2_ratchet" not in spec:
+            add(12, "catraca-n2-ausente", "%s é família com catraca obrigatória (RATCHET_FAMILIES) e não declara n2_ratchet: sem ela o item 13 se desliga" % nid)
+        if "n2_ratchet" in spec:  # a catraca do item 13: forma checável e a contestação do limiar no grafo
+            if not ratchet_ok(spec["n2_ratchet"]):
+                add(12, "catraca-n2-mal-formada", "%s: n2_ratchet exige {proto_min ≤ established_min_derived ≤ established_min, todos inteiros ≥ 1, classic_by_longevity: bool}; achado %r" % (nid, spec["n2_ratchet"]))
+            if not any(e.get("edge_type") == "CONSTRAINS" and e.get("to") == nid and live.get(e.get("from")) in ("claim", "question") for e in edges):
+                add(12, "catraca-sem-contestacao", "%s declara n2_ratchet sem aresta CONSTRAINS vinda de um claim ou question vivo do registro: a contestação do limiar fica registrada no grafo" % nid)
+        if FAMILIES_V1.get(nid) == str(n["x_term"].get("pref")):
+            continue
+        proof = spec.get("n2_proof")
+        if not isinstance(proof, dict):
+            add(12, "familia-sem-prova-n2", "%s não declara x_dissect_family_spec.n2_proof {source, decision, mechanism, limits}: família nova só entra com o mecanismo do N2 provado" % nid)
+            continue
+        bad = [k for k in ("source", "decision") if not (isinstance(proof.get(k), str) and SEALED_BY.match(proof[k]))]
+        if "decision" not in bad and not SEAL_NODE.search(proof["decision"]):
+            bad.append("decision")
+        if "source" not in bad and "decision" not in bad and proof["source"] == proof["decision"]:
+            bad.append("source=decision")
+        mech = proof.get("mechanism")
+        if not (isinstance(mech, str) and mech.strip()):
+            bad.append("mechanism")
+        lim = proof.get("limits")
+        if not (isinstance(lim, list) and all(isinstance(x, str) and x.strip() for x in lim)):
+            bad.append("limits")
+        if bad:
+            add(12, "prova-n2-mal-formada", "%s: n2_proof com %s fora da forma (source e decision são <repo>:<caminho>#<ID> distintos, a decision num nó D_ ou Q_; mechanism é texto; limits é lista de textos, vazia vale)" % (nid, bad))
+    return findings
 
 
 def context():
@@ -693,6 +996,16 @@ def main(argv):
     if not os.path.isfile(REGISTRY):
         print("dissect-object-check: registro %s ausente; rode na raiz do repo (rc 3)" % REGISTRY, file=sys.stderr)
         return 3
+    if argv[:1] == ["--registry"]:
+        try:
+            findings = registry_check()
+        except (NotMeasured, OSError, ValueError, yaml.YAMLError) as exc:
+            print("dissect-object-check: não medi o registro: %s (rc 3)" % exc, file=sys.stderr)
+            return 3
+        for item, code, detail in findings:
+            print("item %d %s: %s" % (item, code, detail))
+        print("dissect-object-check: %s · registro · %d achado(s)" % (REGISTRY, len(findings)))
+        return 1 if findings else 0
     if argv[:1] == ["--context"]:
         try:
             return context()
@@ -718,7 +1031,7 @@ def main(argv):
     except (IndexError, ValueError):
         rest = []
     if opts["stage"] not in ("plan", "final") or len(rest) != 1:
-        print("uso: dissect-object-check.py <grafo> [--stage plan|final] [--allow-uncommitted] [--expect-verdict V] [--max-level N] | --context", file=sys.stderr)
+        print("uso: dissect-object-check.py <grafo> [--stage plan|final] [--allow-uncommitted] [--expect-verdict V] [--max-level N] | --context | --registry", file=sys.stderr)
         return 3
     path = os.path.relpath(os.path.abspath(rest[0]))
     try:

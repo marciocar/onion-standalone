@@ -21,11 +21,24 @@ Each line is the code `kg-validate` prints and the fix. The text comes from the 
 | `integrity.measured-post-hoc` | The criterion was set after seeing the data. Measure again under it, or keep the result and say so in the narrative. |
 | `integrity.orphan-node` | Every node needs at least one edge. Link it to another node in edges (from: its id, to: the other id, edge_type: TRACES_TO, SUPPORTS, or DEPENDS_ON, whichever states the relation), or remove the node. |
 | `integrity.refutes-unreconciled` | If the refutation holds, change the status of the target to refuted or superseded; if not, remove the edge or use CONSTRAINS (the dissent that limits without overturning). |
+| `integrity.term-condition-field-duplicate` | Keep one condition per field; for either of two values (OR), write two synonyms with the same literal, one per value. |
 | `integrity.term-notation-duplicate` | Give one of them another notation, put them in different schemes (x_term.scheme), or retire the old term (status superseded, with SUPERSEDES from the new one). |
 | `integrity.testimony-in-prod` | Keep the node in DEV, or back it with a verified measurement or reading. |
 | `integrity.trace-target-missing` | Point trace: to where the file is now (it was moved or renamed?), or to the commit that had it. |
 | `integrity.untraced-decision` | Add trace, provenance, or a TRACES_TO edge leaving the decision. |
 | `integrity.verified-before-fact` | If the fact takes effect in the future (a rule read before it comes into force), the warning is expected and can stay in the gate baseline. If not, the dates are swapped: valid_from is when the fact started to hold, and verified_at is when it was verified. |
+| `integrity.web-evidence-without-valid-from` | Write valid_from with the date of the fact, not the date you read the source. If the source gives no date, write `x_valid_from_status: unknown`, which silences the warning on that node. |
+| `integrity.valid-from-status-conflict` | The date is either known or not: keep valid_from and drop the mark, or drop valid_from (a date of access is not the date of the fact). `kg_gate.py --touched` fails it on a touched node. |
+| `integrity.valid-from-status-none-on-evidence` | An observed fact almost always has a date: write `unknown` if nobody knows it; keep `none` for a rule, a definition, or a policy. |
+| `integrity.answered-question-open` | Close the question (status: done; answered is not superseded). If it really stays open, say why in the narrative and use the edge that says what it is: the question TRACES_TO the decision it came from, or CONSTRAINS when it only refines. |
+| `integrity.trace-not-a-path` | Leave in trace: only where to go back to (a path, a URL, a node), and move how it was measured to provenance.method and the place inside the source to provenance.locator. |
+| `integrity.inverted-supports` | Swap from and to, so the evidence SUPPORTS the assertion. When the evidence aggregates or restates the assertion (a round summary, a restated finding), do not swap: the edge that fits is the evidence TRACES_TO the assertion. If the assertion only led to the measurement, say so with the same edge (the evidence TRACES_TO the assertion). |
+| `integrity.measurement-without-rule` | Add x_measured_under with measured_at and criteria, citing the node of the criterion version (x_criterion) and its sha256: a measurement that a refuter can redo needs the rule it was measured under. |
+| `integrity.measurement-window-inverted` | Swap window.from and window.to, or fix the date that is wrong; give both a time with a time zone when the window is shorter than a day. |
+| `integrity.measurement-fp-exceeds-sample` | Fix n (the number of items checked) or false_positives (how many of them were false positives), which cannot exceed n. |
+| `integrity.decision-theme-without-supersedes` | If the newer decision replaces the older one, add the edge newer SUPERSEDES older and set the older one to superseded. If both stand, give them different themes: the theme names one rule that changes over time. |
+| `integrity.verification-without-delivery` | Add the edge from the verification to the delivery it checked: SUPPORTS when the verdict is confirmed, REFUTES when it is diverged, TRACES_TO when it is unverifiable. |
+| `integrity.verification-verdict-edge-mismatch` | Make the edge match the verdict: SUPPORTS for confirmed, REFUTES for diverged, TRACES_TO for unverifiable. When the delivery was wrong, the correction is a new delivery that SUPERSEDES it. |
 | `yaml.depth-over-128` | Flatten the structure: a real graph stays within 3 or 4 levels. |
 | `yaml.forbidden-key-on` | Replace on: with trigger:. |
 | `yaml.lone-surrogate` | Replace the lone escape with the whole character (the high and low pair) or remove it. |

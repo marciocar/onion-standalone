@@ -111,9 +111,19 @@ conta as quatro classes. A classe só sai onde a medição a prova; a **pista de
 5. **SELAR** (cláusulas 5 a 7), resposta a resposta, **antes** da rodada seguinte, sempre pelo selador
    (peça 5), nunca editando o grafo à mão:
    - nó existente (`decision`/`question` `open`):
-     `bash .claude/validation/kg-decide-seal.sh <grafo> <NODE_ID> --chosen "<opção>" --rejected "<a|b>" --date <hoje> --question "<pergunta>"`
+     `bash .claude/validation/kg-decide-seal.sh <grafo> <NODE_ID> --chosen "<opção>" --rejected "<a|b>" --date <hoje> --question "<pergunta>" --destination mechanism --guard <CARD-123|Q_ID>`
+     (ou `--destination design`, sem `--guard`): todo selo declara se a decisão vira guarda ou é desenho
+     (cláusula 6); o medidor conta a dívida das `mechanism` sem guarda feita na linha `guard-debt`;
    - decisão sem nó: `--new D_<ID> --label "<afirmação>" --link <nó de onde veio>` no grafo do tema;
+   - **pergunta ligada pede escolha explícita** (contrato v4.29): decisão com `TRACES_TO`, `SUPPORTS` ou `SUPERSEDES`
+     para uma `question` pendente (no `--new --link` ou no selo pelo id) leva `--answers Q_A[,Q_B]` (fecha só essas;
+     as outras ligadas viram `CONSTRAINS`) ou `--partial` (não fecha nenhuma). Sem uma das duas o selador sai rc 2 e
+     lista as perguntas. Adiar («Depois», «Parquear») ou responder uma parte é `--partial`; na dúvida, pergunte. O
+     painel (`--painel`) ainda não leva o campo: o nó com pergunta ligada volta recusado e se sela pelo terminal;
    - resposta livre ("Other"): a mesma chamada com `--other`; ambígua → não sela, pergunta de novo.
+   - decisão do **core** na ausência do maestro, dentro da autorização dele: a mesma chamada com
+     `--decided-by core` (o padrão é `maestro`); o selo diz quem decidiu e fica marcado para a revisão dele.
+     Não se mistura com `--other` nem com `--batch`.
    - **checkpoint** do `/meta:drive` respondido "selar": o selo é do mecanismo dele,
      `bash .claude/validation/kg-drive-project.sh <grafo> --seal` (o selador desta peça não escreve
      `meta`); **merge** deste repo respondido "Eu faço agora": rode o comando da linha (o caminho
@@ -142,7 +152,8 @@ painel no navegador ou no celular. **Sem as ferramentas Artifact e ArtifactData 
 "painel indisponível nesta sessão" e siga pelo terminal**: não simule o painel.
 
 1. **Compor** como no passo 3, num arquivo JSON (forma no cabeçalho de `.claude/validation/decide-panel.sh`):
-   para cada pergunta, o `ref` da linha do censo; nas de selo, `header`, opções e `recommended`. As de ato
+   para cada pergunta, o `ref` da linha do censo; nas de selo, `header`, opções, `recommended` e o destino
+   (`destination` mechanism com `guard`, ou design). As de ato
    não levam opções: elas saem da classe medida. Depois:
    `bash .claude/validation/decide-panel.sh round . --compose <arq> > <round.json>`, e com `--ask` o payload
    do `AskUserQuestion` da **mesma** rodada. Ref que o censo não mediu sai rc 2.
@@ -161,8 +172,17 @@ painel no navegador ou no celular. **Sem as ferramentas Artifact e ArtifactData 
    ArtifactData (`batch`). Rode o que é `executar` (passo 6) e grave "executado" quando terminar. Os
    cards entram no relatório (passo 7).
 
-O round lido no passo 4 é o arquivo **local**. O `round_id` é o hash das perguntas, da data e de um nonce
-da emissão: resposta de outra rodada é recusada, e edição do round que não recalculou o hash também. O painel nunca escreve no grafo. Decisão sem nó (`--new`) e checkpoint do
+**Kit de revisão** (absorvido do hub em 2026-11-26, forma no cabeçalho do `decide-panel.sh`): na composição,
+`cite_id` dá a cada item um id citável e estável entre rodadas; `kind: "verify"` pede para conferir uma correção
+(Confere sela com destino design, Ainda não volta para a sessão com a nota); `resolved_by` põe o item no bloco
+recolhido «Já resolvido pelas suas regras», fora da conta; `view` leva explicação, por quê, prints (anotáveis pelo
+marker.js) e o link de envio de arquivo com prazo, criado fora do painel. A sugestão do agente é sempre a 1ª opção,
+com «(Recomendado)». Com `"panel_only": true` a pergunta de selo vai até 6 opções, e o `--ask` dessa rodada é
+recusado nomeando as perguntas acima de 4. A página conta só os abertos e mostra «Pendências limpas» quando zera.
+Imagem acima de 96 KiB vai pelo asset store do Artifact (declare `assets: {}` nas capabilities) como `src`.
+
+O round lido no passo 4 é o arquivo **local**. O `round_id` é o hash do que sela ou vira ato (perguntas, opções, selo, card do ato), da data e de um
+nonce da emissão (cabeçalho, `cite_id` e `view` ficam fora): resposta de outra rodada é recusada, e edição do round que não recalculou o hash também. O painel nunca escreve no grafo. Decisão sem nó (`--new`) e checkpoint do
 `/meta:drive` ficam no terminal.
 
 ## Modo triagem (opcional, cláusula 10)

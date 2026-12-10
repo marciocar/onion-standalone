@@ -55,11 +55,26 @@ O estudo e o diário das janelas vivem em `docs/evolution/research/session-orche
    passo sem esperar ser chamado, e entrega verificado, com cada pendência com dono. Escalar é trazer diagnóstico e
    recomendação, nunca só a pergunta. **Firmeza nunca é contornar veto:** bloqueio de guarda, deploy, merge em repo
    alheio, gasto e o que muda o objetivo seguem indo ao maestro, e um caminho alternativo que passa por fora da guarda
-   é o defeito, não a persistência.
+   é o defeito, não a persistência. **A exceção é o ato delegado por selo, e só na forma dele** (2026-11-13,
+   `D_DELEGATE_*_1113`): o merge em repo da família por `ops/pr-merge-verified.sh --foreign-repo`, o deploy do site (core-only)
+   por `ops/deploy-site.sh deploy --verified-pr <N>` e o update do bridge e a persona do Slack (install, start, (core-only)
+   verify) pela cópia de root do sudoers em `/usr/local/lib/onion-ops`. Esses a batuta toca sem esperar, porque o
+   script confere as condições do selo e recusa sozinho. Recusou, a batuta não procura outra forma: leva ao maestro
+   o motivo que o script imprimiu. O push de porta segue com ele (`D_DOOR_PUBLISH_STAYS_WITH_MAESTRO_1113`).
+   **Desde 2026-11-18 (`D_SESSIONS_MERGE_OWN_PRS_INCL_GUARD_1118`) cada sessão merja o PRÓPRIO PR, inclusive o de
+   guarda,** pelo merge verificado do core sem `--maestro` quando o resíduo da branch declara `elenxo_isolado: true`
+   e verdict aceito, só no repo dela e só se ele está na lista fechada (o core e os membros com `owner_session:`, dono
+   da família); repo de cliente ou de empresa segue só do maestro, e deploy, produção, firewall, segredo e publicação
+   externa também. **Desde 2026-11-29 (`D_SESSION_AUTONOMY_GUARD_MERGE_1129`, «Livres, com refutador isolado») isso
+   vale também para o PR que toca a própria catraca** (members.yaml, o merge verificado, o `moat-targets.tsv`, o hook
+   do MOAT e o settings): julgado pelo script de origin/main, com o refutador isolado aprovando ou curando, e com o
+   registro no PR (marca `onion-autonomous-guard-merge` e rótulo `maestro-review`) para o maestro revisar depois. A
+   batuta não espera a palavra para esses merges; `--dispensa`, `--ci-inoperante` e `--maestro` seguem dele. O mapa
+   por sessão está em `docs/onion/session-merge-autonomy.md` (core-only).
 
 7. **O pulso da batuta (baton) mede quem está parado com trabalho pronto, e fala só quando muda.** Pedido do maestro
    em 2026-11-12: as sessões ficavam ociosas esperando algo, com trabalho necessário em outra fila. O
-   [`/meta:baton`](../meta/baton.md) roda o medidor `.claude/validation/baton-pulse.sh`, que lista as sessões vivas do
+   [`/meta:baton`](../../meta/baton.md) roda o medidor `.claude/validation/baton-pulse.sh`, que lista as sessões vivas do
    repo e da família (a lista de peers do harness e os faróis) e dá a cada uma uma classe de máquina: `ACTIVE`,
    `IDLE_WITH_QUEUE`, `IDLE_NO_QUEUE`, `PARKED` ou `UNREACHABLE`. Ociosa é idade (20 min sem prova de atividade no
    transcript ou no farol), como na cláusula 2. **A fila vem só de dono declarado:** nó `open` com `owner:`, pergunta
@@ -71,20 +86,86 @@ O estudo e o diário das janelas vivem em `docs/evolution/research/session-orche
    sai em uma linha e se recolhe, para não virar fadiga de alerta. **É nível 0** da escada selada (`D_AUTOMATION_LEVELS_0_TO_2_SCHEDULED_1111`): só mede e
    lê. **Parada por ordem não se acorda:** `PARKED` vence qualquer outra classe e não recebe mensagem; um `parked.tsv`
    ilegível é lacuna e fail-closed (`PARK_UNMEASURED`, sem oferta), nunca «ninguém parado». **Puxar, não
-   empurrar:** a sessão ociosa com fila recebe, no máximo, a oferta do que já é dela (a fase 2, desenhada e não
-   construída); quem pega é ela ou o maestro. **Subagente parado (SAC-421):** o pulso lê o fim do transcript de cada
+   empurrar:** a sessão ociosa com fila recebe, no máximo, a oferta do que já é dela (a fase 2, construída em 2026-11-21:
+   `IDLE_WITH_BACKLOG` e vagas de agente); quem pega é ela ou o maestro. **Subagente parado (SAC-421):** o pulso lê o fim do transcript de cada
    subagente das sessões vivas (inclusive os de Workflow) e acusa `AGENT_STALLED` quando há `tool_use` sem `tool_result`
    do mesmo id há mais de 15 min, e `AGENT_SILENT` quando o agente se calou sem pendência e sem fim; mede o SINTOMA, não a
    causa (aprovação sem quem responda, comando pendurado, harness travado e ferramenta longa legítima saem iguais), e não
    sabe se o processo do subagente ainda vive.
+
+8. **Toda peça estratégica tem sessão dona e patrocinador humano; peça sem dono é aviso, nunca bloqueio.** Selado pelo
+   maestro em 2026-11-12 (`D_BACKBONE_OWNER_1112`), no molde do kg-ssot: a peça é o membro com `piece: true` no
+   `docs/evolution/federation/members.yaml`, com `owner_session` (o NOME da sessão Onion que a defende) e
+   `sponsor: maestro`. O `kind:` segue sendo a natureza do membro (a peça continua adotante). O dono se resolve em
+   **ordem fixa, parando na primeira que responde:** `owner_session` do members.yaml, depois o `owners.tsv` do estado
+   da batuta (a linha cujo rótulo é o id da peça), depois a sessão do core, como último recurso e com aviso. O pulso
+   casa pelo **nome** da sessão, nunca pelo ref `[xxxx]`, porque a retomada troca o ref. Ele dá a cada peça uma
+   classe: `PIECE_OWNED`, `PIECE_UNOWNED` (nenhuma sessão viva com aquele nome), `PIECE_OWNER_NAME_MISMATCH` (há sessão
+   viva no repo da peça com outro nome: um desencontro de nome não é dono ausente) e `PIECE_UNMEASURED` (sem a lista
+   de peers não há nome a casar). Cada aviso traz o **card de arranque**, o comando que abre a sessão nomeada no repo
+   da peça, como texto: o pulso nunca abre sessão. Abrir é ato do maestro. As três formas vêm do mercado
+   (dono obrigatório que aponta entidade registrada, do `spec.owner` do Backstage; ordem fixa de resolução, do Spotify
+   Portal AI Explorer; patrocinador humano ao lado do dono, do Entra Agent ID). O mercado não tem nome para «agente
+   dono de repo», e esse desenho é do Onion (`docs/evolution/research/agent-repo-ownership-2026-11/`).
+
+9. **Sessão longa roda em tmux nomeado, a 2ª no mesmo checkout vai de `--worktree`, e o teto é de 10 sessões
+   interativas mais 5 agentes. O pulso avisa, nunca bloqueia.** O teto subiu de 4 para 8 em 2026-11-16
+   (`D_SESSION_CAP_8_AND_TMUX_MIGRATION_1116`) e de 8 para 10 em 2026-11-19 (`D_SESSION_CAP_10_PLUS_5_AGENTS_1119`, que
+   o supera; horizonte: teto dinâmico, aprendido da carga medida), ambos em `docs/onion/graph/coordenacao-selos-arquivo-2026-11.kg.yaml`.
+   Decidida pela sessão do core por delegação do maestro
+   em 2026-11-14 (`D_SESSION_HYGIENE_TMUX_WORKTREE_1114`, em
+   `docs/evolution/research/forge-baton-2026-11/forge-baton-2026-11.kg.yaml`). O incidente: a sessão do core rodava
+   num mosh fora do tmux e ficou suspensa por Ctrl+Z (estado T) sem ninguém ver, e o pulso mostrou duas sessões da
+   curadoria e duas do brain ao mesmo tempo. A forma é a do mercado: a doc do Remote Control manda rodar em tmux ou
+   screen na máquina remota, e o paralelismo no mesmo repo é por `claude --worktree`. O Agent View (`claude agents`,
+   em preview) fica para piloto, não migração. O `baton-pulse.sh` lê, por **processo** interativo vivo da lista de
+   peers, o `/proc/<pid>/stat` (estado e pai), o `comm` e, **só do processo `claude`, só a chave `TMUX` do
+   ambiente** (o resto do ambiente nunca sai, porque pode ter segredo). Ele dá quatro avisos, cada um com o comando
+   de cura como texto:
+   - `SESSION_STOPPED`: estado T, cura `kill -CONT <pid>` ou `fg`;
+   - `SESSION_NOT_IN_TMUX`: sem `TMUX` e sem tmux na árvore, cura `bash ops/session-open.sh <nome do repo> --resume <id>` (core-only; onde não há o abridor, `tmux new -s <nome> -c <pasta> 'claude --resume <id>'`);
+   - `SESSION_SAME_CHECKOUT`: duas interativas no mesmo topo git, cura `claude --worktree <nome>`;
+   - `SESSION_CAP`: interativas acima de `--max-interactive` (10).
+
+   Estado ou árvore ilegível é lacuna (`HYGIENE_UNMEASURED`), nunca «em tmux». A decisão é reversível, e por isso o
+   mecanismo é aviso: fechar, retomar ou abrir sessão continua sendo ato da sessão dona ou do maestro.
+
+10. **A batuta-de-projeto (concessão em camadas) — lida, nunca concedida pelo pulso.** O core (a batuta do ecossistema)
+    **concede** a batuta-de-projeto a cada sessão-dona, por delegação do maestro (que é dono de tudo): a sessão rege e
+    defende o seu projeto, trabalha o backlog aberto do seu repo por conta (um dono por repo: outras sessões só escrevem lá chamadas por ela,
+    na própria branch e worktree, [I3 superado em 2026-11-29](../../../../docs/knowledge-base/concepts/one-owner-orchestrated-writers.md)), e reporta ao core. A
+    concessão mora em `grants.tsv` do estado da batuta (`sessão<TAB>camada<TAB>batuta-de-projeto<TAB>concedida-por`),
+    **estado declarado, irmão de `owners.tsv` e `parked.tsv`**: o pulso o **LÊ e reporta** (anota a batuta de cada sessão
+    na linha dela e conta no cabeçalho; ilegível é lacuna fail-closed, nunca «nenhuma»), e **nunca o escreve** — conceder
+    é ato do core por ordem do maestro, não do medidor. É o que **dissolve o gargalo** da orquestração hub-e-raio: em vez
+    de um ponto único (o maestro ou o core) por onde todo o trabalho passa, cada sessão toca o seu fio em paralelo, o
+    core roteia as dependências e escala só o MOAT em lote, e o maestro fica no MOAT e no selo estratégico. **Despachar
+    segue fora do pulso** (degrau 3): a batuta-de-projeto diz *quem rege o quê*, não manda a sessão fazer. Decisão
+    `D_LAYERED_BATON_GRANT_1116` (`docs/evolution/research/forge-baton-2026-11/`).
+
+11. **Toda data é PREVISÃO por padrão; só é ESPERA quando o card ou o nó declara a causa que trava.** Reforço do
+    maestro em 2026-11-21: «nem toda data é espera; isso não pode ser memória, tem de ser doutrina e maquinaria». A
+    causa que trava é uma destas quatro, escrita no título, no corpo do card ou no rótulo e na narrativa do nó: um
+    prazo pré-registrado de terceiros, a espera de uma pessoa nomeada («aguarda <quem>», «bloqueado no maestro»), um
+    gatilho medido, ou uma janela de observação. Sem ela, a data diz quando se previu terminar, não quando se pode
+    começar, e o item é **adiantável**. **Ao terminar uma tarefa**, a sessão consulta a orquestração (a própria fila e a
+    do core) e pergunta, item por item, se faz sentido adiantar o que tem data futura. A maquinaria é o
+    `baton-pulse.sh`: card com `dueDate` futura e nó `open` com `x_due` futura contam como trabalho pronto e saem na
+    oferta como «adiantável (prevista <data>)»; com o marcador de espera (`WAIT_MARKERS`: «aguarda», «bloqueado no
+    maestro», «· maestro», «pré-registro», «janela de observação», «gatilho»), saem da fila e entram na contagem de
+    espera declarada. Enquanto houver sessão ociosa com item adiantável, a batida não cala. A forma da data continua a
+    da [doutrina da data no compromisso](commitment-date-doctrine.md).
 
 ## O que ela NÃO promete (fronteira declarada)
 
 - **O pulso não vê o que o harness e o git não veem.** Sem a lista de peers, a classe sai só pela idade do farol, e uma
   sessão que espera um processo longo em primeiro plano sai ociosa. O rótulo que casa `owner:` com sessão é derivado do
   nome e da pasta ou declarado em `owners.tsv`; o que não casa fica sem sessão, dito. Nada disso vale para outra máquina.
-- **O pulso não grava nem oferta.** A medição de horas ociosas com fila (o TSV de pulsos) e a oferta à sessão são a
-  fase 2; viajar às portas é a fase 3.
+- **O pulso oferta, mas não despacha, e só grava com flag.** A fase 2 (2026-11-21) lista a oferta (card pronto de dono
+  declarado, vaga de agente) e grava o TSV de pulsos só com `--record`; o único estado que ele grava sozinho é o cache
+  curto do backlog, fora do repo. Viajar às portas é a fase 3. Desde 2026-11-29 (SAC-584), oferta com vaga livre e
+  carga abaixo do RESUME sai como linha `DESPACHAR:` no topo da batida: o pulso **exige** a ação e a sessão despacha. O
+  pulso não despacha por ela.
 - **Não despacha.** O censo lista e diz quem age; mandar trabalho de uma sessão a outra é o degrau 3
   (`D_SO_MECANISMO_EM_DEGRAUS`), e o rascunho da próxima fila é o degrau 2, com gatilho próprio
   (`Q_SO_GATILHO_DE_CONSTRUCAO`).
@@ -111,5 +192,5 @@ O estudo e o diário das janelas vivem em `docs/evolution/research/session-orche
 - Medidor (peça 3): `.claude/validation/decide-census.sh`, com as linhas `ask` e `signal` e o estado PARADO
 - Registro de pergunta: `.claude/utils/orchestration/maestro-ask.sh`
 - Bancada (peça 7): `run_load_lease_selftests` (porta de admissão), `run_maestro_ask_selftests`, `run_batuta_census_selftests`, `run_baton_pulse_selftests` (o pulso)
-- Pulso (cláusula 7): comando [`/meta:baton`](../meta/baton.md) e medidor `.claude/validation/baton-pulse.sh`
+- Pulso (cláusulas 7 a 9): comando [`/meta:baton`](../../meta/baton.md) e medidor `.claude/validation/baton-pulse.sh`
 - Colheita de mercado (core-only): `docs/evolution/research/session-orchestration-2026-11/data/market-supervision-2026-11-10.md`

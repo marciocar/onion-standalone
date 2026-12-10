@@ -59,10 +59,16 @@ understood. The full reference is [`spec/conformance/README.md`](../../spec/conf
 The reference reader, [`tools/kg_validate.py`](../../tools/kg_validate.py), is the model. Its comments explain
 each rule, so you can read it alongside the suite.
 
+A reader that walks a corpus, and not only the file it is given, lists both suffixes: `*.kg.yaml` and `*.kg.json`.
+A reader that lists only `*.kg.yaml` is blind to the graphs in the JSON profile and reports nothing about them,
+the same blind spot the gate had before 4.56.1. The gate measures both, and `kg_validate.py --corpus DIR` checks the
+`external_edges` against both under `DIR`.
+
 ### Three traps the suite catches
 
 - **Text length in code points.** The 280-character limit on `label` counts code points, like JSON Schema
-  `maxLength`. An emoji counts as 1. JavaScript `str.length` counts it as 2.
+  `maxLength`. An emoji counts as 1. JavaScript `str.length` counts it as 2. A letter followed by a combining accent
+  counts as 2: the length does not normalize to NFC and does not count graphemes.
 - **`format: date` as an annotation.** Many validators skip format checks by default. Here a bad date fails.
 - **`$` before a line break.** The `pattern` values follow ECMA-262 semantics: `$` does not match before a trailing
   line break, unlike Python's `re`.

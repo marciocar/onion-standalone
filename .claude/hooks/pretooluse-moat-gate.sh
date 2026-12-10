@@ -24,8 +24,21 @@
 #            assinatura do ato nos argumentos (`--apply`, `--push`, `apply`, sem argumento…): as linhas `ato script` do
 #            tsv. Medido: o wrapper versionado era fronteira para tudo, e `bash ops/<wrapper>.sh --apply` e (core-only)
 #            `ops/publish-door.sh --push` passavam com exit 0. A cerca barrava a FORMA, não o ATO. Ensaio e leitura (core-only)
-#            do mesmo script passam. `ops/pr-merge-verified.sh` fica fora (é o caminho verificado de merge, usado (core-only)
-#            pela sessão com o "sim" do maestro).
+#            do mesmo script passam. `ops/pr-merge-verified.sh` no repo do core fica fora (é o caminho verificado de merge) (core-only);
+#            com `--repo` de outro repositório (`@foreign`) é merge alheio.
+#  batuta  · (2026-12-02, SAC-671) o maestro DIGITA no prompt «batuta dourada até 18h» / «batuta por 4h» (teto 24 h) e o
+#            hook UserPromptSubmit grava a concessão fora do repo (.claude/utils/approval/baton_grant.py). Enquanto ela
+#            vale para ESTA sessão, o --maestro do ops/pr-merge-verified.sh passa na forma `<N> --maestro --baton` (core, sem (core-only)
+#            --repo, --dispensa, --ci-inoperante, --allow-draft), com o script, a cerca e o motor byte a byte os da main
+#            do remoto; cada uso vai ao diário da batuta ANTES de passar, e sem gravar fecha. «solta a batuta» revoga.
+#            A sessão não escreve no estado da batuta (linha `deploy path` do tsv; Write/Edit pelo
+#            pretooluse-baton-grant-guard.sh). TETO: mesmo uid = camada de CONFORMIDADE, não fronteira de segurança; a
+#            fronteira é a F0 da cadeia de delegação (D_DELEGATION_CHAIN_AUTONOMY_1202: a sessão noutra conta).
+#  delegado· (2026-11-13, selos D_DELEGATE_*_1113) o ato que o maestro delegou à sessão passa numa FORMA exata (linhas
+#            `delega` do tsv): o merge alheio com --foreign-repo, o deploy do site com --verified-pr, o update do bridge
+#            e a persona do Slack (install, start) pela cópia de root do sudoers. As condições que o hook não mede (CI
+#            verde, conflito, resíduo, refutador independente) o próprio script confere e recusa. O push de porta não se
+#            delega (D_DOOR_PUBLISH_STAYS_WITH_MAESTRO_1113), nem o creds da persona.
 # O juiz mora em lib/moat-judge.py e roda DENTRO do tokenizador de lib/invocation-lines.sh (linhas de
 # invocação: heredoc inerte, echo e prosa que CITAM o alvo não vetam; `bash -c`, `sudo -u`, `$(…)`,
 # variável literal, `cd`, symlink, script fora do projeto e função definida na própria string — a chamada é
@@ -67,19 +80,38 @@ raw_cmd=$(printf '%s' "$input" | onion_json_string_field command) || raw_cmd="$i
 signal=$(
   # cada alvo entra como escrito, com `~/` no lugar do HOME (o juiz expande o til) e pelo último componente
   # (`cd /var && rsync x www/onion-landing/` não traz o caminho inteiro); `onion` sozinho casaria tudo
-  { awk -F'\t' '!/^[[:space:]]*#/ && NF>=3 { p=$3; g=sub(/[*?\[].*$/, "", p); if (p != "") print $1 "\t" g "\t" p }' "$tsv" \
+  # (as linhas `fecho` não são alvo nem ato: listam o que os atos executam, para a guarda de PR do merge verificado)
+  { awk -F'\t' '!/^[[:space:]]*#/ && NF>=3 && $1 != "fecho" { p=$3; g=sub(/[*?\[].*$/, "", p); if (p != "") print $1 "\t" g "\t" p }' "$tsv" \
       | while IFS=$'\t' read -r c g p; do
           printf '%s\n' "$p"
           case "$p" in "$HOME"/*) printf '%s\n' "~/${p#"$HOME"/}" ;; esac
           # o componente só de padrão SEM glob: `onion-` (de /usr/local/sbin/onion-*) casaria a casa inteira
-          b="${p%/}"; b="${b##*/}"; [ "$c" = deploy ] && [ "$g" = 0 ] && [ "${#b}" -ge 4 ] && [ "$b" != onion ] && printf '%s\n' "$b"
+          # e `system` (de /run/systemd/system) casaria todo `systemctl`: o caminho inteiro já está no sinal
+          b="${p%/}"; b="${b##*/}"; [ "$c" = deploy ] && [ "$g" = 0 ] && [ "${#b}" -ge 4 ] && [ "$b" != onion ] && [ "$b" != system ] && printf '%s\n' "$b"
           # o script de ATO pelo nome (`cd ops && ./x.sh`, o clone servido, a cópia em /tmp): versionado, ele não
           # chegaria ao juiz pelo ramo (3), que só manda o que NÃO é rastreado
           [ "$c" = ato ] && printf '%s\n' "$b"
+          # o estado da BATUTA (SAC-671) e os RECIBOS do ciclo (SAC-708) também pelas pastas-mãe: `mv ~/.local/state/onion
+          # /tmp/o` não traz `baton`, e `rm -rf ~/.local/state/onion/cycle` não traz `receipts`
+          case "$p" in */onion/baton|*/onion/cycle/receipts)
+            # e o mesmo estado na base que o AMBIENTE resolve (o hook do recibo e o motor da batuta gravam lá), com as
+            # pastas-mãe dela: o juiz acrescenta a mesma linha (_moat_state_twins)
+            x="${XDG_STATE_HOME:-$HOME/.local/state}"; x="${x%/}"
+            case "$p" in */onion/baton) set -- "${p%/baton}" "${p%/onion/baton}" "${p%/state/onion/baton}" \
+                "$x/onion/baton" "$x/onion" "$x" ;;
+              *) set -- "${p%/receipts}" "${p%/cycle/receipts}" "${p%/onion/cycle/receipts}" "${p%/state/onion/cycle/receipts}" \
+                "$x/onion/cycle/receipts" "$x/onion/cycle" "$x/onion" "$x" ;; esac
+            for a in "$@"; do
+              printf '%s\n' "$a"
+              case "$a" in "$HOME"/*) printf '%s\n' "~/${a#"$HOME"/}" "\$HOME/${a#"$HOME"/}" "\${HOME}/${a#"$HOME"/}" ;; esac
+            done
+            printf '%s\n' '$XDG_STATE_HOME/onion' '${XDG_STATE_HOME}/onion' ;;
+          esac
         done
     # o membro `kind: source` é ESTE projeto: no sinal, ele mandava ao python 15.837 dos 35.092 comandos do corpus
     [ -f "$members" ] && awk '
-        function flush() { if (path != "" && kind != "source") print path; path = ""; kind = "" }
+        # `local_path: n/a` (membro neutro) punha «a» no sinal e mandava quase todo comando ao python (refutador de 2026-12-02)
+        function flush() { if (path != "" && path != "n/a" && kind != "source") print path; path = ""; kind = "" }
         /^[[:space:]]*-[[:space:]]+id:/ { flush() }
         /^[[:space:]]+kind:/ { k = $0; sub(/^[[:space:]]+kind:[[:space:]]*/, "", k); sub(/[[:space:]#].*$/, "", k); kind = k }
         /^[[:space:]]+local_path:/ { v = $0; sub(/^[[:space:]]+local_path:[[:space:]]*"?/, "", v); sub(/["#[:space:]].*$/, "", v); path = v }
@@ -92,12 +124,16 @@ signal=$(
     printf '%s\n' ONION_A2A_QUEUE_TEST
     # e do wrapper do drop-in de integridade do bridge (ops/bridge-hardening.sh) (core-only)
     printf '%s\n' ONION_BRIDGE_HARDENING_TEST
+    # e do wrapper da caixa por membro do bridge (ops/bridge-a2a-inbox.sh) (core-only)
+    printf '%s\n' ONION_BRIDGE_A2A_INBOX_TEST
     # e do wrapper do runner do convidado (ops/chat-runner.sh) (core-only)
     printf '%s\n' ONION_CHAT_RUNNER_TEST
     # e do wrapper do STT em lote (ops/stt-service.sh) (core-only)
     printf '%s\n' ONION_STT_SERVICE_TEST
     # e do wrapper da persona do Slack (ops/slack-persona.sh) (core-only)
     printf '%s\n' ONION_SLACK_PERSONA_TEST
+    # a frase da batuta ou do «pode rodar» levada a um terminal (tmux send-keys) pela sessão (SAC-671)
+    printf '%s\n' batuta 'pode rodar' 'pode mergear' tmux send- paste- pasteb run-shell source-file if-shell command-prompt confirm-before
   } | grep -v '^$' | sed 's/[][\.*^$+?(){}|/]/\\&/g' | sort -u | paste -sd'|' -)
 moat_action='(^|[^[:alnum:]_-])(systemctl|service|docker|rsync|cp|mv|install|tee|ln|rm|mkdir|touch|chmod|chown|dd|tar|unzip|crontab|systemd-run|at|batch|git|eval|xargs|sed|curl|wget)([^[:alnum:]_-]|$)|>'
 # rota dinâmica: SÓ os programas cujo alvo é um NOME (unidade, container, crontab) ou que tornam o texto opaco
@@ -153,6 +189,8 @@ moat_cites_symlink() {
 # (6) publicação pela API do forge: aprovação de ambiente, visibilidade, descrição e tópicos do repo
 [ "$hit" = 0 ] && grep -qE '(^|[^[:alnum:]_-])(gh|curl)([^[:alnum:]_-]|$)' <<< "$flat" \
   && grep -qE 'pending_deployments|repo[[:space:]]+edit|release[[:space:]]+(create|edit|delete|upload)|/releases|/topics|visibility|description|private' <<< "$flat" && hit=1
+# (7) o alvo do forge por outra porta (re-refutação do #1647, N1): remotes, `remote.*` no git config e o default do gh
+[ "$hit" = 0 ] && grep -qE '(^|[^[:alnum:]_-])(remote[[:space:]]+(add|set-url|rename)|repo[[:space:]]+set-default|config([[:space:]]+[^[:space:]]+)*[[:space:]]+([Rr]emote|[Uu]rl|[Ii]nclude([Ii]f)?)\.)' <<< "$flat" && hit=1
 [ "$hit" = 0 ] && exit 0
 
 # ── leitura exata do JSON + juiz ──────────────────────────────────────────────────────────────────────────
@@ -163,8 +201,8 @@ sys.stdout.reconfigure(errors="backslashreplace")
 d=json.load(sys.stdin)
 d=d if isinstance(d,dict) else {}
 ti=d.get("tool_input"); ti=ti if isinstance(ti,dict) else {}
-print(str(d.get("cwd") or "").replace("\n"," ")); print(str(ti.get("command") or ""))' 2>/dev/null) && nopy=0 || nopy=1
-hcwd=${parsed%%$'\n'*}; cmd=${parsed#*$'\n'}; [ "$cmd" = "$parsed" ] && cmd=""
+print(str(d.get("cwd") or "").replace("\n"," ")); print(str(d.get("session_id") or "").replace("\n"," ")); print(str(ti.get("command") or ""))' 2>/dev/null) && nopy=0 || nopy=1
+hcwd=${parsed%%$'\n'*}; rest=${parsed#*$'\n'}; hsid=${rest%%$'\n'*}; cmd=${rest#*$'\n'}; [ "$cmd" = "$rest" ] && cmd=""
 if [ "$nopy" = 1 ]; then
   hcwd=$(printf '%s' "$input" | onion_json_string_field cwd) || hcwd=""
   cmd="$raw_cmd"
@@ -178,7 +216,7 @@ closed() {  # SEM tokenizador (python ausente/morto): fecha SÓ o que cita alvo 
   exit 2
 }
 [ "$nopy" = 1 ] && closed "a análise não rodou (python3 ausente ou quebrado, ou JSON do hook ilegível)"
-out=$(ONION_CWD="$hcwd" ONION_MOAT_JUDGE="${here}/lib/moat-judge.py" ONION_MOAT_TARGETS="$tsv" \
+out=$(ONION_CWD="$hcwd" ONION_SESSION_ID="${hsid:-}" ONION_MOAT_JUDGE="${here}/lib/moat-judge.py" ONION_MOAT_TARGETS="$tsv" \
       ONION_MOAT_MEMBERS="$members" onion_invocation_lines "$cmd")
 grep -qx '__ONION_MOAT_OK__' <<< "$out" || closed "a análise não chegou ao fim"
 if [ "$derived" = 1 ]; then   # no derivado só o relógio, a publicação e o inanalisável (que só o relógio torna relevante)
@@ -186,7 +224,24 @@ if [ "$derived" = 1 ]; then   # no derivado só o relógio, a publicação e o i
 else
   line=$(printf '%s\n' "$out" | grep -m1 '^__ONION_MOAT__' || true)
 fi
-[ -z "$line" ] && exit 0
+if [ -z "$line" ]; then
+  # A BATUTA (SAC-671): a invocação que o juiz liberou pela concessão do maestro só passa com o uso GRAVADO no diário
+  # (o pulso da batuta e o card da manhã o leem); sem gravar, fecha. Só chega aqui o comando sem nenhum veto.
+  [ "$derived" = 1 ] && exit 0
+  grants=$(printf '%s\n' "$out" | grep '^__ONION_MOAT_GRANT__' || true)
+  [ -z "$grants" ] && exit 0
+  # uma linha de diário POR invocação liberada, com o script e os argumentos que o juiz leu (o comando cru cortado deixava
+  # o merge fora do registro atrás de um prefixo longo: refutador isolado de 2026-12-02, item 6)
+  while IFS=$'\t' read -r _ grel gdet; do
+    if ! python3 -I "${root}/.claude/utils/approval/baton_grant.py" use --session "${hsid:-}" --cmd "${gdet}" >/dev/null 2>&1; then
+      echo "GUARDA-PRETOOLUSE (MOAT/batuta): o uso da batuta (${grel}) não foi gravado no diário, ou a concessão caiu entre a conferência e o uso. Fechado: sem registro não há uso. Nada foi feito." >&2
+      exit 2
+    fi
+  done <<< "$grants"
+  M="BATUTA: o --maestro passou pela concessão do maestro (escopo: merge de guarda no core pelo caminho verificado); o uso foi gravado no diário da batuta. O script segue conferindo CI, conflito e a ponta da base." \
+    python3 -I -c 'import json,os; print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":os.environ["M"]}}, ensure_ascii=False))'
+  exit 0
+fi
 IFS=$'\t' read -r _ cls target wrapper detail <<< "$line"
 if [ "$cls" = publicacao ] && [ "$derived" = 1 ]; then
   # AVISO, não veto (decisão do maestro de 2026-11-05 pelo kg-ssot): additionalContext e exit 0, o canal do merge-gate
@@ -198,6 +253,10 @@ case "$cls" in
   publicacao)
     echo "GUARDA-PRETOOLUSE (MOAT/publicação): ${detail} — ato voltado ao público (${wrapper}: aprovação de ambiente, push de tag ou o que o público vê do repo) é do maestro. Negado pela sessão; peça ao maestro que rode pelo \`!\` no prompt, que não passa pelos hooks. A release do core sai por /meta:publish, que empurra a tag por dentro." >&2 ;;  # (core-only)
   deploy)
+    case "$target" in */onion/baton|*/onion/baton/*)
+      echo "GUARDA-PRETOOLUSE (MOAT/batuta): ${detail} — ${target} é o estado da batuta (a concessão do maestro e o diário de atos, SAC-671). A sessão não cria, edita nem apaga: a concessão nasce só da frase que o maestro DIGITA («batuta dourada até 18h») e cai com «solta a batuta» ou com o prazo. Negado." >&2
+      exit 2 ;;
+    esac
     if [ "$wrapper" != "-" ]; then
       how="o deploy deste alvo tem wrapper: bash ${wrapper} (core-only) — backup antes, conferência depois, rollback impresso"
     else
@@ -212,11 +271,17 @@ case "$cls" in
     echo "GUARDA-PRETOOLUSE (MOAT/repo alheio): ${detail} — ${target} não é este projeto (I3: a sessão do core não escreve repo alheio). Negado; ${how}." >&2 ;;
   ato)
     case "$wrapper" in
+      --maestro) how="--maestro é o escape do MAESTRO (terminal dele, ou o \`!\`); pela sessão, só com a batuta que ele DIGITA no prompt («batuta dourada até 18h», «batuta por 4h») e só na forma <N> --maestro --baton do merge verificado no core (SAC-671)" ;;
+      @foreign) how="merge em repo da família pela sessão só com --foreign-repo, que confere registro, CI verde, conflito e resíduo" ;;
       @any)  how="este script roda o ato em qualquer invocação" ;;
       @none) how="sem argumento ele roda o modo padrão, que é o ato; o ensaio ou a leitura dele (--help, --check, plan, verify) passa" ;;
       *)     how="sem ${wrapper} é ensaio ou leitura, e isso passa" ;;
     esac
-    echo "GUARDA-PRETOOLUSE (MOAT/ato): ${detail} — deploy, publicação e push de porta são do maestro, e o wrapper versionado não os torna da sessão (REGRA 117; alvos em ops/moat-targets.tsv, core-only). Negado pela sessão; ${how}. Peça ao maestro que rode pelo \`!\` no prompt, que não passa pelos hooks: \`! <o mesmo comando>\`. Porta se publica por /meta:publish, que pergunta antes do --push." >&2 ;;  # (core-only)
+    echo "GUARDA-PRETOOLUSE (MOAT/ato): ${detail} — deploy, publicação e push de porta são do maestro, salvo os atos delegados na forma exata (linhas delega), e o wrapper versionado não os torna da sessão (REGRA 117; alvos em ops/moat-targets.tsv, core-only). Negado pela sessão; ${how}. Peça ao maestro que rode pelo \`!\` no prompt, que não passa pelos hooks: \`! <o mesmo comando>\` (o deploy do site e o merge alheio, chamados de dentro da sessão, pedem também --maestro). Porta se publica por /meta:publish, que pergunta antes do --push." >&2 ;;  # (core-only)
+  forja)
+    echo "GUARDA-PRETOOLUSE (MOAT/forja): ${detail} — ${target} redireciona o forge (o gh e o merge verificado passam a mirar outro repositório). Negado pela sessão; o alvo de um merge se diz com --repo, e mudar remotes ou o default do gh é do maestro (\`!\` no prompt)." >&2 ;;
+  batuta)
+    echo "GUARDA-PRETOOLUSE (MOAT/batuta): ${detail} — a concessão de batuta e o «pode rodar» valem só quando o MAESTRO digita a frase no prompt; a sessão levar essa frase a um terminal (tmux send-keys, screen stuff) é se autoconceder (SAC-671). Negado. Se é só texto, escreva sem a frase." >&2 ;;
   relogio)
     echo "GUARDA-PRETOOLUSE (MOAT/relógio): ${detail} — agendar por relógio (${target}) é W7: o Onion é maestro-invocado, nunca cron/timer sobre si. Negado; agendamento é do maestro, fora da sessão (\`!\` no prompt)." >&2 ;;
   *)

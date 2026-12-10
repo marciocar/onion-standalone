@@ -1,11 +1,11 @@
 ---
-description: Disseca um objeto (ferramenta, pratica, ator, app, categoria ou ideia) em niveis selecionaveis, com Etapa 0 pre-registrada e veredito da familia (absorver, costurar, perseguir, parquear ou rejeitar).
+description: Disseca um objeto (ferramenta, pratica, ator, app, categoria, ideia, midia ou padrao) em niveis selecionaveis, com Etapa 0 pre-registrada e veredito da familia (absorver, costurar, perseguir, parquear ou rejeitar).
 allowed-tools: Read, Write, Edit, Grep, Glob, Bash, WebSearch, WebFetch, TodoWrite
 ---
 
 # 🦑 /meta:dissect — dissecar um objeto em níveis selecionáveis
 
-Mapeia um objeto — ferramenta de terceiro, prática, ator, app, categoria de produto ou ideia (as
+Mapeia um objeto — ferramenta de terceiro, prática, ator, app, categoria de produto, ideia, mídia ou padrão (as
 **famílias** do registro) —, entende **o que ele faz** e decide o que o Onion **absorve**,
 **costura**, **persegue**, **parqueia como técnica a investigar** ou **rejeita com razão escrita**,
 no vocabulário da família. O nome de
@@ -169,6 +169,7 @@ não gasta o plano de absorção em algo que ainda vai ser rejeitado).
    on` e `# ═══ TETO: N NÓS ═══`. **`kg-radar` exit 0 é obrigatório** antes de qualquer prosa.
    O `SYNTHESIS.md` é **projeção**, com o **contrato de custo** no frontmatter: `kg:` · `run_id` ·
    `tokens` · `agents` · `duration_min`.
+   A síntese é **obrigatória no estágio final**: sem ela, ou sem citar o grafo da pasta, o GATE reprova (item 11).
 6. **GATE** — `bash .claude/validation/dissect-object-check.sh <grafo>` rc 0 (estudo por família;
    rc 3 é "não mediu", nunca aprovação) · `lint-artifacts.sh` 0 HARD · famílias `run_dissect_selftests` e
    `run_dissect_object_selftests` verdes · resíduo da

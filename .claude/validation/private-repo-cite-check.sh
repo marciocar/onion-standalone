@@ -8,6 +8,8 @@
 # histórico público, e nada impedia a 44ª citação. Decisão do maestro de 2026-11-10, «Guarda + omitir no
 # futuro»: uma guarda que AVISA quando grafo novo ou tocado cita repo privado ou inalcançável; citação
 # futura omite URL e hash, com a classe «não conferível por terceiro»; o histórico fica como está.
+# Desde 2026-11-13 a classe é o marcador `private-cite:<id>` do contrato v4.22 da kg-ssot (4.51.0), que o
+# kg_trace.py conta e nunca lê; o corpus migrou para ele, e o conselho do aviso aponta o marcador.
 #
 # O QUE ELA JULGA: os .kg.yaml que o diff contra a base (merge-base com origin/main, em cascata) toca ou
 # acrescenta, fora de vendor e fixture. Em cada um, todo texto dos nós (e o que fica fora de campo, como
@@ -30,7 +32,7 @@
 # repo por HASH curto, nunca o nome: a saída do CI de um repo público é pública.
 #
 # Uso : bash private-repo-cite-check.sh [<raiz>] [--tsv | --all | --emit-baseline] [--base <ref>] [--show-names]
-#       bash private-repo-cite-check.sh [<raiz>] --verify-allowlist   (ONLINE, usa gh; fora do CI)
+#       bash private-repo-cite-check.sh [<raiz>] --verify-allowlist   (ONLINE, HTTP ANÔNIMO, uma requisição por repo)
 #       bash private-repo-cite-check.sh --hash-name <nome>   (a linha `private nome#<hash>` para a lista, sem gravar o nome)
 #       bash private-repo-cite-check.sh --selftest
 # Exit: 0 = ok (ou só aviso) · 1 = catraca violada · 2 = não pôde julgar (NAO VERIFICADO; nunca é verde).
@@ -39,10 +41,23 @@
 #   nome nu de repo fora do registro; grafo renomeado (as entradas dele contam como novas: cure, não re-emita); outras formas de citar (gist, GitLab, nome
 #   seguido de "commit abc1234" em prosa, sha sem nome); grafo que o diff não toca; mensagem de commit e
 #   corpo de PR; e se a lista pública ainda está certa (isso é o --verify-allowlist, que só roda com rede).
+#
+# --private-repos ARQ (ou ONION_PRIVATE_REPOS=ARQ), desde 2026-11-12 com a kg-ssot 4.51.0 (contrato v4.22): a regra do
+#   `kg_gate.py --private-repos`, PORTADA em .claude/utils/kg/private_repos.py (manual 05 do vendor, "O repositório
+#   privado citado sem o marcador"). O dono lista os repos privados num arquivo FORA de todo repo público (um padrão
+#   por linha: prefixo de URL, owner/repo ou repo@); cada valor de texto e cada CHAVE dos grafos julgados (o tocado,
+#   ou o corpus com --all) que cita um deles sem o marcador `private-cite:<id>` sai HARD PRIVADO-SEM-MARCADOR (rc 1),
+#   depois de decodificar o %xx e levar a NFC, nomeado por grafo, nó e campo, NUNCA pelo padrão nem pelo valor; a
+#   chave, o id de nó ou o caminho que contém um padrão sai mascarado. Arquivo ilegível, vazio ou com padrão de
+#   espaço, # ou Cf = rc 2. Desligado sem o arquivo: o CI não o tem (ele é privado), então isto é guarda LOCAL do dono.
+#   NÃO COBERTOS (o teto do porte, igual ao da referência): largura cheia, espaço de largura zero no texto, barra
+#   invertida, nome quebrado em bloco dobrado, dupla codificação, sósias de caractere, comentário no FIM de linha,
+#   .kg.json, e as formas que um padrão sem espaço não expressa (`repo @ sha`, `repo (HEAD sha)`, nome nu em prosa):
+#   essas seguem com o vocabulário acima. Extensão da casa: o comentário de LINHA INTEIRA é lido.
 set -uo pipefail
 
 _HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT=""; MODE="tsvh"; HUMAN=1; BASE_REF=""; SHOW=0
+ROOT=""; MODE="tsvh"; HUMAN=1; BASE_REF=""; SHOW=0; PRIV="${ONION_PRIVATE_REPOS:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --tsv) MODE="touched"; HUMAN=0; shift ;;
@@ -52,6 +67,9 @@ while [ $# -gt 0 ]; do
     --hash-name) MODE="hashname"; export PRC_NAME="${2:?--hash-name exige o nome}"; shift 2 ;;
     --selftest) MODE="selftest"; shift ;;
     --show-names) SHOW=1; shift ;;
+    --private-repos) [ $# -ge 2 ] && [ -n "$2" ] || { echo "ERRO: --private-repos exige o arquivo" >&2; exit 2; }
+                     PRIV="$2"; shift 2 ;;
+    --private-repos=*) PRIV="${1#--private-repos=}"; [ -n "${PRIV}" ] || { echo "ERRO: --private-repos exige o arquivo" >&2; exit 2; }; shift ;;
     --base) BASE_REF="${2:?--base exige ref}"; shift 2 ;;
     -*) echo "ERRO: flag desconhecida '$1'" >&2; exit 2 ;;
     *) [ -z "${ROOT}" ] || { echo "ERRO: raiz duplicada '$1'" >&2; exit 2; }; ROOT="$1"; shift ;;
@@ -104,6 +122,16 @@ if [ "${MODE}" != "selftest" ] && [ "${MODE}" != "hashname" ]; then
   git -C "${ROOT}" ls-files -z -- '*.kg.yaml' > "${_TMP}/all_files" 2>"${_TMP}/err" \
     || { echo "private-repo-cite: git ls-files falhou — NAO VERIFICADO" >&2; exit 2; }
   [ "${MODE}" = "touched" ] || cp "${_TMP}/all_files" "${_TMP}/files"
+  # os ARQUIVOS DE DADO (csv, tsv, json, jsonl, txt, e md sob data/): o tocado, ou todos fora do modo touched. O filtro
+  # de extensão e de exclusão é do Python (DATA_EXT, FUNCTIONAL_NAMES); aqui só a lista do git.
+  if [ "${MODE}" = "touched" ]; then
+    { git -C "${ROOT}" diff --name-only --no-renames -z "${base}" \
+      && git -C "${ROOT}" ls-files --others --exclude-standard -z; } > "${_TMP}/data_files" 2>"${_TMP}/err" \
+      || { echo "private-repo-cite: git diff dos dados falhou — NAO VERIFICADO" >&2; exit 2; }
+  else
+    git -C "${ROOT}" ls-files -z > "${_TMP}/data_files" 2>"${_TMP}/err" \
+      || { echo "private-repo-cite: git ls-files dos dados falhou — NAO VERIFICADO" >&2; exit 2; }
+  fi
   # a catraca compara o CONJUNTO de entradas com o do merge-base (o que a branch herdou), não a contagem
   # da ponta: trocar uma entrada velha por uma nova mantém o número e é afrouxar do mesmo jeito
   if [ -n "${base}" ] && git -C "${ROOT}" cat-file -e "${base}:${BASE_REL}" 2>/dev/null; then
@@ -114,8 +142,10 @@ if [ "${MODE}" != "selftest" ] && [ "${MODE}" != "hashname" ]; then
   export PRC_BASE="${base}"
 fi
 
-KG_FIXTURE_RE="${KG_FIXTURE_RE:-x^}" python3 -I -B - "${ROOT:-.}" "${MODE}" "${ALLOW_REL}" "${BASE_REL}" "${MEMBERS_REL}" "${_TMP}" "${SHOW}" "${HUMAN}" <<'PY'
-import hashlib, os, re, subprocess, sys
+_main_rc=0
+export PRC_KG_UTILS="${_HERE}/../utils/kg" PRC_PRIVATE="${PRIV}"
+KG_FIXTURE_RE="${KG_FIXTURE_RE:-x^}" python3 -I -B - "${ROOT:-.}" "${MODE}" "${ALLOW_REL}" "${BASE_REL}" "${MEMBERS_REL}" "${_TMP}" "${SHOW}" "${HUMAN}" <<'PY' || _main_rc=$?
+import hashlib, json, os, re, subprocess, sys
 import yaml
 root, mode, allow_rel, base_rel, members_rel, tmp, show, human = sys.argv[1:9]
 show, human = show == "1", human == "1"
@@ -361,19 +391,33 @@ if not owners:
     sys.exit(2)
 
 if mode == "verify":
-    # ONLINE (gh): a lista ainda está certa? e o que o corpus cita fora dela, o que é?
-    import shutil
-    if not shutil.which("gh"):
-        print("private-repo-cite: gh ausente — a lista NÃO foi reconferida", file=sys.stderr); sys.exit(2)
-    def vis(repo):
-        p = subprocess.run(["gh", "repo", "view", repo, "--json", "visibility", "-q", ".visibility"], capture_output=True, text=True)
-        return p.stdout.strip() if p.returncode == 0 else "INALCANCAVEL"
+    # ONLINE e ANÔNIMO: a lista ainda está certa? Público é o que um TERCEIRO, sem credencial, abre. A 1ª versão
+    # perguntava ao `gh` autenticado, que enxerga o privado do dono e o dizia visível: um repo privado ficou como
+    # `public` de 2026-11-10 a 2026-11-13 e levou commit privado para o core (refutador do #1649). Agora: uma
+    # requisição HTTP sem credencial por repo da lista (curl, sem token, User-Agent genérico). 200 = público; 404 (ou
+    # outro 4xx) = LISTA-ERRADA (rc 1); rede caída, timeout ou 5xx = NAO-MEDIDO (rc 2, nunca verde). DEPENDE DE REDE.
+    # PRC_ANON_PROBE troca a sonda (a bancada usa uma que devolve o código sem rede): recebe dono/repo, imprime o código.
+    import concurrent.futures as _cf, shlex as _sh
+    _probe = os.environ.get("PRC_ANON_PROBE")
+    def anon(repo):
+        if _probe:
+            p = subprocess.run(_sh.split(_probe) + [repo], capture_output=True, text=True)
+        else:
+            p = subprocess.run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "15", "-A", "repo-visibility-check",
+                                "--netrc-optional", "--netrc-file", "/dev/null", f"https://github.com/{repo}"], capture_output=True, text=True,
+                               env={k: v for k, v in os.environ.items() if not k.upper().endswith("TOKEN")})
+        return p.stdout.strip() if p.returncode == 0 else "000"
+    with _cf.ThreadPoolExecutor(8) as ex:
+        codes = dict(zip(sorted(public), ex.map(anon, sorted(public))))
     rc = 0
-    for repo in sorted(public):
-        v = vis(repo)
-        if v != "PUBLIC":
-            rc = 1; print(f"LISTA-ERRADA\t{repo}\t{v} — saia da lista pública")
-    print(f"# {len(public)} repo(s) da lista reconferido(s) contra o GitHub")
+    for repo, c in codes.items():
+        if c == "200":
+            continue
+        if c.startswith("4"):
+            rc = 1; print(f"LISTA-ERRADA\t{repo}\tHTTP {c} anônimo — não é público para terceiro: saia da lista pública")
+        else:
+            rc = max(rc, 2); print(f"NAO-MEDIDO\t{repo}\tHTTP {c or '000'} — rede ou GitHub fora; a lista NÃO foi reconferida neste repo")
+    print(f"# {len(public)} repo(s) da lista reconferido(s) por HTTP anônimo")
     sys.exit(rc)
 
 files = kg_list("files")
@@ -438,8 +482,256 @@ for f, n, form, repo in acc:
     what = {"url": "URL", "hash": "hash (repo@sha)", "ref": "referência dono/repo"}[form]
     out("SOFT", "NAO-CONFERIVEL", f,
         f"nó {n} cita {shown} por {what}, e esse repo não está na lista pública ({allow_rel}): terceiro não confere. "
-        "Omita URL e hash e escreva a classe na fonte: source: \"não conferível por terceiro: <o que foi lido, sem URL nem hash>\". "
+        "Troque a citação pelo marcador private-cite:<id> (kg_trace.py private-cite-id do vendor kg-ssot, um por citação): no source e no locator ele substitui o valor inteiro, no trace vira private-cite:<id>#<id de nó>, na prosa troca só o nome do repo, e a resolução fica numa tabela privada do dono. "
         "Se o repo é público, meça com gh repo view e acrescente-o à lista")
+# o marcador com o commit colado (private-cite:<id>@<hex>) devolve ao grafo o que o marcador tirou: o commit do repo
+# privado. O contrato v4.22 põe o marcador no valor inteiro de source, locator, trace, verified_against e do detalhe do
+# method, e na prosa troca o nome sem deixar @sha nem :caminho. HARD em todo grafo julgado, sem baseline: não há passivo
+# legítimo desta forma (refutador do #1648, B1). Diz grafo, nó e linha; nunca o id nem o hex.
+MK_AT = re.compile(r"private-cite:[A-Za-z0-9_-]{22,43}@[0-9A-Fa-f]{6,40}(?![0-9A-Za-z_-])")
+# Na mesma linha do marcador, o hex SOLTO (6+, com dígito e letra, qualquer caixa: `(<hex>)`, `/blob/<hex>/`, argumento
+# de flag) também é commit do repo privado, a menos que seja commit DESTE repo: o core é público, e o pin do core
+# (onion_version) mora ao lado do marcador nos registros de adotante. A isenção vale só para o commit ALCANÇÁVEL de um ref
+# remoto, de uma tag ou do HEAD, que é o que o clone do CI tem (fetch-depth: 0, checkout do head.sha do PR): o objeto que
+# só existe no git local FORA do HEAD (branch apagada, commit de PR squash, commit solto) passaria aqui e reprovaria no
+# CI — o caso medido no 1º CI do #1648. O HEAD entra porque o commit do próprio PR é do core (o carimbo do ciclo grava o
+# pre_pr_head da branch, ainda não empurrado, e o lint do commit roda antes do push); commit de repo privado nunca está
+# no histórico do HEAD do core, então a proteção não afrouxa. O commit público que só o GitHub alcança vai qualificado:
+# dono/repo@<hex> da lista pública. Re-refutação do #1648.
+MK = re.compile(r"private-cite:[A-Za-z0-9_-]{22,43}")
+HEX_LOOSE = re.compile(r"(?<![0-9A-Za-z_-])[0-9A-Fa-f]{6,40}(?![0-9A-Za-z_-])")
+import bisect
+_reach = None
+def own_commit(h):
+    """Commit deste repo ALCANÇÁVEL de um ref remoto, tag ou do HEAD (o que o clone do CI tem), por prefixo, sem rede."""
+    global _reach
+    if _reach is None:
+        _reach = sorted(subprocess.run(["git", "-C", root, "rev-list", "--remotes", "--tags", "HEAD"], capture_output=True, text=True).stdout.split())
+    h = h.lower(); k = bisect.bisect_left(_reach, h)
+    return k < len(_reach) and _reach[k].startswith(h)
+def _loose_on_marker_line(line):
+    """Hex solto na linha do marcador que não é commit deste repo alcançável nem dono/repo@<hex> da lista pública."""
+    rest = re.sub(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@[0-9A-Fa-f]{6,40}(?![0-9A-Za-z_-])",
+                  lambda m: " " if m.group(1).lower() in public else m.group(0), MK.sub(" ", line))
+    return [x for x in HEX_LOOSE.findall(rest) if re.search(r"[0-9]", x) and re.search(r"[A-Fa-f]", x) and not own_commit(x)]
+for f in files:
+    node = "-"
+    for i, line in enumerate(rd(os.path.join(root, f)).splitlines(), 1):
+        m = re.match(r"\s*-\s+id:\s*['\"]?([A-Za-z0-9_.-]+)", line)
+        if m:
+            node = m.group(1)
+        if MK_AT.search(line):
+            rc = 1
+            out("HARD", "MARCADOR-COM-COMMIT", f, f"nó {node}, linha {i}: o marcador private-cite:<id> leva um commit colado (@<hex>), o que devolve ao grafo público o commit do repo privado. No source, locator, trace, verified_against e no detalhe do method o marcador ocupa o valor inteiro; na prosa, tire o @<hex> e o :caminho")
+        elif MK.search(line):
+            loose = _loose_on_marker_line(line)
+            if loose:
+                rc = 1
+                out("HARD", "MARCADOR-COM-COMMIT", f, f"nó {node}, linha {i}: {len(loose)} hex solto(s) na linha do marcador private-cite:<id> que não são commit deste repo — o commit do repo privado volta ao grafo público. Troque por ⟨commit⟩ e registre na tabela privada")
+# ── ARQUIVOS DE DADO (desde 2026-11-13, fix/provenance-triage-scrub) ────────────────────────────────────────────────
+# Nenhuma guarda varria CSV: os 41 arquivos de data/provenance-triage/ chegaram à main pública com 393 linhas citando
+# repo privado e 342 com caminho de home de conta, inclusive caminho/repo@commit. Nos csv, tsv, json, jsonl e txt, e em todo arquivo de texto
+# sob data/, julgados (o tocado, ou todos com --all), cada LINHA é varrida por:
+#   CAMINHO-DE-MAQUINA-EM-DADO (HARD): home de conta com segmento (/home/<x>, /root/<x>, /Users/<x>, também //home/),
+#     pela classe do machine_path.py (a mesma da REGRA 99). `/home` nu como conceito e ./home/ relativo calam;
+#   MARCADOR-COM-COMMIT (HARD): a mesma regra dos grafos, acima;
+#   PRIVADO-SEM-MARCADOR-EM-DADO (HARD, só com --private-repos / ONION_PRIVATE_REPOS): padrão do arquivo privado do dono.
+# Nunca imprime o valor. Escopo: csv, tsv, json, jsonl e txt em qualquer lugar, e todo arquivo de texto sob data/.
+# Fora: vendor, fixture, binário, e a configuração FUNCIONAL que os hooks do core leem na pasta de
+# operações dele (o caminho ali é o alvo que o veto do MOAT protege; trocá-lo desarmaria a guarda) — lista declarada,
+# por pasta e nome, não padrão. Na porta e no adotante a pasta não existe, e a isenção não tem efeito.
+DATA_EXT = (".csv", ".tsv", ".json", ".jsonl", ".txt")
+# sob uma pasta data/, TODO arquivo de texto é dado (o refutador do #1649 achou commit em register.js); o binário fica fora
+DATA_BIN = (".gz", ".tgz", ".tar", ".zip", ".png", ".jpg", ".jpeg", ".gif", ".pdf", ".webp", ".ico", ".woff", ".woff2")
+FUNCTIONAL_DIR, FUNCTIONAL_NAMES = "ops", {"moat-targets.tsv", "cc-sdk-targets.tsv"}
+HEX_COMMIT = re.compile(r"(?<![0-9A-Za-z_-])[0-9A-Fa-f]{7,40}(?![0-9A-Za-z_-])")
+NONCOMMIT_LABEL = re.compile(r"(?i)(?:\bmd5(?:sum)?|\bsha-?(?:1|256)|\bsess(?:ion|ão|ao)|\bsubagent[e]?|\buuid)\b[^\n]{0,40}$")
+HOME_SEG = re.compile(r"/{1,2}(?:home|root|Users)/[A-Za-z0-9_.@+-]+")
+GATE_BASE_KEYS = {"graph", "id", "must", "should", "nodes", "inherited"}
+def _gate_base_shape(f):
+    try:
+        d = json.loads(rd(os.path.join(root, f)))
+    except Exception:
+        return False
+    return isinstance(d, dict) and set(d) <= GATE_BASE_KEYS
+def data_scope(f):
+    functional = os.path.dirname(f) == FUNCTIONAL_DIR and os.path.basename(f) in FUNCTIONAL_NAMES
+    own_artifact = f in (base_rel, allow_rel)  # o baseline (repo por hash) e a lista pública são da própria guarda
+    # A BASE DO GATE do contrato (.kg-ssot/gate/graphs/*.json) é saída do kg_gate.py --update, nunca escrita à mão: só
+    # caminho do grafo, id, códigos com contagem e, desde a kg-ssot 4.57.0 (contrato v4.28), o hash por nó (`nodes`).
+    # Esses hashes são hex mistos que não são commit, e a camada HEX-NAO-CONFERIDO-EM-DADO dava 9.299 HARD no update.
+    # O texto que um humano escreve na base (o motivo do --accept-regression) mora em .kg-ssot/gate/accepted/, que segue julgado.
+    # Estreita pela FORMA, não só pelo caminho (refutador isolado, 2026-11-29): sai só o JSON cujas chaves são todas do
+    # gravador; um arquivo plantado à mão com outra chave, ou que nem é JSON, segue julgado como dado.
+    gate_base = f.startswith(".kg-ssot/gate/graphs/") and f.endswith(".json") and _gate_base_shape(f)
+    if f.startswith("vendor/") or fix.search(f) or functional or own_artifact or gate_base or f.endswith(".kg.yaml"):
+        return False
+    low = f.lower()
+    if low.endswith(DATA_BIN):
+        return False
+    return low.endswith(DATA_EXT) or "/data/" in f
+data_files = [f for f in kg_list("data_files") if data_scope(f)] if os.path.exists(os.path.join(tmp, "data_files")) else []
+# o próprio arquivo de padrões, se o dono o pôs dentro da árvore (não versionado), não é dado do repo
+if os.environ.get("PRC_PRIVATE"):
+    _pp = os.path.realpath(os.environ["PRC_PRIVATE"])
+    data_files = [f for f in data_files if os.path.realpath(os.path.join(root, f)) != _pp]
+if data_files:
+    sys.path.insert(0, os.environ.get("PRC_KG_UTILS", ""))
+    try:
+        import machine_path as _mp
+    except Exception as e:
+        print(f"private-repo-cite: machine_path.py ausente ({e}) — os {len(data_files)} arquivo(s) de dado NAO VERIFICADO(s)", file=sys.stderr)
+        sys.exit(2)
+    _priv = []
+    if os.environ.get("PRC_PRIVATE"):
+        try:
+            import private_repos as _pr
+            _priv = [_pr.compile_pattern(x) for _, x in _pr.read_patterns(os.environ["PRC_PRIVATE"])]
+        except BaseException as e:
+            print(f"private-repo-cite: --private-repos não leu o arquivo ({type(e).__name__}) — NAO VERIFICADO", file=sys.stderr)
+            sys.exit(2)
+    for f in data_files:
+        for i, line in enumerate(rd(os.path.join(root, f)).splitlines(), 1):
+            if any(_mp._root_of(t) in _mp.HOME_ROOTS and HOME_SEG.match(line[s:]) for _k, t, s in _mp.find(line)):
+                rc = 1
+                out("HARD", "CAMINHO-DE-MAQUINA-EM-DADO", f, f"linha {i}: caminho de home de conta num arquivo de dado público — troque por caminho relativo ao repo ou por ⟨caminho⟩ (o original vai na tabela privada)")
+            if MK_AT.search(line) or (MK.search(line) and _loose_on_marker_line(line)):
+                rc = 1
+                out("HARD", "MARCADOR-COM-COMMIT", f, f"linha {i}: commit ao lado do marcador private-cite:<id> num arquivo de dado — troque por ⟨commit⟩")
+            if _priv and any(r.search(_pr.norm(line)) for r in _priv):
+                rc = 1
+                out("HARD", "PRIVADO-SEM-MARCADOR-EM-DADO", f, f"linha {i}: cita um repositório privado (padrão do --private-repos) sem o marcador private-cite:<id>")
+    # ── o COMMIT solto em dado (refutador do #1649, B2): o hex sem marcador por perto passava. Duas camadas:
+    #   COMMIT-PRIVADO-EM-DADO (HARD, só com ONION_PRIVATE_CLONES = clones dos repos privados, separados por os.pathsep):
+    #     todo hex de 7 a 40 em QUALQUER linha do arquivo julgado que é commit de um desses clones e não do core;
+    #   HEX-NAO-CONFERIDO-EM-DADO (HARD, sempre, falha fechada): na LINHA ACRESCENTADA pelo diff (o arquivo novo inteiro),
+    #     o hex que não é commit do core alcançável, nem `dono/repo@<hex>` de repo da lista pública ou de dono de
+    #     terceiro, nem leva um rótulo de não-commit logo antes (md5, sha1, sha256, sessão, subagente, uuid).
+    #   «Acrescentado» é por token: o hex na linha acrescentada que NÃO estava no arquivo da base (o JSON minificado é
+    #   uma linha só, e mexer nele não torna novo cada id que ele já tinha). Por que só o acrescentado na 2ª camada: o corpus de dado tem ~1.000 hex que não são commit (hash, id de
+    #   sessão), e a falha fechada sobre ele reescreveria evidência sem ganho; o que ENTRA passa pela catraca.
+    _clones = [c for c in os.environ.get("ONION_PRIVATE_CLONES", "").split(os.pathsep) if c]
+    if "ONION_PRIVATE_CLONES" not in os.environ and mode == "touched":
+        # DERIVADO como a REGRA 119 deriva os irmãos (private-name-check.sh): os diretórios irmãos do checkout PRINCIPAL
+        # do core que são clone git cujo origin é de um dono julgado e NÃO está na lista pública. Sem isso o passivo
+        # antigo (o commit privado que já estava no arquivo) não teria guarda nenhuma no lint local. No CI não há
+        # irmãos, e a camada fica vazia (dita no resumo humano). ONION_PRIVATE_CLONES="" desliga.
+        _cd = subprocess.run(["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True).stdout.strip()
+        _main = os.path.dirname(_cd) if _cd else ""
+        _par = os.path.dirname(_main) if _main else ""
+        for _d in (sorted(os.listdir(_par)) if _par and os.path.isdir(_par) else []):
+            _p = os.path.join(_par, _d)
+            if _p == _main or not os.path.exists(os.path.join(_p, ".git")):
+                continue
+            _u = subprocess.run(["git", "-C", _p, "remote", "get-url", "origin"], capture_output=True, text=True).stdout.strip()
+            _m = re.search(r"[/:]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$", _u)
+            if _m and _m.group(1).lower() in owners and f"{_m.group(1)}/{_m.group(2)}".lower() not in public:
+                _clones.append(_p)
+        if human:
+            print(f"private-repo-cite: camada de clones privados derivada dos irmãos do checkout: {len(_clones)} clone(s)")
+    def _batch(repo, hs):
+        r = subprocess.run(["git", "-C", repo, "cat-file", "--batch-check=%(objecttype)"],
+                           input="".join(h + "^{commit}\n" for h in hs), capture_output=True, text=True)
+        return {h for h, l in zip(hs, r.stdout.splitlines()) if l.strip() == "commit"}
+    def _added(f):
+        """(linhas acrescentadas, texto da base). None nas linhas = o arquivo inteiro é novo."""
+        if mode != "touched":
+            return set(), ""
+        b = subprocess.run(["git", "-C", root, "show", f"{os.environ.get('PRC_BASE', 'HEAD')}:{f}"], capture_output=True)
+        base_txt = b.stdout.decode("utf-8", "replace").lower() if b.returncode == 0 else ""
+        if subprocess.run(["git", "-C", root, "ls-files", "--error-unmatch", f], capture_output=True).returncode != 0:
+            return None, base_txt  # arquivo novo, não versionado: todas as linhas
+        d = subprocess.run(["git", "-C", root, "diff", "-U0", os.environ.get("PRC_BASE", "HEAD"), "--", f], capture_output=True, text=True).stdout
+        out_, ln = set(), 0
+        for l in d.splitlines():
+            m = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", l)
+            if m:
+                ln = int(m.group(1)); continue
+            if l.startswith("+") and not l.startswith("+++"):
+                out_.add(ln); ln += 1
+        return out_, base_txt
+    # O CARIMBO DO CICLO (SAC-826): o pre_pr_head de docs/evolution/cycle/<CARD>.json é o HEAD da branch no pre-pr, um commit
+    # DESTE repo. O pr-finalize --rebase o reescreve e o force-push o deixa inalcançável (o squash também: medido em
+    # 05/12, 5 dos 7 carimbos da main), e a REGRA 125 (PR de maquinaria traz o carimbo do ciclo com recibos) o tolera de
+    # propósito, decidindo pelo code_id. Esta camada o reprovava como HARD: duas guardas se contradiziam, 3 vezes em
+    # 05/12 (SAC-797, SAC-782, SAC-811). A isenção é ESTREITA: só a camada HEX-NAO-CONFERIDO-EM-DADO, só o VALOR da chave
+    # pre_pr_head, só na linha que é exatamente essa chave, e só no carimbo com a forma do gravador
+    # (engineer-cycle.sh write_stamp): caminho docs/evolution/cycle/<CARD>.json, schema onion.cycle-stamp/v1, card = o
+    # nome do arquivo, EXATAMENTE as chaves do gravador e code_id de 64 hex. Outro hex no carimbo e o mesmo campo fora
+    # dessa forma seguem julgados; a camada COMMIT-PRIVADO-EM-DADO (clones privados) também, mas SÓ onde há clones (o lint
+    # local, pelos irmãos do checkout): no CI ela fica vazia. RESÍDUO DECLARADO: no CI, um carimbo FORJADO à mão na forma
+    # do gravador com um commit privado no pre_pr_head passa — um sha solto, sem nome de repo, que o gravador nunca produz
+    # (ele grava o HEAD da própria worktree) e que a REGRA 125 já aceitava inalcançável. A lista STAMP_KEYS espelha o
+    # write_stamp: a bancada (s6) cobra que sejam iguais, e chave nova no gravador sem eco aqui volta ao HARD (falha fechada).
+    # O card nativo do ClickUp (hex misto) fica fora: isentá-lo abriria o prefixo curto de commit (SAC-839).
+    STAMP_PATH = re.compile(r"docs/evolution/cycle/([A-Z][A-Z0-9]*-[0-9]+)\.json")
+    STAMP_KEYS = {"schema", "card", "path", "receipt_policy", "began_at", "pre_pr_head", "code_id", "delivery", "target", "base", "stages"}
+    STAMP_HEAD_LINE = re.compile(r'\s*"pre_pr_head":\s*"[0-9a-f]{40}",?\s*')
+    def _stamp_head(f):
+        """O pre_pr_head de um carimbo do ciclo na forma do gravador, ou None."""
+        m = STAMP_PATH.fullmatch(f)
+        if not m:
+            return None
+        try:
+            d = json.loads(rd(os.path.join(root, f)))
+        except Exception:
+            return None
+        if not (isinstance(d, dict) and set(d) == STAMP_KEYS and d.get("schema") == "onion.cycle-stamp/v1"
+                and d.get("card") == m.group(1) and isinstance(d.get("code_id"), str) and re.fullmatch(r"[0-9a-f]{64}", d["code_id"])
+                and isinstance(d.get("pre_pr_head"), str) and re.fullmatch(r"[0-9a-f]{40}", d["pre_pr_head"])):
+            return None
+        return d["pre_pr_head"]
+    for f in data_files:
+        lines = rd(os.path.join(root, f)).splitlines()
+        # dois acervos de hex (fora o commit do core alcançável), por camada:
+        #   occ       — hex MISTO (dígito E letra): a camada HEX-NAO-CONFERIDO-EM-DADO (falha fechada sobre o novo). A
+        #               exigência de letra evita que palavra/número comum (id, timestamp, telefone) vire falso-positivo.
+        #   occ_clone — occ MAIS o hex só-dígitos de 10+ casas: SÓ a camada de clones (COMMIT-PRIVADO-EM-DADO), que
+        #               acusa apenas o que o _batch CONFIRMA ser commit real de um clone privado. Um número comum só
+        #               casaria se fosse, por acaso, prefixo de um commit de verdade do clone — aí é referência a ele.
+        # RESÍDUO DECLARADO (achado F3 da revisão independente, 2026-11-17): o corte em 10 casas deixa de FORA o commit
+        # privado citado por hash curto SÓ-DÍGITOS de 7 a 9 casas. O corte fica de propósito: baixá-lo acusaria inteiro
+        # comum de CSV (preço, contagem, id de 7-9 dígitos) como commit — falso-positivo pior que o buraco. Hash misto
+        # de 7+ segue coberto (occ); só o só-dígitos CURTO escapa.
+        occ, occ_clone = [], []
+        for i, line in enumerate(lines, 1):
+            for m in HEX_COMMIT.finditer(line):
+                h = m.group(0)
+                if own_commit(h):
+                    continue
+                has_digit, has_letter = re.search(r"[0-9]", h), re.search(r"[A-Fa-f]", h)
+                if has_digit and has_letter:
+                    occ.append((i, m)); occ_clone.append((i, m))
+                elif has_digit and not has_letter and len(h) >= 10:
+                    occ_clone.append((i, m))
+        if not occ_clone:
+            continue
+        if _clones:
+            hs = sorted({m.group(0).lower() for _, m in occ_clone}); pv = set()
+            for c in _clones:
+                pv |= _batch(c, [h for h in hs if h not in pv])
+            for i in sorted({i for i, m in occ_clone if m.group(0).lower() in pv}):
+                rc = 1
+                out("HARD", "COMMIT-PRIVADO-EM-DADO", f, f"linha {i}: commit de repositório privado num arquivo de dado público — troque por ⟨commit⟩ e registre na tabela privada")
+        added, base_txt = _added(f)
+        sh = _stamp_head(f)
+        for i, m in occ:
+            if added is not None and i not in added:
+                continue
+            # o hex NOVO é o que não estava no arquivo na base: a linha mexida (ou o JSON de uma linha só) que só
+            # carrega hex antigos não é entrada nova (o passivo antigo é da COMMIT-PRIVADO-EM-DADO, com os clones)
+            if re.search(r"(?<![0-9a-z_-])" + re.escape(m.group(0).lower()) + r"(?![0-9a-z_-])", base_txt):
+                continue
+            line = lines[i - 1]; pre = line[:m.start()]
+            q = re.search(r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)@$", pre)
+            if q and (f"{q.group(1)}/{q.group(2)}".lower() in public or q.group(1).lower() not in owners):
+                continue
+            if NONCOMMIT_LABEL.search(pre[-40:]):
+                continue
+            if sh and m.group(0).lower() == sh and STAMP_HEAD_LINE.fullmatch(line):
+                continue
+            rc = 1
+            out("HARD", "HEX-NAO-CONFERIDO-EM-DADO", f, f"linha {i}: hex que não é commit do core alcançável nem dono/repo@<hex> público entrou num arquivo de dado — troque por ⟨commit⟩ (se for de repo privado), qualifique como dono/repo@<hex> (se público) ou rotule (md5, sessão…)")
 for f, err in unread:
     out("SOFT", "NAO-JULGADO", f, f"não deu para parsear ({err}) — este grafo NÃO foi julgado (YAML inválido é da REGRA 78)")
 if human:
@@ -448,3 +740,38 @@ if human:
           f"{passivo} no passivo, baseline com {len(base)} (merge-base: {len(prev) if armed else 'sem baseline'}), {len(unread)} não julgado(s)")
 sys.exit(rc)
 PY
+
+# ── --private-repos: a regra do kg_gate.py, portada (ver o cabeçalho). Só nos modos que julgam (touched e all). ──
+[ -n "${PRIV}" ] || exit "${_main_rc}"
+case "${MODE}" in touched|all) : ;; *) exit "${_main_rc}" ;; esac
+_PR="${_HERE}/../utils/kg/private_repos.py"
+[ -f "${_PR}" ] || { echo "private-repo-cite: --private-repos sem o porte (${_PR}) — NAO VERIFICADO" >&2; exit 2; }
+_pfiles=()
+while IFS= read -r -d '' _f; do [ -f "${ROOT}/${_f}" ] && _pfiles+=("${_f}"); done < "${_TMP}/files"
+if [ "${MODE}" = touched ] && [ "${#_pfiles[@]}" -eq 0 ]; then
+  [ "${HUMAN}" = 1 ] && echo "private-repo-cite: --private-repos: 0 grafo(s) tocado(s), nada a conferir"
+  exit "${_main_rc}"
+fi
+_prc=0
+_pout="$(python3 -I -B "${_PR}" --patterns "${PRIV}" --root "${ROOT}" --format tsv --corpus ${_pfiles[@]+"${_pfiles[@]}"} 2>"${_TMP}/perr")" || _prc=$?
+if [ "${_prc}" -ge 2 ]; then
+  echo "private-repo-cite: --private-repos NÃO JULGOU (rc ${_prc}): $(head -1 "${_TMP}/perr") — NAO VERIFICADO" >&2
+  exit 2
+fi
+_pn=0
+while IFS=$'\t' read -r _g _w _fd _ls _v; do
+  [ "${_v:-}" = PRIVATE-REPO ] || continue
+  _pn=$((_pn + 1))
+  _m="nó ${_w}, campo ${_fd}: cita um repositório privado (padrão na linha ${_ls} do --private-repos) sem o marcador private-cite:<id>. Cure com o private-cite-id do kg_trace.py do vendor kg-ssot (um id por citação): o marcador substitui o valor inteiro no source e no locator, vira private-cite:<id>#<id de nó> no trace, e na prosa troca só o nome do repo"
+  if [ "${HUMAN}" = 1 ]; then echo "HARD: [private-repo-cite/PRIVADO-SEM-MARCADOR] ${_g} — ${_m}"
+  else printf 'HARD\tPRIVADO-SEM-MARCADOR\t%s\t%s\n' "${_g}" "${_m}"; fi
+done <<< "${_pout}"
+[ "${HUMAN}" = 1 ] && echo "private-repo-cite: --private-repos: $(awk -F'\t' '$2=="RESUMO"{print $4}' <<< "${_pout}")"
+# rc 1 do porte sem nenhuma linha traduzida: o rc e a saída discordam, e isso nunca é verde nem achado mudo
+if [ "${_prc}" -eq 1 ] && [ "${_pn}" -eq 0 ]; then
+  echo "private-repo-cite: --private-repos: o porte saiu rc 1 sem achado que esta tradução leia — NAO VERIFICADO" >&2; exit 2
+fi
+# o pior dos dois vence: o rc 2 da guarda principal (não julgou) nunca vira rc 1 (passada adversarial, L2)
+[ "${_main_rc}" -ge 2 ] && exit "${_main_rc}"
+[ "${_prc}" -eq 1 ] && exit 1
+exit "${_main_rc}"

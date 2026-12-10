@@ -31,6 +31,8 @@
       "Bash(git -* push -uf*)",
       "Bash(git -* push -vf*)",
       "Bash(git -* push -qf*)",
+      "Bash(git push origin +*)",
+      "Bash(git -* push origin +*)",
       "Bash(git push* --mirror*)",
       "Bash(git -* push --mirror*)",
       "Bash(git -* push * --mirror*)",
@@ -38,36 +40,58 @@
       "Bash(git filter-repo*)",
       "Bash(git -* filter-branch*)",
       "Bash(git -* filter-repo*)",
-      "Bash(git clean* -x*)",
-      "Bash(git clean* -fx*)",
-      "Bash(git clean* -fdx*)",
-      "Bash(git clean* -dfx*)",
-      "Bash(git clean* -dx*)",
-      "Bash(git clean* -X*)",
-      "Bash(git clean* -fX*)",
-      "Bash(git clean* -fdX*)",
-      "Bash(git clean* -dfX*)",
-      "Bash(git clean* -dX*)",
-      "Bash(git clean* -ffx*)",
-      "Bash(git clean* -ffdx*)",
-      "Bash(git clean* -ffX*)",
-      "Bash(git clean* -ffdX*)",
-      "Bash(git -* clean -x*)",
-      "Bash(git -* clean -fx*)",
-      "Bash(git -* clean -fdx*)",
-      "Bash(git -* clean -dfx*)",
-      "Bash(git -* clean -dx*)",
-      "Bash(git -* clean -X*)",
-      "Bash(git -* clean -fX*)",
-      "Bash(git -* clean -fdX*)",
-      "Bash(git -* clean -dfX*)",
-      "Bash(git -* clean -dX*)",
-      "Bash(git -* clean -ffx*)",
-      "Bash(git -* clean -ffdx*)",
-      "Bash(git -* clean -ffX*)",
-      "Bash(git -* clean -ffdX*)",
-      "Bash(git -* clean * -x*)",
-      "Bash(git -* clean * -X*)",
+      "Bash(git clean -x)",
+      "Bash(git clean -fx)",
+      "Bash(git clean -fdx)",
+      "Bash(git clean -dfx)",
+      "Bash(git clean -dx)",
+      "Bash(git clean -X)",
+      "Bash(git clean -fX)",
+      "Bash(git clean -fdX)",
+      "Bash(git clean -dfX)",
+      "Bash(git clean -dX)",
+      "Bash(git clean -ffx)",
+      "Bash(git clean -ffdx)",
+      "Bash(git clean -ffX)",
+      "Bash(git clean -ffdX)",
+      "Bash(git clean -xf)",
+      "Bash(git clean -xd)",
+      "Bash(git clean -xfd)",
+      "Bash(git clean -xdf)",
+      "Bash(git clean -fxd)",
+      "Bash(git clean -dxf)",
+      "Bash(git clean -Xf)",
+      "Bash(git clean -Xd)",
+      "Bash(git clean -Xfd)",
+      "Bash(git clean -Xdf)",
+      "Bash(git clean -fXd)",
+      "Bash(git clean -dXf)",
+      "Bash(git -* clean -x)",
+      "Bash(git -* clean -fx)",
+      "Bash(git -* clean -fdx)",
+      "Bash(git -* clean -dfx)",
+      "Bash(git -* clean -dx)",
+      "Bash(git -* clean -X)",
+      "Bash(git -* clean -fX)",
+      "Bash(git -* clean -fdX)",
+      "Bash(git -* clean -dfX)",
+      "Bash(git -* clean -dX)",
+      "Bash(git -* clean -ffx)",
+      "Bash(git -* clean -ffdx)",
+      "Bash(git -* clean -ffX)",
+      "Bash(git -* clean -ffdX)",
+      "Bash(git -* clean -xf)",
+      "Bash(git -* clean -xd)",
+      "Bash(git -* clean -xfd)",
+      "Bash(git -* clean -xdf)",
+      "Bash(git -* clean -fxd)",
+      "Bash(git -* clean -dxf)",
+      "Bash(git -* clean -Xf)",
+      "Bash(git -* clean -Xd)",
+      "Bash(git -* clean -Xfd)",
+      "Bash(git -* clean -Xdf)",
+      "Bash(git -* clean -fXd)",
+      "Bash(git -* clean -dXf)",
       "Bash(rm -*r* /)",
       "Bash(rm -*r* / *)",
       "Bash(rm -*r* ~)",
@@ -196,6 +220,24 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/userprompt-one-touch-approval.sh\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/posttooluse-cycle-receipt.sh\" prompt",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "SessionEnd": [
@@ -231,6 +273,26 @@
             "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/bash-empty-result-guard.sh\""
           }
         ]
+      },
+      {
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/session-currency-check.sh\" --hookspath-only",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/posttooluse-cycle-receipt.sh\" tool",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PreToolUse": [
@@ -250,6 +312,16 @@
           {
             "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/pretooluse-protect-main.sh\"",
+            "onFailure": "block"
+          },
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/pretooluse-destructive-git-guard.sh\"",
+            "onFailure": "block"
+          },
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/pretooluse-deny-mirror.sh\"",
             "onFailure": "block"
           },
           {
@@ -313,6 +385,26 @@
         ]
       },
       {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/pretooluse-baton-grant-guard.sh\"",
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/pretooluse-cycle-receipt-guard.sh\"",
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
         "matcher": "Bash|Write|Edit|NotebookEdit",
         "hooks": [
           {
@@ -371,7 +463,34 @@
         "hooks": [
           {
             "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/stop-baton-dispatch-guard.sh\"",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/stop-merge-command-precheck.sh\"",
+            "timeout": 20
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/house-code-gloss.sh\" stop",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/stop-superacao-guard.sh\"",
             "timeout": 10
           }
         ]

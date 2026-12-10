@@ -1,5 +1,5 @@
 {
-  "description": "Coerência entre campos e arestas (v4.1): avisos SHOULD que o schema não exprime e o leitor computa. Nó PROD cuja base é testemunho (evidence_class: testimony ou method da classe testemunho) alerta integrity.testimony-in-prod; verified_at anterior a valid_from, na granularidade do mais curto, alerta integrity.verified-before-fact; decision viva sem trace, sem provenance e sem aresta TRACES_TO saindo dela alerta integrity.untraced-decision. Desde o v4.4, nó que recebe REFUTES e segue vivo (nem superseded nem refuted; a question done já está respondida) alerta integrity.refutes-unreconciled: é a contradição que o radar reprova, como aviso por enquanto. Desde o v4.5, a REFUTES que chega pelas external_edges conta só quando o leitor tem o corpus (latest/integrity/external-corpus/). Desde o v4.19, decision done sem narrative com texto e sem SUPPORTS chegando a ela alerta integrity.bare-decision, e nó superseded sem SUPERSEDES chegando a ele alerta integrity.superseded-without-successor; nas duas conta a aresta declarada neste grafo, local ou nas external_edges com from externo, com ou sem o corpus.",
+  "description": "Coerência entre campos e arestas (v4.1): avisos SHOULD que o schema não exprime e o leitor computa. Nó PROD cuja base é testemunho (evidence_class: testimony ou method da classe testemunho) alerta integrity.testimony-in-prod; verified_at anterior a valid_from, na granularidade do mais curto, alerta integrity.verified-before-fact; decision viva sem trace, sem provenance e sem aresta TRACES_TO saindo dela alerta integrity.untraced-decision. Desde o v4.4, nó que recebe REFUTES e segue vivo (nem superseded nem refuted; a question done já está respondida) alerta integrity.refutes-unreconciled: é a contradição que o radar reprova, aqui como aviso. Desde o v4.5, a REFUTES que chega pelas external_edges conta só quando o leitor tem o corpus (latest/integrity/external-corpus/). Desde o v4.19, decision done sem narrative com texto e sem SUPPORTS chegando a ela alerta integrity.bare-decision, e nó superseded sem SUPERSEDES chegando a ele alerta integrity.superseded-without-successor; nas duas conta a aresta declarada neste grafo, local ou nas external_edges com from externo, com ou sem o corpus.",
   "layer": "integrity",
   "pending_on": [],
   "cases": [
@@ -96,9 +96,12 @@
     },
     {
       "file": "valid-decision-trace-only-feff.kg.yaml",
-      "description": "decision cujo trace é só um U+FEFF: não é espaço no str.isspace, então conta como trace (o trim() do JS o tiraria)",
+      "description": "decision cujo trace é só um U+FEFF: não é espaço no str.isspace, então conta como trace (o trim() do JS o tiraria) (desde o v4.29 também integrity.trace-not-a-path, que o caso não mede)",
       "valid": true,
-      "codes": []
+      "codes": [],
+      "warnings": [
+        "integrity.trace-not-a-path"
+      ]
     },
     {
       "file": "warn-refutes-confirmed.kg.yaml",
@@ -189,48 +192,60 @@
     },
     {
       "file": "warn-bare-decision.kg.yaml",
-      "description": "decision done sem narrative e sem SUPPORTS chegando a ela: a fechada que não diz por quê (v4.19)",
+      "description": "decision done sem narrative e sem SUPPORTS chegando a ela: a fechada que não diz por quê (v4.19) (desde o v4.29 também integrity.answered-question-open, que o caso não mede)",
       "valid": true,
       "codes": [],
       "warnings": [
+        "integrity.answered-question-open",
         "integrity.bare-decision"
       ]
     },
     {
       "file": "warn-bare-decision-narrative-blank-nel.kg.yaml",
-      "description": "decision done cuja narrative é só um NEL (U+0085): espaço no str.isspace, então não é porquê, e alerta (v4.19)",
+      "description": "decision done cuja narrative é só um NEL (U+0085): espaço no str.isspace, então não é porquê, e alerta (v4.19) (desde o v4.29 também integrity.answered-question-open, que o caso não mede)",
       "valid": true,
       "codes": [],
       "warnings": [
+        "integrity.answered-question-open",
         "integrity.bare-decision"
       ]
     },
     {
       "file": "warn-bare-decision-supports-outgoing.kg.yaml",
-      "description": "decision done que SAI com SUPPORTS, mas nada chega a ela: o apoio que conta é o que entra (v4.19)",
+      "description": "decision done que SAI com SUPPORTS, mas nada chega a ela: o apoio que conta é o que entra (v4.19) (desde o v4.29 também integrity.answered-question-open, que o caso não mede)",
       "valid": true,
       "codes": [],
       "warnings": [
+        "integrity.answered-question-open",
         "integrity.bare-decision"
       ]
     },
     {
       "file": "valid-decision-done-with-narrative.kg.yaml",
-      "description": "decision done com narrative: diz por quê, sem aviso (v4.19)",
+      "description": "decision done com narrative: diz por quê, sem aviso (v4.19) (desde o v4.29 também integrity.answered-question-open, que o caso não mede)",
       "valid": true,
-      "codes": []
+      "codes": [],
+      "warnings": [
+        "integrity.answered-question-open"
+      ]
     },
     {
       "file": "valid-decision-done-supported.kg.yaml",
-      "description": "decision done sem narrative, com SUPPORTS chegando a ela: diz no que se apoia, sem aviso (v4.19)",
+      "description": "decision done sem narrative, com SUPPORTS chegando a ela: diz no que se apoia, sem aviso (v4.19) (desde o v4.29 também integrity.answered-question-open, que o caso não mede)",
       "valid": true,
-      "codes": []
+      "codes": [],
+      "warnings": [
+        "integrity.answered-question-open"
+      ]
     },
     {
       "file": "valid-decision-done-supported-external.kg.yaml",
-      "description": "decision done cujo apoio chega pelas external_edges (from externo): conta mesmo sem o corpus, porque é a declaração que o aviso pede (v4.19)",
+      "description": "decision done cujo apoio chega pelas external_edges (from externo): conta mesmo sem o corpus, porque é a declaração que o aviso pede (v4.19) (desde o v4.29 também integrity.answered-question-open, que o caso não mede)",
       "valid": true,
-      "codes": []
+      "codes": [],
+      "warnings": [
+        "integrity.answered-question-open"
+      ]
     },
     {
       "file": "valid-decision-open-without-narrative.kg.yaml",

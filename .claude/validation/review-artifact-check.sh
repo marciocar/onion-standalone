@@ -58,6 +58,9 @@ BOOL_FIELDS="elenxo elenxo_isolado"
 # A LISTA MORA EM docs/evolution/, FORA de .claude/: os nomes dos resíduos carregam nomes de adotante, e .claude/
 # viaja para todo adotante (REGRA 36 (Superfície VENDORIZADA sem nome comercial de cliente) a barrou ali).
 LEGACY_LIST_REL="docs/evolution/review-residue-legacy.txt"
+# a lib da prova do pendente (SAC-782), IRMÃ deste script: calculada antes do `cd "${REPO_ROOT}"` abaixo, senão um
+# BASH_SOURCE relativo resolveria contra o repo julgado (achado do revisor de código do pre-pr)
+_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
 LEGACY_LIST="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/${LEGACY_LIST_REL}"
 NUMERIC_FIELDS="findings_total findings_real tokens duration_min"
 # `findings_blocking` (2026-11-06): quantos dos achados REAIS BLOQUEIAM — o veredito pode sair diferente numa
@@ -200,6 +203,9 @@ _schema_problems() {  # $1=arquivo → uma linha por problema; vazio = o frontma
   case "${v}" in pendente) ;; *) grep -qE '^[0-9a-f]{64}$' <<< "${v}" || echo "reviewed_diff_sha256 tem de ser 'pendente' (revisão nova) ou o hash de 64 hex, não '${v}'" ;; esac
   v="$(_field_of "${f}" reviewed_code_sha256)"
   [ -z "${v}" ] || grep -qE '^[0-9a-f]{64}$' <<< "${v}" || echo "reviewed_code_sha256 só existe carimbado (64 hex) — apague a linha, o pr-finalize a escreve ('${v}')"
+  # SAC-650 (2026-12-02): o «pendente» diz o head que o refutador leu; presente, é um sha de commit (7 a 40 hex)
+  v="$(_field_of "${f}" reviewed_head)"
+  [ -z "${v}" ] || grep -qE '^[0-9a-f]{7,40}$' <<< "${v}" || echo "reviewed_head é o sha do commit que o refutador leu (7 a 40 hex), não '${v}'"
   for v in ${NUMERIC_FIELDS}; do
     case "$(_field_of "${f}" "${v}")" in ''|*[!0-9]*) echo "${v} tem de ser número (0 = não medido, e diga isso em 'nota:')" ;; esac
   done
@@ -215,6 +221,9 @@ case "${1:-}" in
   --skeleton)
     _br="${2:-$(git rev-parse --abbrev-ref HEAD 2>/dev/null)}"
     printf -- '---\nbranch: %s\npr: pendente\ndate: %s\nreviewed_diff_sha256: pendente\n' "${_br}" "$(date +%F)"
+    # SAC-650: o head que o refutador leu (o pr-finalize só carimba o pendente se o código de agora for o dele). NÃO sai
+    # preenchido (achado da passada isolada): o HEAD da hora de gerar o esqueleto pode já ter a cura que ninguém revisou
+    printf 'reviewed_head: PREENCHA\n'
     # findings_blocking logo depois de findings_real: é a partição dele (os reais que BLOQUEIAM)
     for _f in ${NUMERIC_FIELDS} findings_fixed; do printf '%s: PREENCHA\n' "${_f}"
       [ "${_f}" = findings_real ] && printf 'findings_blocking: PREENCHA\n'; done
@@ -223,6 +232,7 @@ case "${1:-}" in
     printf '# Passada adversarial: `%s`\n\n' "${_br}"
     printf '> Preencha o frontmatter: os campos numéricos são números (0 = não medido, dito em `nota:`); `verdict` é um\n'
     printf '> de: %s; `elenxo` é true ou false. `reviewed_diff_sha256: pendente` fica: o pr-finalize carimba.\n' "${VERDICT_ENUM}"
+    printf '> `reviewed_head` é o commit que o refutador LEU: código escrito depois dele faz o carimbo recusar (re-revise e troque o head). Commite o código ANTES de pedir a revisão.\n'
     printf '> `findings_blocking` = quantos dos reais BLOQUEIAM (0 ≤ blocking ≤ real); o resto é LIMITE e vai em\n'
     printf '> `## Limites declarados`. Aqui 0 quer dizer "nenhum bloqueia": se a passada não triou, APAGUE a linha\n'
     printf '> (ausente = não triado). Régua: `.claude/commands/common/prompts/review-triage.md`.\n'
@@ -398,7 +408,26 @@ ART="${REVIEW_DIR}/${SLUG}.md"
 # que sobra e o que quebra.
 # `:${ART}` le o INDICE; `HEAD:${ART}` le o commit. Arvore suja -> indice; limpa -> HEAD.
 if git diff --quiet HEAD 2>/dev/null; then _ART_REF="HEAD:${ART}"; else _ART_REF=":${ART}"; fi
+# O GÊMEO DO HOTFIX (SAC-1052, decisão O1 do maestro, 2026-12-09): sem resíduo próprio, a branch na convenção fechada
+# (`hotfix-twin/<n>`, `<mãe>-develop`) vale pelo resíduo da mãe SÓ se o reviewed_code_sha256 dela bate com o código
+# deste PR (onion_r56_twin_check, na lib). Não bate: recusa nomeando o porquê, e o resíduo próprio segue exigido.
+_TW_RC=3; _TW_OUT=""
+if ! git cat-file -e "${_ART_REF}" 2>/dev/null && [ -r "${_SELF_DIR}/onion-regen-lib.sh" ]; then
+  _TW_OUT="$( . "${_SELF_DIR}/onion-regen-lib.sh" && onion_r56_twin_check "${BRANCH}" )" && _TW_RC=0 || _TW_RC=$?
+fi
+# o resíduo da mãe passa pelo MESMO esquema do resíduo próprio (achado da passada isolada: o caminho do gêmeo não o conferia)
+if [ "${_TW_RC}" = 0 ]; then
+  _TW_TMP="$(mktemp)"; git show "${_TW_OUT% *}" > "${_TW_TMP}" 2>/dev/null || : > "${_TW_TMP}"
+  _TW_SCH="$(_schema_problems "${_TW_TMP}")"; rm -f "${_TW_TMP}"
+  [ -z "${_TW_SCH}" ] || { _TW_RC=1; _TW_OUT="o resíduo da mãe (${_TW_OUT% *}) está fora do esquema: $(tr '\n' ';' <<< "${_TW_SCH}")"; }
+fi
+if [ "${_TW_RC}" = 0 ]; then
+  _out SOFT GEMEO-DA-MAE "${ART}" "PR #${PR_NUM}: gêmeo sem resíduo próprio; vale o da mãe (${_TW_OUT% *}), cujo reviewed_code_sha256 bate com o código deste PR (${_TW_OUT##* }) (O1, SAC-1052)"
+  [ "${FORMAT}" = tsv ] || printf '  ✅ PR #%s: revisão da mãe em %s, casando com o código deste gêmeo (O1)\n' "${PR_NUM}" "${_TW_OUT% *}"
+  exit 0
+fi
 if ! git cat-file -e "${_ART_REF}" 2>/dev/null; then
+  [ "${_TW_RC}" = 1 ] && _out HARD GEMEO-CODIGO-DIFERENTE "${ART}" "o resíduo da mãe não vale para este gêmeo: ${_TW_OUT}"
   _out HARD ARTEFATO-AUSENTE "${ART}" "PR #${PR_NUM} aberto e sem resíduo de revisão. Rode a passada adversarial e registre o resultado em ${ART} (campos: reviewed_diff_sha256 · findings_total · findings_real · findings_blocking (opcional, ≤ real) · tokens · duration_min · verdict — este ultimo em vocabulario FECHADO: APPROVED | FIXED | REJECTED | REJECTED_AND_FIXED | NO_FINDINGS; a narrativa vai em 'nota:', e 'elenxo: true|false' declara se houve passada adversarial). O hash deste diff é ${DIFF_SHA}."
   [ "${FORMAT}" = tsv ] || printf '  (o verde do onion-review é soft-pass — não substitui esta passada)\n'
   exit 1
@@ -416,7 +445,30 @@ if [ -z "${DECL}" ]; then
   _out HARD CAMPO-AUSENTE "${ART}" "artefato existe mas não declara reviewed_diff_sha256 — sem ele não há como saber SE a revisão cobriu ESTE código. Esperado: ${DIFF_SHA}"
   exit 1
 fi
-if [ "${DECL}" != "${DIFF_SHA}" ]; then
+# ── O PENDENTE PROVADO NO GATE DO PRE-PR (SAC-782, 2026-12-05) ──────────────────────────────────────────────────────
+# Medido no SAC-792: com o PR já aberto, o gate do pre-pr do /engineer:cycle (este lint) reprovava o resíduo `pendente`
+# como CADUCO, e só o pr-finalize o carimba; o pr-finalize, por sua vez, reprovava pela REGRA 125 o carimbo do ciclo
+# anterior à cura. Cada gate pedia o que o outro produz. Agora, SÓ na chamada do gate do pre-pr (o engineer-cycle.sh
+# exporta ONION_CYCLE_PREPR_GATE=1 para ela) e NUNCA no contexto de PR (o CI e o pr-finalize, que roda a guarda com
+# GITHUB_EVENT_NAME=pull_request), o pendente vale quando a MESMA prova do carimbo passa: onion_r56_pending_check, o
+# reviewed_head reproduz o código de agora. Não carimba nada: o pr-finalize carimba, e o CI segue exigindo o hash.
+# TETO DECLARADO: a marca é env, exportável à mão num lint avulso; a prova ainda exige o reviewed_head que reproduz o
+# código, e o CI e o pr-finalize não leem a marca.
+_PEND_OK=0
+if [ "${DECL}" = pendente ] && [ "${ONION_CYCLE_PREPR_GATE:-}" = 1 ] && [ "${GITHUB_EVENT_NAME:-}" != pull_request ]; then
+  _LIB="${_SELF_DIR}/onion-regen-lib.sh"
+  [ -r "${_LIB}" ] || { printf 'review-artifact-check: %s ausente — a prova do pendente não se mede\n' "${_LIB}" >&2; exit 2; }
+  # shellcheck source=/dev/null
+  . "${_LIB}"
+  if _WHY="$(onion_r56_pending_check "${ART}" "${ART}")"; then
+    _PEND_OK=1
+    _out SOFT PENDENTE-PROVADO "${ART}" "PR #${PR_NUM}: resíduo 'pendente' aceito no gate do pre-pr: o reviewed_head reproduz o código de agora (onion_r56_pending_check). O pr-finalize carimba; o CI exige o hash."
+  else
+    _out HARD ARTEFATO-CADUCO "${ART}" "resíduo 'pendente' no gate do pre-pr, e a prova do carimbo reprovou: ${_WHY}"
+    exit 1
+  fi
+fi
+if [ "${_PEND_OK}" = 0 ] && [ "${DECL}" != "${DIFF_SHA}" ]; then
   _out HARD ARTEFATO-CADUCO "${ART}" "a revisão registrada cobre outro diff (declarado ${DECL}, atual ${DIFF_SHA}) — o código mudou DEPOIS de revisado. Re-revise e re-carimbe."
   exit 1
 fi
@@ -492,5 +544,10 @@ if [ -n "${_BOOLP}" ]; then
   exit 1
 fi
 
+if [ "${_PEND_OK}" = 1 ]; then
+  # sem ✅ de propósito: o _restamp do pr-finalize lê o ✅ como «casando» (lá a marca não vale, mas o rótulo fica único)
+  [ "${FORMAT}" = tsv ] || printf '  ⧗ PR #%s: revisão pendente provada em %s (gate do pre-pr); o pr-finalize carimba\n' "${PR_NUM}" "${ART}"
+  exit 0
+fi
 [ "${FORMAT}" = tsv ] || printf '  ✅ PR #%s: revisão registrada em %s, casando com o diff atual\n' "${PR_NUM}" "${ART}"
 exit 0

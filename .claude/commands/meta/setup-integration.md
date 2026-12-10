@@ -6,7 +6,7 @@ description: |
 allowed-tools: Read Bash(test -f *) Bash(grep *) Bash(git ls-files*) Bash(bash .claude/utils/task-manager/env-check.sh *)
 parameters:
   - name: integration
-    description: Nome da integração (task-manager, clickup, asana, linear, zoho, gamma, postgres)
+    description: Nome da integração (task-manager, clickup, asana, linear, zoho, kg, gamma, postgres)
     required: false
 category: meta
 tags:
@@ -39,11 +39,12 @@ SE `{{integration}}` foi fornecido:
 - Use diretamente
 SENÃO:
 - Pergunte qual integração configurar:
-  - **task-manager** - Configurar gerenciador de tarefas (ClickUp, Asana, Linear, Zoho Projects) - **RECOMENDADO PRIMEIRO**
+  - **task-manager** - Configurar gerenciador de tarefas (ClickUp, Asana, Linear, Zoho Projects, kg local) - **RECOMENDADO PRIMEIRO**
   - **clickup** - ClickUp (API-first; MCP opcional) para gestão de tarefas
   - **asana** - Asana (API-first; MCP opcional) para gestão de tarefas
   - **linear** - Linear (API-first) para gestão de tarefas
   - **zoho** - Zoho Projects (API V3; OAuth Self client)
+  - **kg** - kg local: a fonte das tarefas no grafo (sem rede, sem chave)
   - **gamma** - Gamma.App API para apresentações (ponte opcional, externa e paga; local: `/design:deck`)
   - **postgres** - PostgreSQL para banco de dados
 
@@ -73,7 +74,7 @@ bash .claude/utils/task-manager/env-check.sh --check <provider>  # presença, po
 # ═══════════════════════════════════════
 # GERENCIADOR DE TAREFAS (escolha um)
 # ═══════════════════════════════════════
-TASK_MANAGER_PROVIDER=clickup  # clickup | asana | jira | linear | zoho | none
+TASK_MANAGER_PROVIDER=clickup  # clickup | asana | jira | linear | zoho | kg | none
 ```
 
 **2. Configurar ClickUp (se escolhido):**
@@ -131,6 +132,16 @@ ZOHO_ACCOUNTS_HOST=https://accounts.zoho.com   # opcional: troque por .eu / .in 
   `404 6504 Domain Not Available` (medido 2026-09-30 — a 1ª redação dizia o contrário)
 - ⚠️ **O datacenter importa**: token de `.com` não vale em `.eu`/`.in`/`.com.au`
 
+**kg (local, a fonte das tarefas no grafo):**
+```env
+TASK_MANAGER_PROVIDER=kg
+KG_TASKS_ROOT=$HOME/.local/share/onion/kg-tasks/<repo>   # absoluto (expanda o $HOME); não é segredo; o kg_store recusa armazém dentro de worktree git
+```
+- `KG_TASKS_ROOT` segue obrigatório (não há default no código): caminho **recomendado, PROVISÓRIO** `$HOME/.local/share/onion/kg-tasks/<repo>`, combinado com a vps-ops: ele ainda depende da decisão de como sessões em outras máquinas escrevem no armazém (SAC-881, a troca do Linear pelo grafo);
+o primeiro uso de verdade espera o backup cifrado desse caminho (SAC-879)
+- Sem rede e sem chave: cada card vira um grafo `cards/kg-<n>.kg.yaml` no armazém (adapter: `.claude/utils/task-manager/adapters/kg.md`)
+- Exige `python3`, PyYAML e a kg-ssot vendorizada em `vendor/kg-ssot/`; o `--test` abre o armazém e lista
+
 **5.1. Modo Offline (sem gerenciador):**
 ```env
 TASK_MANAGER_PROVIDER=none
@@ -164,7 +175,7 @@ POSTGRES_PASSWORD=change_me_in_production  # Use senhas seguras!
 
 **A escolha do provider é a ÚNICA chave que o setup escreve** — e escreve com o valor escolhido, avisando se havia outro:
 ```bash
-bash .claude/utils/task-manager/env-check.sh --set-provider <jira|clickup|asana|linear|zoho|none>
+bash .claude/utils/task-manager/env-check.sh --set-provider <jira|clickup|asana|linear|zoho|kg|none>
 ```
 As credenciais o **usuário** cola no `.env` (nunca passam pelo chat). Para as demais chaves:
 - **NUNCA** sobrescrever valores existentes

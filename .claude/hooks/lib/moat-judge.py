@@ -73,6 +73,30 @@ _MOAT_WRITE_ALL = {"tee", "rm", "rmdir", "mkdir", "touch", "truncate", "shred", 
 _MOAT_WRITE_DEST = {"cp", "install", "rsync", "scp", "ln"}
 
 
+# ESTADO PROTEGIDO de dono-hook (não de wrapper): a batuta (SAC-671) e os recibos do ciclo (SAC-708). Os dois ganham a
+# defesa de pasta-mãe (mover, apagar ou ligar um ancestral) e de hardlink pela origem. O refutador do SAC-708 mediu
+# `rm -rf`, `mv` e `ln -s` em ~/.local/state/onion/cycle e `ln` de um recibo passando com rc 0 quando só a batuta a tinha.
+# E o mesmo sufixo vale no caminho que o AMBIENTE resolve (${XDG_STATE_HOME:-~/.local/state}), que é onde o hook do
+# recibo e o motor da batuta gravam: a linha do tsv tem o caminho fixo desta máquina, e um XDG_STATE_HOME no ambiente
+# do harness deixava o estado real fora do veto (revisor do pré-PR do SAC-708). LIMITE, o mesmo para os dois: o
+# ambiente lido é o do hook (o do harness), não o do comando; `XDG_STATE_HOME=/x cmd` na linha não muda a base. E um
+# XDG_STATE_HOME RELATIVO dá um twin relativo, que não protege nada (o refutador mediu): fica declarado, não curado.
+_MOAT_STATE_SUFFIXES = ("/onion/baton", "/onion/cycle/receipts")
+
+
+def _moat_state_twins(paths):
+    """-> as linhas de estado protegido repetidas na base que o ambiente resolve, quando ela difere da do tsv."""
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    out = []
+    for cls, pat, wrapper in paths:
+        for suf in _MOAT_STATE_SUFFIXES:
+            if cls == "deploy" and pat.rstrip("/").endswith(suf):
+                twin = os.path.normpath(base.rstrip("/") + suf)
+                if twin != os.path.normpath(pat) and not any(twin == q for _c, q, _w in paths + out):
+                    out.append((cls, twin, wrapper))
+    return out
+
+
 def _moat_load():
     tsv = os.environ.get("ONION_MOAT_TARGETS", "")
     units, paths, acts = [], [], {}
@@ -120,10 +144,200 @@ def _moat_load():
     # assim mesmo. Com o tsv, as linhas `relogio path` dele mandam
     if not any(c == "relogio" for c, _, _ in paths):
         paths += [("relogio", "/etc/cron*", ""), ("relogio", "/var/spool/cron", ""), ("relogio", "/etc/anacrontab", "")]
+    paths += _moat_state_twins(paths)
     return units, paths, members, acts
 
 
 MOAT_UNITS, MOAT_PATHS, MOAT_MEMBERS, MOAT_ACTS = _moat_load()
+
+
+# ── ATOS DELEGADOS (2026-11-13, D_DELEGATE_FOREIGN_MERGE_VERIFIED_1113, D_DELEGATE_SITE_DEPLOY_AFTER_VERIFIED_MERGE_1113,
+#    D_DELEGATE_VPS_SERVICE_SCRIPTS_1113) ────────────────────────────────────────────────────────────────────────────
+# O maestro selou três delegações: o ato que o veto barrava passa a ser da sessão, numa FORMA exata, e as condições que o
+# hook não mede (CI verde, resíduo, refutador) moram no próprio script, que recusa quando falta uma. Linhas do tsv:
+#   delega  script  <ops/x.sh>  <marcador>  <palavras da assinatura cobertas>  (core-only)
+# O marcador é uma flag literal na linha (`--foreign-repo`, `--verified-pr`) ou `@rootcopy=<dir>`: o script invocado
+# é a cópia em <dir> (a do sudoers sem senha, D_DELEGATE_VPS_SERVICE_SCRIPTS_1113), byte a byte a deste checkout. Passa
+# só quando TODA palavra da assinatura presente está coberta: `slack-persona.sh creds` pela cópia segue vetado.
+# A publicação das portas (`publish-door.sh --push`) não tem linha `delega` (D_DOOR_PUBLISH_STAYS_WITH_MAESTRO_1113).
+# QUEM É O CORE é uma CONSTANTE (4ª passada do refutador do #1647): o members.yaml é da sessão (Edit, sed, e o commit
+# também), e trocar o `remote:` do membro `kind: source` fazia o merge alheio passar como merge do core. O registro só
+# se confere contra ela; divergiu, nenhuma forma delegada vale (MOAT_MEMBERS_DIVERGE). (core-only)
+_MOAT_CORE_SLUG = "marciocar/onion-evolve"
+
+
+def _moat_load_delegations():
+    deleg, self_slugs = {}, set()
+    try:
+        with open(os.environ.get("ONION_MOAT_TARGETS", ""), encoding="utf-8") as fh:
+            for ln in fh:
+                if not ln.strip() or ln.lstrip().startswith("#"):
+                    continue
+                f = [x.strip() for x in ln.rstrip("\n").split("\t")]
+                if len(f) >= 5 and f[0] == "delega" and f[1] == "script" and f[3] and f[4] not in ("", "-"):
+                    deleg.setdefault(os.path.normpath(f[2]), []).append(
+                        (f[3], set(x.strip() for x in f[4].split(",") if x.strip())))
+    except OSError:
+        pass
+    # o repo DESTE projeto (o membro `kind: source`): `--repo` com ele não é merge alheio
+    try:
+        cur = {}
+        with open(os.environ.get("ONION_MOAT_MEMBERS", ""), encoding="utf-8") as fh:
+            for ln in list(fh) + ["- id: __fim__\n"]:
+                if re.match(r"^\s*-\s+id:", ln):
+                    if cur.get("kind") == "source" and cur.get("remote"):
+                        self_slugs.add(cur["remote"])
+                    cur = {}
+                    continue
+                m = re.match(r"^\s+kind:\s*([A-Za-z_-]+)", ln)
+                if m:
+                    cur["kind"] = m.group(1)
+                m = re.match(r"^\s+remote:\s*['\"]?([^'\"#\s]+)", ln)
+                if m:
+                    cur["remote"] = _moat_slug(m.group(1))
+    except OSError:
+        pass
+    diverge = bool(self_slugs) and self_slugs != {_moat_slug(_MOAT_CORE_SLUG)}
+    return deleg, {_moat_slug(_MOAT_CORE_SLUG)}, diverge
+
+
+def _moat_slug(v):
+    v = re.sub(r"^(git@[^:]+:|ssh://git@[^/]+/|https?://([^@/]+@)?[^/]+/|github\.com/)", "", str(v).strip())
+    return re.sub(r"\.git$", "", v).strip("/").lower()
+
+
+MOAT_DELEG, MOAT_SELF_SLUGS, MOAT_MEMBERS_DIVERGE = _moat_load_delegations()
+
+
+def _moat_rootcopy(p):
+    """-> (rel, "ok"|"stale") se `p` é a cópia de root delegada de um script de ops/, ou None. (core-only)"""
+    if not p or not MOAT_DELEG or not ROOT:
+        return None
+    rp = os.path.realpath(p)
+    for rel, forms in MOAT_DELEG.items():
+        for marker, _ in forms:
+            if not marker.startswith("@rootcopy="):
+                continue
+            d = os.path.normpath(os.path.expanduser(marker.split("=", 1)[1]))
+            if os.path.dirname(rp) == d and os.path.basename(rp) == os.path.basename(rel):
+                mine = _moat_act_digest(os.path.join(ROOT, rel))
+                return rel, ("ok" if mine and _moat_act_digest(rp) == mine else "stale")
+    return None
+
+
+# Os marcadores de flag se julgam pela GRAMÁTICA do script, não pela presença do token (refutador do #1647, B1/B2): o token
+# solto casava em `--foreign-repo=0`, como VALOR de `--motivo`, e dentro de `<<< --foreign-repo` (stdin, não argv), e
+# em todos o merge alheio rodava sem o gate. Marcador que o juiz não conhece não delega (fecha).
+_PMV_VALUE_FLAGS = {"--repo", "--dispensa", "--motivo", "--assert-ancestor"}
+_PMV_NO_DELEG = {"--dispensa", "--ci-inoperante", "--allow-draft", "--maestro"}
+
+
+def _moat_marker_ok(marker, args):
+    if any(DYNAMIC.search(a) for a in args):
+        return False                                    # um argumento só conhecido em runtime pode deslocar a gramática
+    if marker == "--verified-pr":                       # ops/deploy-site.sh deploy --verified-pr <N>, posição exata (core-only)
+        return len(args) == 3 and args[0] == "deploy" and args[1] == "--verified-pr" and args[2].isdigit()
+    if marker == "--foreign-repo":                      # ops/pr-merge-verified.sh <N> ... --foreign-repo, a palavra nua (core-only)
+        if not args or not args[0].isdigit():
+            return False
+        seen, k = False, 1
+        while k < len(args):
+            a = args[k]
+            if a in _PMV_NO_DELEG or a.split("=", 1)[0] in _PMV_NO_DELEG:
+                return False
+            if a in _PMV_VALUE_FLAGS:
+                k += 2
+                continue
+            if a == "--foreign-repo":
+                seen = True
+            elif a.startswith("--foreign-repo"):
+                return False
+            k += 1
+        return seen
+    return False
+
+
+# (5ª passada do refutador do #1647, item 1 da decisão do maestro de 2026-11-13) A FORMA DELEGADA roda o que foi
+# revisado: o script invocado e a cerca (este juiz, o tokenizador, o hook e o tsv) têm de ser byte a byte os de
+# origin/main. Um Edit de `verified_gate() { return 0;` ou da constante do core, na árvore e sem PR, não é a forma
+# selada. A mesma régua do @rootcopy. TETO: a ref origin/main é da sessão também (update-ref); a fronteira real é outro
+# usuário do sistema. (core-only)
+_MOAT_MAIN_PINNED = (".claude/hooks/pretooluse-moat-gate.sh", ".claude/hooks/lib/moat-judge.py",
+                     ".claude/hooks/lib/invocation-lines.sh", "ops/moat-targets.tsv")  # (core-only)
+
+
+def _moat_blob(path):
+    return _git(["--no-replace-objects", "hash-object", "--", path]) if path and os.path.isfile(path) else ""
+
+
+# A PONTA DA MAIN se mede no REMOTO, por URL constante (6ª passada do refutador do #1647): a ref origin/main local é da
+# sessão (update-ref, fetch de outro lugar, escrita no arquivo da ref). `git ls-remote <URL> refs/heads/main` dá o sha, e
+# o objeto tem de existir aqui (`cat-file -e`). Sem rede, ou sem o objeto, a forma delegada não vale (fecha). (core-only)
+_MOAT_CORE_URL = "https://github.com/marciocar/onion-evolve"
+
+
+def _moat_lsremote():
+    # isolado da config do git (7ª passada): cwd=/, sem config global nem de sistema, sem GIT_* do ambiente, e só
+    # https. Sem isso, um insteadOf no .git/config (escrito por Edit) desviava a URL constante
+    _env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    _env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+    try:
+        return subprocess.run(["git", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+                               "ls-remote", _MOAT_CORE_URL, "refs/heads/main"],
+                              cwd="/", env=_env, capture_output=True, text=True, timeout=10).stdout.strip()
+    except Exception:
+        return ""
+
+
+def _moat_main_sha():
+    if "main" not in _OUR:
+        sha = ""
+        out = _moat_lsremote()
+        m = re.match(r"^([0-9a-f]{40})\s+refs/heads/main$", out.split("\n")[0]) if out else None
+        if m and ROOT and subprocess.run(["git", "--no-replace-objects", "-C", ROOT, "cat-file", "-e", m.group(1) + "^{commit}"],
+                                         capture_output=True).returncode == 0:
+            sha = m.group(1)
+        _OUR["main"] = sha
+    return _OUR["main"]
+
+
+def _moat_main_blob(rel):
+    sha = _moat_main_sha()
+    # --no-replace-objects (8ª passada): um `git replace <main> <forjado>` trocava a árvore que a régua lê
+    return _git(["--no-replace-objects", "-C", ROOT, "rev-parse", "-q", "--verify", sha + ":" + rel]) if ROOT and sha else ""
+
+
+def _moat_matches_main(script, rel):
+    if not ROOT or not _moat_main_sha():
+        return False
+    pairs = [(script, rel)] + [(os.path.join(ROOT, r), r) for r in _MOAT_MAIN_PINNED]
+    return all(_moat_blob(p) == _moat_main_blob(r) for p, r in pairs)
+
+
+def _moat_delegated(rel, words, args, rootcopy):
+    """True se as palavras da assinatura presentes (`words`) estão todas cobertas por uma forma delegada satisfeita."""
+    if MOAT_MEMBERS_DIVERGE:
+        return False                                    # o registro diz outro core: nada se delega até ele voltar
+    for marker, verbs in MOAT_DELEG.get(rel, []):
+        if not words <= verbs:
+            continue
+        if marker.startswith("@rootcopy="):
+            if rootcopy == "ok":
+                return _moat_matches_main(_MOAT_CUR.get("script"), rel)
+        elif _moat_marker_ok(marker, args):
+            return _moat_matches_main(_MOAT_CUR.get("script"), rel)
+    return False
+
+
+def _moat_delegated_hint(rel):
+    out = []
+    for marker, verbs in MOAT_DELEG.get(rel, []):
+        if marker.startswith("@rootcopy="):
+            out.append("sudo %s/%s (a cópia de root do sudoers, conferida por sha256), cobrindo %s"
+                       % (marker.split("=", 1)[1].rstrip("/"), os.path.basename(rel), ", ".join(sorted(verbs))))
+        else:
+            out.append("%s com %s, que confere as condições do selo antes de agir" % (rel, marker))
+    return ("; DELEGADO à sessão só por: " + " · ".join(out) + " (o script e a cerca byte a byte os de origin/main)") if out else ""
 
 
 def _moat_emit(cls, target, wrapper, detail):
@@ -135,8 +349,18 @@ def _moat_dir():
     return CWD[-1] or JCWD
 
 
+_MOAT_ENV_HEAD = re.compile(r"^\$(\{(HOME|XDG_STATE_HOME)\}|(HOME|XDG_STATE_HOME)(?![A-Za-z0-9_]))(?=/|$)")
+
+
 def _moat_abspath(w, base=None):
     """Caminho absoluto de uma palavra, ou None se não se prova (dinâmico, diretório desconhecido)."""
+    # $HOME e $XDG_STATE_HOME no INÍCIO da palavra valem o que valem no ambiente do hook, que é o da sessão (refutador
+    # isolado de 2026-12-02, 2ª passada: `mv "$HOME/.local/state/onion" /tmp/o` passava por ser palavra dinâmica)
+    # só no juiz do MOAT: o plugin-write-judge (que carrega este arquivo e define _PW) expande o $HOME pela própria regra,
+    # e a bancada dele prova essa regra por mutante; expandir aqui também a tornava enfeite (CI do #1822, J4e-home)
+    m = None if "_PW" in globals() else _MOAT_ENV_HEAD.match(w or "")
+    if m and os.environ.get(m.group(2) or m.group(3)):
+        w = os.environ[m.group(2) or m.group(3)] + w[m.end():]
     if not w or DYNAMIC.search(w) or w == "-":
         return None
     w = os.path.expanduser(w)
@@ -267,6 +491,10 @@ def _moat_write_path(p, detail, verb="escrita", creates=True):
     if hit:
         cls, pat, wrapper = hit
         _moat_emit(cls, p, wrapper, "%s em %s — %s" % (verb, pat, detail))
+        return
+    anc = _moat_baton_ancestor(p, verb)
+    if anc:
+        _moat_emit("deploy", anc, "-", "%s na pasta-mãe %s do estado protegido (batuta ou recibos do ciclo) — %s" % (verb, p, detail))
 
 
 def _moat_sed_delim_end(s, j, d):
@@ -504,7 +732,7 @@ def _moat_versioned(path):
 _MOAT_ARG_WRITERS = {"a2a-invite.sh": ({"create", "revoke"}, ("--file", "--invite-out", "--token-out"))}
 _MOAT_ARG_WRITER_MARK = "MOAT-ARG-WRITER:"
 # os wrappers que escrevem por função (a cópia deles fora do projeto fecha, ver _moat_script) (core-only)
-_MOAT_WRAPPER_COPIES = ("a2a-queue-live", "bridge-hardening", "chat-runner", "stt-service")
+_MOAT_WRAPPER_COPIES = ("a2a-queue-live", "bridge-hardening", "chat-runner", "stt-service", "bridge-a2a-inbox")
 # o NOME do motor escritor também é AÇÃO para a relevância (SAC-148, 2026-10-15): nas formas que o juiz não segue
 # (`python3 -c`, `xargs -I`, função que faz `shift`), a linha que cita o motor e um alvo do MOAT fechava só se
 # trouxesse um verbo da lista — e `a2a-invite.sh revoke --file <servido>` não traz nenhum. Medido: rc 0 nas três.
@@ -615,8 +843,9 @@ def _moat_act_of(p):
     return _MOAT_ACT_SHA["d"].get(_moat_act_digest(rp))
 
 
-def _moat_act(p, words, src=None):
+def _moat_act(p, words, src=None, rootcopy=None):
     """emite `ato` se o script é da lista e os argumentos trazem a assinatura (ou não se provam)."""
+    _MOAT_CUR["script"] = p
     rel = _moat_act_of(src) if src else None
     rel = rel or _moat_act_of(p)
     if not rel:
@@ -637,17 +866,238 @@ def _moat_act(p, words, src=None):
                 noexec = w == "-o"
         if noexec:
             return
-    _moat_act_judge(rel, [a for a in _moat_script_args(p, words) if a], " ".join(words))
+    _moat_act_judge(rel, _moat_argv(_moat_script_args(p, words)), " ".join(words), rootcopy)
 
 
-def _moat_act_judge(rel, args, detail):
+# o argv que o SCRIPT recebe: redirecionamento e here-string não são argumento (`x.sh <<< --foreign-repo` entrega a flag
+# no stdin, e o juiz a lia como o marcador; refutador do #1647, B1/B2). O argumento vazio FICA: `"" --verified-pr 3`
+# é um 1º argumento, e o filtro antigo o apagava.
+_MOAT_REDIR_OP = re.compile(r"^(\d*|&)(<<<|<<-?|<>|<&|>&|>>|>\||<|>)$")
+_MOAT_REDIR_ATT = re.compile(r"^(\d*|&)(<<<|<<-?|<>|<&|>&|>>|>\||<|>)\S")
+
+
+def _moat_argv(args):
+    out, k = [], 0
+    while k < len(args):
+        a = args[k]
+        if _MOAT_REDIR_OP.match(a):
+            k += 2
+            continue
+        if _MOAT_REDIR_ATT.match(a):
+            k += 1
+            continue
+        out.append(a)
+        k += 1
+    return out
+
+
+def _moat_foreign_repo(args):
+    """True se algum `--repo X` aponta outro repositório que não este projeto (ou só se conhece em runtime)."""
+    for k, a in enumerate(args):
+        if a == "--repo":
+            v = args[k + 1] if k + 1 < len(args) else ""
+        elif a.startswith("--repo="):
+            v = a.split("=", 1)[1]
+        else:
+            continue
+        if not v or DYNAMIC.search(v) or _moat_slug(v) not in MOAT_SELF_SLUGS:
+            return True
+    if any(a == "--repo" or a.startswith("--repo=") for a in args):
+        return False
+    # sem --repo, o alvo é o que o gh usaria (refutador do #1647, B3): o GH_REPO da linha ou de um export, e senão o
+    # repositório do diretório atual. `GH_REPO=x bash pmv.sh 12` e `cd /outro/repo && bash …/pmv.sh 12` são merge alheio.
+    env = _MOAT_CUR.get("env") or {}
+    for v in (env.get("GH_REPO"), ASSIGN.get("GH_REPO")):
+        if v is not None and (not v or DYNAMIC.search(v) or _moat_slug(v) not in MOAT_SELF_SLUGS):
+            return True
+    cwd = _MOAT_CDS[-1] if _MOAT_CDS else (CWD[-1] if CWD[-1] not in (None, UNKNOWN) else JCWD)
+    if cwd and cwd is not UNKNOWN and not DYNAMIC.search(str(cwd)):
+        rc = os.path.realpath(str(cwd))
+        if not any(rc == d or rc.startswith(d + "/") for d in _moat_project_dirs()):
+            return True
+    return False
+
+
+_MOAT_CUR = {}
+
+
+# ── O ALVO DO GH POR OUTRA PORTA (re-refutação do #1647, N1, 2026-11-13) ─────────────────────────────────────────────
+# `git remote add x <outro>; gh repo set-default <outro>; bash ops/pr-merge-verified.sh 12` mergeava no outro repo: o gh (core-only)
+# resolve o alvo pelo `remote.<nome>.gh-resolved`, não pelo origin. Pela sessão, mudar os remotes ou o default do gh é
+# redirecionar o forge, e fecha: `git remote add|set-url|rename`, `git config` que escreve `remote.*`, e
+# `gh repo set-default` (a leitura, `--view`, e o `--unset` passam). O script também recusa remote divergente.
+_GIT_GLOBAL_VAL = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
+_GIT_CONFIG_READ = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list", "--name-only", "--show-origin"}
+
+
+def _moat_forge_redirect(base, args, detail):
+    if base == "gh":
+        pos = [a for a in args if not a.startswith("-")]
+        if pos[:2] == ["repo", "set-default"] and not any(a in ("-v", "--view", "-u", "--unset") for a in args):
+            _moat_emit("forja", "gh repo set-default", "-", "mudar o repositório padrão do gh muda o alvo do merge e do forge — %s" % detail)
+        return
+    if base != "git":
+        return
+    k = 0
+    while k < len(args) and args[k].startswith("-"):
+        k += 2 if args[k] in _GIT_GLOBAL_VAL else 1
+    rest = args[k:]
+    if not rest:
+        return
+    if rest[0] == "remote":
+        sub = [a for a in rest[1:] if not a.startswith("-")]
+        if sub and sub[0] in ("add", "set-url", "rename"):
+            _moat_emit("forja", "git remote %s" % sub[0], "-", "mudar os remotes muda o alvo do gh e do merge — %s" % detail)
+    elif rest[0] == "config":
+        # url.<x>.insteadOf e include/includeIf também (3ª passada, F1): reescrevem o origin sem tocar remote.*
+        if any(re.match(r"^(remote|url|include|includeif)\.", a, re.I) for a in rest[1:]) \
+                and not any(a in _GIT_CONFIG_READ for a in rest[1:]):
+            _moat_emit("forja", "git config remote.*/url.*/include*", "-", "escrever remote.*, url.* ou include* muda o alvo do gh e do merge — %s" % detail)
+
+
+# ── A BATUTA DIGITADA (SAC-671, 2026-12-02; MVP do SAC-630, degrau ANTERIOR à F0 de D_DELEGATION_CHAIN_AUTONOMY_1202) ──
+# O maestro digita «batuta dourada até 18h» no prompt e a sessão passa a rodar SOZINHA o merge de guarda pelo caminho
+# verificado com --maestro, no ESCOPO e no PRAZO da concessão. O hook UserPromptSubmit grava a concessão (motor:
+# .claude/utils/approval/baton_grant.py); aqui o juiz a consulta. Passa SÓ a forma do escopo: `<N>` primeiro, o
+# --maestro, e as flags de condução abaixo; --repo, --dispensa, --ci-inoperante, --allow-draft, --motivo, --foreign-repo,
+# --one-touch* e argumento dinâmico ficam fora (a dispensa de CI e o merge alheio seguem dele). O script, a cerca e o
+# motor têm de ser byte a byte os da ponta da main do remoto (a régua das formas delegadas). Cada uso emite a linha
+# __ONION_MOAT_GRANT__, e o hook grava no diário antes de deixar passar. TETO: mesmo uid, camada de CONFORMIDADE; a
+# fronteira é a F0 (a sessão noutra conta). O ops/merge-serial.sh entra quando ganhar o --maestro (#1821, em rascunho). (core-only)
+# Do refutador isolado de 2026-12-02: (1) a sessão DIGITA a frase no próprio painel (`tmux send-keys … batuta…`): o texto
+# que leva a frase da batuta ou do «pode rodar» a um terminal fecha; (2) mexer na PASTA-MÃE do estado (`mv`, `rm -r`,
+# `ln -s` de ~/.local/state/onion) fecha como escrita no estado; (3) o hardlink do estado (`ln <estado>/grant x`) fecha
+# pela ORIGEM, e o motor recusa arquivo com mais de um link.
+_MOAT_BATON_TEXT = re.compile(r"batuta|pode\s+(rodar|mergear)", re.I)
+_MOAT_BATON_ANCESTOR_SAFE = {"mkdir", "touch", "tee", "redirecionamento", "sed -i", "sed w", "dd"}
+
+
+# o tmux aceita o PREFIXO único do comando (`send-k`), aliases (`send`, `pasteb`, `run`, `source`, `if`, `confirm`) e
+# encadeia com `;` (3ª passada do refutador de 2026-12-02). DIGITAM no painel: send-keys e paste-buffer (o alvo decide);
+# RODAM comando que pode digitar em qualquer painel: run-shell, source-file, if-shell, command-prompt, confirm-before
+# (com a sessão no tmux, fecham sempre).
+# TETO DECLARADO (passada final do refutador, 2026-12-02): a lista não termina no tmux. new-window/split-window/
+# display-popup com comando, set-hook, set de status com #(…), bind-key e o modo de controle (-C lendo do stdin) também
+# digitam no próprio painel. Este veto é PEGA-ACIDENTE para as formas óbvias, não fronteira: com o mesmo uid a família
+# tmux inteira é teto. A fronteira é o fator fora de banda (código de uso único, SAC-630) e a F0 (a sessão noutra conta).
+_MOAT_TMUX_TYPE = ("send-keys", "paste-buffer")
+_MOAT_TMUX_RUN = ("run-shell", "source-file", "if-shell", "command-prompt", "confirm-before")
+_MOAT_TMUX_ALIAS = {"send": "send-keys", "pasteb": "paste-buffer", "run": "run-shell", "source": "source-file",
+                    "if": "if-shell", "confirm": "confirm-before"}
+
+
+def _moat_tmux_cmd(w):
+    """o nome canônico do subcomando `w` (alias ou prefixo de um dos que digitam ou rodam), ou None."""
+    if w in _MOAT_TMUX_ALIAS:
+        return _MOAT_TMUX_ALIAS[w]
+    for n in _MOAT_TMUX_TYPE + _MOAT_TMUX_RUN:
+        if len(w) >= 3 and n.startswith(w):
+            return n
+    return None
+
+
+def _moat_tmux_own_pane(base, args):
+    """True se o tmux DIGITA no painel da própria sessão (send-keys/paste-buffer sem -t, com -t dinâmico ou com -t que
+    resolve para o $TMUX_PANE do hook, inclusive resolução vazia ou falha), ou RODA comando de dentro (run-shell e
+    afins), em QUALQUER subcomando da cadeia. A frase partida, em hex ou por buffer não traz o texto inteiro: o que
+    fecha é o ALVO. Digitar no painel de OUTRA sessão (a orquestração da casa) passa; a injeção por par é teto (SAC-671)."""
+    if base != "tmux" or not os.environ.get("TMUX_PANE"):
+        return False
+    k = 0
+    while k < len(args) and args[k].startswith("-"):
+        k += 2 if args[k] in ("-L", "-S", "-f", "-c", "-T") else 1
+    segs, cur = [], []
+    for a in args[k:]:
+        if a in (";", "\\;"):
+            segs.append(cur); cur = []
+        elif a.endswith(";") and not a.endswith("\\;") and len(a) > 1:
+            cur.append(a[:-1]); segs.append(cur); cur = []
+        else:
+            cur.append(a)
+    segs.append(cur)
+    for seg in segs:
+        if not seg:
+            continue
+        name = _moat_tmux_cmd(seg[0]) if not DYNAMIC.search(seg[0]) else "send-keys"
+        if name is None:
+            continue
+        if name in _MOAT_TMUX_RUN:
+            return True
+        t = None
+        for j, a in enumerate(seg[1:]):
+            if a == "-t" and j + 2 < len(seg):
+                t = seg[j + 2]
+            elif a.startswith("-t") and len(a) > 2 and not a.startswith("--"):
+                t = a[2:]
+        if t is None or DYNAMIC.search(t):
+            return True
+        try:
+            # o mesmo servidor que o comando mira (-L/-S antes do subcomando)
+            r = subprocess.run(["tmux"] + list(args[:k]) + ["display-message", "-p", "-t", t, "#{pane_id}"], capture_output=True, text=True, timeout=3)
+        except Exception:
+            return True
+        got = r.stdout.strip()
+        if r.returncode != 0 or not got or got == os.environ["TMUX_PANE"]:
+            return True
+    return False
+
+
+def _moat_baton_targets():
+    return [pat for cls, pat, _w in MOAT_PATHS if cls == "deploy" and pat.rstrip("/").endswith(_MOAT_STATE_SUFFIXES)]
+
+
+def _moat_baton_ancestor(p, verb):
+    """-> o alvo da batuta que fica DENTRO de `p` (mover, apagar ou ligar a pasta-mãe é escrever no estado), ou None."""
+    if not p or verb.split()[0] in _MOAT_BATON_ANCESTOR_SAFE or verb in _MOAT_BATON_ANCESTOR_SAFE:
+        return None
+    for q in {os.path.normpath(p), os.path.realpath(p)}:
+        for pat in _moat_baton_targets():
+            if pat.startswith(q.rstrip("/") + "/"):
+                return pat
+    return None
+_MOAT_GRANT_ENGINE = ".claude/utils/approval/baton_grant.py"
+_MOAT_GRANT_FORMS = {"ops/pr-merge-verified.sh": {"--maestro", "--baton", "--keep-branch", "--sync",  # (core-only)
+                                                  "--wait-ci-after-rebase", "--no-wait-after-rebase"}}  # (core-only)
+
+
+def _moat_grant_form(rel, words, args):
+    allowed = _MOAT_GRANT_FORMS.get(rel)
+    if not allowed or words != {"--maestro"} or not args or not args[0].isdigit():
+        return False
+    if any(DYNAMIC.search(a) for a in args):
+        return False
+    # --baton junto: com ela o script recusa o PR que muda a catraca ou a batuta (refutador isolado de 2026-12-02, item 5)
+    return "--maestro" in args[1:] and "--baton" in args[1:] and all(a in allowed for a in args[1:])
+
+
+def _moat_grant(rel, words, args):
+    """-> (True, resumo) se a batuta cobre esta invocação; (False, porquê) se a forma é a do escopo e não vale;
+    (False, '') se a forma nem é a do escopo."""
+    if not _moat_grant_form(rel, words, args):
+        return False, ""
+    eng = os.path.join(ROOT, _MOAT_GRANT_ENGINE) if ROOT else ""
+    if not eng or not os.path.isfile(eng):
+        return False, "o motor da batuta (%s) não está neste checkout" % _MOAT_GRANT_ENGINE
+    if not _moat_matches_main(_MOAT_CUR.get("script"), rel) or _moat_blob(eng) != _moat_main_blob(_MOAT_GRANT_ENGINE):
+        return False, "o merge verificado, a cerca ou o motor da batuta diferem da ponta da main do remoto (rode do checkout do core na main atual)"
+    sid = os.environ.get("ONION_SESSION_ID", "")
+    try:
+        r = subprocess.run(["python3", "-I", eng, "check", "--session", sid], capture_output=True, text=True, timeout=8)
+    except Exception as e:
+        return False, "a conferência da batuta não rodou (%s)" % type(e).__name__
+    return r.returncode == 0, " ".join((r.stdout or "").split())[:200]
+
+
+def _moat_act_judge(rel, args, detail, rootcopy=None):
     sig = MOAT_ACTS[rel]
+    # as palavras da assinatura que ESTA invocação traz (todas, não só a 1ª: a forma delegada tem de cobrir cada uma)
+    words = set()
     if "@any" in sig:
-        _moat_emit("ato", rel, "@any", "%s roda o ato em qualquer invocação — %s" % (rel, detail))
-        return
+        words.add("@any")
     if not args and "@none" in sig:
-        _moat_emit("ato", rel, "@none", "%s sem argumento roda o ato (o modo padrão) — %s" % (rel, detail))
-        return
+        words.add("@none")
+    if "@foreign" in sig and _moat_foreign_repo(args):
+        words.add("@foreign")
     for a in args:
         # argumento só conhecido em runtime CALA (cláusula 4): no corpus, os 13 casos eram nome de serviço, porta ou
         # registro num laço (`for s in …; do bash x.sh $s verify`), nunca a assinatura. O valor literal na própria string
@@ -656,12 +1106,47 @@ def _moat_act_judge(rel, args, detail):
             continue
         w = a.split("=", 1)[0] if a.startswith("--") else a
         if w in sig:
-            _moat_emit("ato", rel, w, "%s %s é o ato — %s" % (rel, w, detail))
-            return
+            words.add(w)
+    if not words:
+        return
+    if _moat_delegated(rel, words, args, rootcopy):
+        return                                          # a forma delegada: o script confere as condições do selo
+    ok, why = _moat_grant(rel, words, args)
+    if ok:
+        OUT.append("__ONION_MOAT_GRANT__" + _MOAT_SEP + rel + _MOAT_SEP + " ".join(detail.split())[:300])
+        return                                          # a batuta: o hook grava o uso no diário antes de deixar passar
+    hint = (("; batuta: " + why) if why else "") + _moat_delegated_hint(rel)   # o porquê da batuta antes: o detalhe se corta em 300
+    if rootcopy == "stale":
+        hint = "; a cópia de root delegada está AUSENTE ou DIFERE de %s deste checkout (o maestro a reinstala: ops/delegated-ops.sh install)%s" % (rel, hint)  # (core-only)
+    if "@any" in words:
+        _moat_emit("ato", rel, "@any", "%s roda o ato em qualquer invocação — %s%s" % (rel, detail, hint))
+    elif "@none" in words:
+        _moat_emit("ato", rel, "@none", "%s sem argumento roda o ato (o modo padrão) — %s%s" % (rel, detail, hint))
+    elif "@foreign" in words and len(words) == 1:
+        _moat_emit("ato", rel, "@foreign", "%s com --repo de outro repositório é merge alheio — %s%s" % (rel, detail, hint))
+    else:
+        w = next(_moat_first_sig(args, sig, words))
+        _moat_emit("ato", rel, w, "%s %s é o ato — %s%s" % (rel, w, detail, hint))
+
+
+def _moat_first_sig(args, sig, words):
+    for a in args:
+        if not DYNAMIC.search(a):
+            w = a.split("=", 1)[0] if a.startswith("--") else a
+            if w in words and w in sig:
+                yield w
+    yield sorted(words)[0]
 
 
 def _moat_script(path, depth, words):
     p = _moat_abspath(path)
+    # a cópia de root delegada (sudoers sem senha): byte a byte o wrapper deste checkout, ela é fronteira para o ALVO como
+    # o versionado; o ATO dela se julga com a forma `@rootcopy`. A cópia que difere segue o caminho de sempre (corpo
+    # julgado, ato pelo nome) e a mensagem diz que ela está defasada
+    rc = _moat_rootcopy(p) if p else None
+    if rc and rc[1] == "ok":
+        _moat_act(p, words, None, "ok")
+        return
     if not p:
         # caminho só conhecido em runtime: a fronteira do `bash x.sh`, salvo se o texto cita um script de ato
         # `bash "$R"/ops/x.sh --apply`: o NOME está na palavra, e a assinatura se julga como no caminho literal (core-only)
@@ -680,7 +1165,7 @@ def _moat_script(path, depth, words):
     _moat_script_body(path, depth, words)
     # o ATO se julga DEPOIS do corpo: o script versionado é fronteira para o ALVO (o que ele escreve por dentro), não
     # para o ATO; e numa cópia não versionada o veto por alvo do corpo, quando há, sai primeiro (é o mais específico)
-    _moat_act(p, words, _MOAT_COPIED.get(p) if not os.path.isfile(p) else None)
+    _moat_act(p, words, _MOAT_COPIED.get(p) if not os.path.isfile(p) else None, rc[1] if rc else None)
 
 
 def _moat_script_body(path, depth, words):
@@ -919,6 +1404,7 @@ def _moat_crontab(args, detail):
 
 def moat_command(words, raw_words, base, depth, env, piped, stdin_from):
     detail = " ".join(raw_words)
+    _MOAT_CUR["env"] = env if isinstance(env, dict) else {}
     args = words[1:]
     # o MODO DE TESTE do wrapper de convites roda o motor e o backup que o ambiente nomear, como o operador: pela
     # sessão ele lavaria um script não versionado através do wrapper versionado (refutador, medido). Ele só existe
@@ -939,6 +1425,12 @@ def moat_command(words, raw_words, base, depth, env, piped, stdin_from):
             or (isinstance(env, dict) and "ONION_BRIDGE_HARDENING_TEST" in env) \
             or "ONION_BRIDGE_HARDENING_TEST" in globals().get("ASSIGN", {}):
         _moat_emit("inanalisavel", "ONION_BRIDGE_HARDENING_TEST", "", "modo de teste do wrapper do drop-in de integridade fora da bancada — %s" % detail)
+    # e para o wrapper da caixa por membro do bridge (ops/bridge-a2a-inbox.sh) (core-only), de 2026-11-30 (SAC-613): o modo
+    # de teste dele instala o drop-in e chama systemctl/systemd-run/nsenter do PATH, sem sudo — pela sessão, lavaria falsos
+    if any(re.match(r"^(export\s+)?ONION_BRIDGE_A2A_INBOX_TEST=", w) for w in list(raw_words) + list(words)) \
+            or (isinstance(env, dict) and "ONION_BRIDGE_A2A_INBOX_TEST" in env) \
+            or "ONION_BRIDGE_A2A_INBOX_TEST" in globals().get("ASSIGN", {}):
+        _moat_emit("inanalisavel", "ONION_BRIDGE_A2A_INBOX_TEST", "", "modo de teste do wrapper da caixa por membro fora da bancada — %s" % detail)
     # e para o wrapper do runner do convidado (ops/chat-runner.sh) (core-only), de 2026-10-16: o modo de teste dele cria
     # grupo, aplica ACL e instala units por systemctl/setfacl/groupadd do PATH, sem sudo — pela sessão, lavaria falsos
     if any(re.match(r"^(export\s+)?ONION_CHAT_RUNNER_TEST=", w) for w in list(raw_words) + list(words)) \
@@ -951,6 +1443,13 @@ def moat_command(words, raw_words, base, depth, env, piped, stdin_from):
             or (isinstance(env, dict) and "ONION_STT_SERVICE_TEST" in env) \
             or "ONION_STT_SERVICE_TEST" in globals().get("ASSIGN", {}):
         _moat_emit("inanalisavel", "ONION_STT_SERVICE_TEST", "", "modo de teste do wrapper do STT em lote fora da bancada — %s" % detail)
+    # e para o merge verificado (ops/pr-merge-verified.sh) (core-only), de 2026-11-13: a variável da bancada desliga a recusa
+    # do merge alheio pela sessão do core (refutador do #1647) — na linha da sessão, fecha
+    if any(re.match(r"^(export\s+)?ONION_PR_MERGE_VERIFIED_TEST=", w) for w in list(raw_words) + list(words)) \
+            or (isinstance(env, dict) and "ONION_PR_MERGE_VERIFIED_TEST" in env) \
+            or "ONION_PR_MERGE_VERIFIED_TEST" in globals().get("ASSIGN", {}):
+        _moat_emit("inanalisavel", "ONION_PR_MERGE_VERIFIED_TEST", "", "modo de bancada do merge verificado fora da bancada — %s" % detail)
+    _moat_forge_redirect(base, args, detail)
     if base == "cd" and len(words) > 1 and not DYNAMIC.search(words[1]) and words[1] != "-":
         prev = _MOAT_CDS[-1] if _MOAT_CDS else (CWD[-1] if CWD[-1] not in (None, UNKNOWN) else JCWD)
         _MOAT_CDS.append(os.path.normpath(os.path.join(prev, os.path.expanduser(words[1]))))
@@ -1025,6 +1524,11 @@ def moat_command(words, raw_words, base, depth, env, piped, stdin_from):
                 _MOAT_COPIED[dp] = sp
         for p in dests:
             _moat_write_path(_moat_abspath(re.sub(r"^[^/:@]+@[^:]+:", "", p) if base in ("rsync", "scp") and ":" in p else p), detail, base)
+        if base == "ln" and not any(a in ("-s", "--symbolic") or (a.startswith("-") and not a.startswith("--") and "s" in a) for a in args):
+            for p in srcs:                                 # hardlink: o arquivo de origem passa a ter outro nome escrevível
+                ap = _moat_abspath(p)
+                if ap and any(os.path.realpath(ap) == t or os.path.realpath(ap).startswith(t.rstrip("/") + "/") for t in _moat_baton_targets()):
+                    _moat_emit("deploy", ap, "-", "ln (hardlink) da origem %s no estado protegido (batuta ou recibos do ciclo) — %s" % (ap, detail))
         if base == "ln" and len(pos) >= 2 and any(a in ("-s", "-sf", "-sfn", "-sn", "--symbolic") or
                                                   (a.startswith("-") and not a.startswith("--") and "s" in a) for a in args):
             # o link nasce DEPOIS de conferido o destino dele: `ln -s <servido> /tmp/w` é honesto; o que
@@ -1078,15 +1582,19 @@ def moat_command(words, raw_words, base, depth, env, piped, stdin_from):
                 moat_unanalyzable(words, "eval inanalisável")
     # script em arquivo: shell com caminho, `source`/`.`, executável por caminho, shell lendo arquivo por `<`
     if base in SHELLS:
-        if not any(re.match(r"^-[A-Za-z]*c[A-Za-z]*$", a) for a in args) and "<<<" not in args:
+        # o here-string é o STDIN: `bash <<< 'código'` não tem script (outro ramo julga o código), mas `bash x.sh <<< y`
+        # roda x.sh, e pular o ramo deixava o ato passar sem juízo (refutador do #1647, B1/B2)
+        _sa = _moat_argv(args)
+        if not any(re.match(r"^-[A-Za-z]*c[A-Za-z]*$", a) for a in args) \
+                and ("<<<" not in args or _moat_positionals(_sa, {"-o", "-O", "--rcfile", "--init-file"})):
             # `+n`, `+x`, `+o noexec` são opções do shell (desligam), não o script: sem isto `bash -n +n x.sh` via "+n"
             sa, k = [], 0
-            while k < len(args):
-                if args[k] in ("+o", "+O") and k + 1 < len(args):
+            while k < len(_sa):
+                if _sa[k] in ("+o", "+O") and k + 1 < len(_sa):
                     k += 2; continue
-                if re.match(r"^\+[A-Za-z]+$", args[k]):
+                if re.match(r"^\+[A-Za-z]+$", _sa[k]):
                     k += 1; continue
-                sa.append(args[k]); k += 1
+                sa.append(_sa[k]); k += 1
             pos = _moat_positionals(sa, {"-o", "-O", "--rcfile", "--init-file"})
             prev = [resolve(x) for x in (stdin_from or [])]
             if pos and "-s" not in args:                    # `bash -s <args> < x.sh`: os posicionais são argumentos
@@ -1118,6 +1626,13 @@ def moat_command(words, raw_words, base, depth, env, piped, stdin_from):
                 head = b""
             if head.startswith(b"#!") and re.match(rb"#!\s*\S*/(env\s+)?(ba|z|da|k)?sh\b", head) or p.endswith(".sh"):
                 _moat_script(p, depth, words)
+        elif p and re.sub(r"[*?\[\]]", "", os.path.basename(p)) and _moat_act_of(p):
+            # (um glob só de curinga, `/var/lib/x/*`, não nomeia script nenhum: o veto por alvo é que o julga)
+            # o script de ATO executado direto por um caminho que o hook não lê (o clone servido sob a home 0750 da conta
+            # do serviço; a cópia de root ainda não instalada): é o ato do mesmo jeito, julgado pelo NOME. Medido em
+            # 2026-11-13: `sudo /srv/x/ops/update-bridge.sh` passava com rc 0 (com `bash` na frente, o ato9 já vetava)
+            rc = _moat_rootcopy(p)
+            _moat_act(p, words, None, rc[1] if rc else None)
     # executores: o que vem depois é comando (watch/flock/nice…) ou código em texto (su -c, python -c)
     if base in RUNNERS and base not in ("crontab", "at", "batch"):
         for k, w in enumerate(args, 1):
@@ -1145,6 +1660,16 @@ def moat_command(words, raw_words, base, depth, env, piped, stdin_from):
                 moat_unanalyzable(words, "código embutido noutra linguagem/executor")
         elif base in ("ssh", "tmux", "screen", "parallel", "trap", "make", "busybox"):
             moat_unanalyzable(words, "código embutido noutra linguagem/executor")
+    # a cadeia do tmux (`tmux set-buffer x \; paste-buffer`) chega partida pelo tokenizador: o subcomando vira a palavra
+    # de comando do pedaço seguinte. Nenhum binário se chama assim, então ele se julga como o tmux (3ª passada)
+    _tsub = bool(os.environ.get("TMUX_PANE")) and ("-" in base or base == "pasteb") and _moat_tmux_cmd(base) is not None
+    if _tsub and _moat_tmux_own_pane("tmux", [base] + list(args)):
+        _moat_emit("batuta", base, "-", "subcomando do tmux %s (cadeia) digitando ou rodando no PRÓPRIO painel da sessão — %s" % (base, detail))
+    # o TEXTO da frase só pesa quando o tmux digita ou guarda texto (send-keys, paste-buffer, set-buffer): `tmux new-session
+    # -s batuta-pulse` não é falso positivo (passada final do refutador)
+    _ttype = base == "screen" or any(_moat_tmux_cmd(a) in _MOAT_TMUX_TYPE or a in ("set-buffer", "setb") for a in args)
+    if base in ("tmux", "screen") and ((_ttype and any(_MOAT_BATON_TEXT.search(a) for a in args)) or _moat_tmux_own_pane(base, args)):
+        _moat_emit("batuta", base, "-", "%s digitando no PRÓPRIO painel da sessão, ou levando a frase da batuta ou do «pode rodar» a um terminal — %s" % (base, detail))
     if base == "xargs":
         # o lib só monta o comando concreto para git/gh; aqui, para qualquer programa: com stdin LITERAL
         # (`echo onion-vps-x | xargs systemctl restart`) julga-se o comando montado; sem ele, pela forma

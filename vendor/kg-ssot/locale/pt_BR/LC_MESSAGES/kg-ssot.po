@@ -28,10 +28,14 @@ msgid ""
 "  2. each manifest.json (in fixtures/) validates against manifest.schema.json, follows its folder's pending_on rule\n"
 "     (empty in latest/, non-empty in proposals/) and points only to files that exist;\n"
 "  3. each case runs in the reader and is compared as a set; a .kg.json case is read by the JSON profile (as_source).\n"
+"  4. a case with profiles (the strict profiles of spec/kg-strict-profiles.json) also compares each profile's verdict:\n"
+"     the file conforms to a profile when the emitted codes (codes and warnings) hold none of the profile's codes and the\n"
+"     profile's schema accepts it. A warning is not a nonconformity: the profile verdict does not change valid.\n"
 "\n"
 "rc: 0 if all of latest/ passes · 1 if a latest/ case fails (including when the reader crashes on it)\n"
 "· 2 if the suite itself is broken: unreadable or invalid metaschema or manifest, pending_on outside the rule,\n"
-"unknown folder, a missing or repeated file or one outside every manifest, empty latest/.\n"
+"unknown folder, a missing or repeated file or one outside every manifest, empty latest/, a strict profile the\n"
+"profiles map does not have, or an unreadable map or profile schema.\n"
 "optional/ and proposals/ report and never change the rc.\n"
 "\n"
 "Usage:\n"
@@ -54,10 +58,14 @@ msgstr ""
 "  2. cada manifest.json (em fixtures/) valida contra manifest.schema.json, cumpre a regra de pending_on da pasta\n"
 "     (vazio em latest/, não vazio em proposals/) e aponta só para arquivos que existem;\n"
 "  3. cada caso roda no leitor e é comparado por conjunto; o caso .kg.json é lido pelo perfil JSON (as_source).\n"
+"  4. o caso com profiles (os perfis estritos de spec/kg-strict-profiles.json) compara também o veredito de cada perfil:\n"
+"     o arquivo conforma ao perfil quando os códigos emitidos (codes e warnings) não têm nenhum dos códigos do perfil e o\n"
+"     esquema do perfil o aceita. Aviso não é não conformidade: o veredito do perfil não muda valid.\n"
 "\n"
 "rc: 0 se latest/ passa inteiro · 1 se algum caso de latest/ falha (inclusive o leitor caindo nele)\n"
 "· 2 se a própria suíte está quebrada: metaschema ou manifesto ilegível ou inválido, pending_on fora\n"
-"da regra, pasta desconhecida, arquivo ausente, repetido ou fora de todo manifesto, latest/ vazia.\n"
+"da regra, pasta desconhecida, arquivo ausente, repetido ou fora de todo manifesto, latest/ vazia, perfil que o mapa\n"
+"dos perfis não tem, ou mapa ou esquema de perfil ilegível.\n"
 "optional/ e proposals/ reportam e nunca mudam o rc.\n"
 "\n"
 "Uso:\n"
@@ -293,6 +301,14 @@ msgid "  SHOULD {code}: {count} graphs"
 msgstr "  SHOULD {code}: {count} grafos"
 
 #: tools/kg_gate.py
+msgid "  RATCHET {code}: {count} node marked unknown (not a warning; it cannot grow)"
+msgstr "  RATCHET {code}: {count} nó marcado unknown (não é aviso; não pode crescer)"
+
+#: tools/kg_gate.py
+msgid "  RATCHET {code}: {count} nodes marked unknown (not a warning; it cannot grow)"
+msgstr "  RATCHET {code}: {count} nós marcados unknown (não é aviso; não pode crescer)"
+
+#: tools/kg_gate.py
 msgid "  SHOULD {code}: {count} occurrence"
 msgstr "  SHOULD {code}: {count} ocorrência"
 
@@ -312,36 +328,67 @@ msgstr "GATE QUEBRADO  {error}"
 msgid ""
 "The adopter's gate: a repository's graphs against the contract, with a per-graph ratchet.\n"
 "\n"
-"It measures the git-tracked .kg.yaml files (outside */fixtures/*, docs/materials/* and the KG-SSOT vendor, any folder\n"
+"It measures the git-tracked .kg.yaml and .kg.json files (a .kg.json is read by the kg_validate reader in the JSON\n"
+"profile of the contract, in every mode, after 4.56.0; outside */fixtures/*, docs/materials/* and the KG-SSOT vendor, any folder\n"
 "with the .kg-ssot-version stamp: the default excludes; or what --exclude says) against the MUST and the SHOULD of the current contract, and compares them with the baseline:\n"
 "  failing - graph → MUST codes it carries today (the inherited debt, named by path);\n"
 "  debt    - SHOULD code → how many graphs carry it (granularity graph, the default) or how many occurrences\n"
-"            (granularity node).\n"
+"            (granularity node). Since v4.28 the debt also counts ratchet.valid-from-status-unknown, the nodes\n"
+"            that declare x_valid_from_status: unknown: not a warning, a count that cannot grow.\n"
 "\n"
 "It fails (rc 1) when a graph outside failing fails MUST (a new graph included), when a graph in failing gains a MUST\n"
 "code, or when a debt code rises or appears. A contract identity different from the baseline's is reported on a\n"
 "\"· identity\" line and does not decide the rc (--strict-identity makes it fail). A gain passes, with a hint to lock it\n"
 "in with --update.\n"
+"A SHOULD code that a newer contract started to emit, on a node whose content and edges are unchanged since the\n"
+"baseline, is contract-carried debt: it is not a worsening, --update records it, and it may only fall. It needs a\n"
+"baseline written with the contract version and per-node hashes (from contract v4.28 on). An older baseline in the\n"
+".kg-ssot/gate/ folder is completed from the commit that last wrote it (the graphs as they were there, and the\n"
+"contract version from the table of published identities, by the identity it recorded), and unchanged then means\n"
+"since that commit; without that history (a shallow clone, no commit, the baseline changed since it), with an\n"
+"identity outside the table, or with the single file --baseline X.json, it compares as before.\n"
 "\n"
 "The baseline is the .kg-ssot/gate/ folder: contract.json, graphs/<meta.id>.json (one record per graph) and accepted/\n"
 "(one accepted regression per file). --update shows the comparison before writing; if something got worse, it only\n"
 "writes with --accept-regression \"<reason>\", and the reason stays in the baseline. rc 2: broken input (not a git\n"
-"repository, unreadable or out-of-format baseline, missing baseline without --update, unreadable .kg.yaml).\n"
+"repository, unreadable or out-of-format baseline, missing baseline without --update, unreadable graph).\n"
 "\n"
 "Run from a vendor brought by kg_vendor.py update --ref (the bench before a tag; the stamp says unreleased), the gate\n"
 "fails (rc 1) unless --allow-unreleased is given, and it never writes the baseline from one.\n"
 "\n"
 "Usage:\n"
 "  kg_gate.py [--repo DIR] [--baseline FOLDER|FILE.json] [--exclude GLOB ...] [--no-default-excludes]\n"
-"             [--strict-identity] [--allow-unreleased] [--sources] [--update [--accept-regression REASON] [--granularity graph|node]]\n"
-"       kg_gate.py --touched BASE [--repo DIR] [--exclude GLOB ...] [--no-default-excludes] [--allow-unreleased] [--sources]\n"
+"             [--strict-identity] [--allow-unreleased] [--sources] [--private-repos FILE]\n"
+"             [--classification-floor LEVEL] [--classification-cites] [--classification-downgrade --base REF]\n"
+"             [--area-policy FILE [--area-policy-digest D]]\n"
+"             [--update [--accept-regression REASON] [--granularity graph|node]]\n"
+"       kg_gate.py --touched BASE [--profile NAME] [--repo DIR] [--exclude GLOB ...] [--no-default-excludes] [--allow-unreleased] [--sources]\n"
+"                  [--private-repos FILE] [--classification-floor LEVEL] [--classification-cites] [--classification-downgrade]\n"
+"                  [--area-policy FILE [--area-policy-digest D]]\n"
+"       kg_gate.py --profile-report NAME [--repo DIR] [--exclude GLOB ...] [--no-default-excludes]\n"
 "\n"
 "--touched BASE is another mode, with no ratchet baseline: it fails (rc 1) only when a node touched since the common\n"
-"ancestor of BASE and HEAD carries integrity.bare-decision or integrity.superseded-without-successor. Touched means a new\n"
+"ancestor of BASE and HEAD carries integrity.bare-decision, integrity.superseded-without-successor or integrity.valid-from-status-conflict. Touched means a new\n"
 "node, a node with any field changed (verified_at and verified_against alone do not count, nor does a provenance.method class swapped between the Portuguese alias and the canonical English class, in both directions, with the detail identical, the kg_migrate.py methods swap), and a node that gained the debt in the diff (it lost the SUPPORTS or SUPERSEDES\n"
 "edge reaching it, for example). It compares the working tree node by node; reformatting the YAML touches nothing. A\n"
 "renamed graph is paired by meta.id. A node moved to another graph counts as new there. rc 0: none; rc 2: a BASE that\n"
 "does not resolve (shallow clone) or a changed graph that does not parse. The vendor stamp check works as in the ratchet.\n"
+"\n"
+"--profile NAME, only with --touched, also charges on a touched node the SHOULD codes of an opt-in strict profile, read\n"
+"from the map spec/kg-strict-profiles.json (strict-1: form.deprecated.node.provenance.method, yaml.unquoted-date,\n"
+"integrity.bare-decision, integrity.untraced-decision and integrity.superseded-without-successor). A form.* code comes\n"
+"from the error path in the node; yaml.unquoted-date, which the reader gives per file, falls on the node whose subtree has\n"
+"the unquoted date, and an unquoted date outside a node (meta, an edge) is not charged by the profile. Quoting a date does\n"
+"not touch the node. A published profile is frozen: a new rule goes only into a new profile. A profile the map does not\n"
+"have, or --profile without --touched, is rc 2.\n"
+"\n"
+"--profile-report NAME is another mode, which never fails: it measures the whole corpus and lists, per graph and per\n"
+"code, the strict profile's debt on every node (not only the touched ones), by the same placement rule as --profile.\n"
+"It is meant to run at every tag, and to show the size of the debt before turning the profile on. rc 0, except for a\n"
+"profile the map does not have, an unreadable map, a --repo that is not a git repository, or any option other than\n"
+"--repo, --exclude and --no-default-excludes (rc 2); a graph that does not parse is listed as not read. Which\n"
+"graphs turned the profile on does not come out here: the profile is turned on in the adopter's CI, not in the graph,\n"
+"and that is left to a design decision.\n"
 "\n"
 "--sources, in both modes, also checks each cited source of the measured graphs, as kg_trace check --strict-sources\n"
 "does, with the gate's excludes: a provenance.sha256 or node_sha256 that does not match, a locator read by its scheme\n"
@@ -351,39 +398,137 @@ msgid ""
 "and a submodule that is not checked out, a tracked link that cannot be followed, a .git segment, and a . or .. segment\n"
 "are counted as not checked, as is a URL: the gate does not go to the network. Off by default; it does not go with\n"
 "--update.\n"
+"\n"
+"--private-repos FILE (4.51.0), in both modes: a private repository cited without the private-cite:<id> marker\n"
+"(contract v4.22). The graph does not know that a repository is private; its owner does, and lists the patterns in a\n"
+"private file, one per line (a URL prefix, owner/repo, or repo@; the spaces at the ends are trimmed, and blank lines and\n"
+"lines starting with # are skipped: # starts a comment only at the beginning of a line, and a pattern with a space or a #\n"
+"inside is broken input, rc 2, with the line number and never the content). Each pattern is searched, case-insensitively,\n"
+"in every text value and every mapping key of the measured graphs (meta, every field of every node at any depth, and the\n"
+"edges), with %xx decoded and Unicode in NFC, in the text and in the pattern; an end of the pattern that is a letter,\n"
+"digit, _ or - must not touch another one (acme/core does not match acme/core-public). Fullwidth characters, zero-width\n"
+"spaces, backslashes, a name broken across a folded block, double percent-encoding (%xx is decoded once), and look-alike\n"
+"characters are not covered, a pattern with an invisible format character (Unicode Cf) is broken input, rc 2, and a YAML\n"
+"comment in a graph that parses is not read. A graph that does not parse is read as text, line by line. Each hit fails (rc 1) and is printed as graph,\n"
+"node and field, with the line of the pattern in the file, never the pattern or the value: a key, a node id, or a graph\n"
+"path that contains a pattern is masked (<key #i>, <node #i>, <graph #i>). A file that cannot be read or has no pattern is\n"
+"broken input (rc 2): an empty list checks nothing. It reads only the graphs the gate measures (.kg.yaml and .kg.json):\n"
+"never, by default, the fixtures, docs/materials, and the vendor, nor what --exclude leaves out. It does not go with --update.\n"
+"\n"
+"--classification-floor LEVEL --area-policy FILE (contract v4.23), together, in both modes: fails (rc 1) when a graph has\n"
+"its meta.x_classification at LEVEL or above, in the order of levels in the kg-mcp policy file (the same file as its\n"
+"--area-policy, read by the same strict reader). It reads every .kg.yaml and .kg.json that git tracks, without the\n"
+"ratchet's default excludes (the fixtures, docs/materials and the vendor are read) and only with an explicit --exclude.\n"
+"A graph without the key has the policy's default_level; a graph that does not parse, is not UTF-8, whose meta is not a\n"
+"map, or whose level the list does not have also fails (it fails closed). With --touched, only the graphs changed since\n"
+"the common ancestor (a new path counts), read from the git index and never from the disk, because the index is what\n"
+"the commit takes. A missing, unreadable, invalid policy, or one without levels, a LEVEL that\n"
+"levels does not have, one option without the other, and an empty value are broken input (rc 2). In CI, the\n"
+"gate blocks the merge, not the entry of the data: the commit with the graph already exists on the branch; to block it\n"
+"before the commit, run the same gate with --touched in a pre-commit hook (manual, chapter 5). It does not go with\n"
+"--update.\n"
+"\n"
+"--classification-cites --area-policy FILE, in both modes, with or without --classification-floor: fails (rc 1) when a\n"
+"graph cites, in a structured field, a tracked graph of a HIGHER level than its own, in the same order of levels (a graph\n"
+"without the key has the default_level). The fields read are both ends of external_edges, trace, provenance.source and\n"
+"provenance.locator (text, list or map, any scheme) and the criterion of x_measured_under. A value that mentions\n"
+".kg.yaml, .kg.yml or .kg.json, in any case, is resolved by the resolver of kg_trace (the same rules as kg_trace check:\n"
+"locate for the trace, locate_source for the rest, from the root, the graph's folder and its parent), plus one rule: a\n"
+"value that is exactly the path of a graph in the git index resolves to it. A citation that resolves in more than one\n"
+"place is judged by the highest level among them. It fails closed, deny by default: a value with the form of a relative\n"
+"path that does not resolve to a tracked graph fails, and so do an unknown level and a citing graph that does not parse.\n"
+"Besides, every value read is scanned for the path of each graph of the index (from the root, the graph's folder and\n"
+"its parent, without case), with a path boundary, and each graph found is judged by its level (prose, a rev:path, a\n"
+"path after a URL). The scan never lifts the fail-closed rule, except when the whole value, without the boundary\n"
+"punctuation at its ends, is exactly a graph of the index (a path with a full stop). Prose that names no graph, a value\n"
+"that names only the citing graph, every URL, an absolute path and a private-cite marker are counted and not judged.\n"
+"Free text (label, narrative, verified_against, other x_ fields) is not read. The direction\n"
+"from higher to lower and the same level pass. The output names the files and levels, never the cited id. --exclude\n"
+"leaves out the citing graph, never the cited one. With --touched, only a pair with a changed end, read from the index; a\n"
+"change of the policy alone is not a change. It does not go with --update.\n"
+"\n"
+"--classification-downgrade --area-policy FILE (contract v4.24), in both modes, with or without the other two: fails (rc\n"
+"1) when the level of a graph dropped against the base without the record of the drop. The base is the common ancestor\n"
+"of --touched, compared with the git index; in the ratchet mode, --base REF gives it (the common ancestor of REF and\n"
+"HEAD), compared with the tree of the checkout, and without --base the option is broken input (rc 2). Each changed\n"
+".kg.yaml and .kg.json that git tracks (without the default excludes, only --exclude) is paired with the base by path,\n"
+"by meta.id and by the rename git detects (with rewrites broken, -B -M, so a path that already existed counts too); the\n"
+"level at the base is the highest among the pairs, a level unknown at the base counts as the highest of levels, and a\n"
+"graph with no pair is new and not judged here. The level of each end is read as by the floor (a graph without the key\n"
+"has the default_level). On a drop, the last entry of meta.x_downgrade must have from and to equal to the two levels,\n"
+"reason, approved_by and ref not empty, and date YYYY-MM-DD, and it must be appended after the trail of the base, which\n"
+"stays as it was (the trail of the base is a prefix of the trail now); its approved_by must not name (by e-mail or by\n"
+"name, without case) the author or the committer of a commit since the base that changed the level, nor the identity\n"
+"about to commit, as author or committer, when the index or the tree differs from HEAD. An unknown level now fails. The\n"
+"output names the file and the levels, never the reason, the approver, or the reference. The gate does not authenticate\n"
+"the approver: the review of the pull request, with branch protection, is the real lock (manual, chapter 6). It does not\n"
+"go with --update.\n"
+"\n"
+"--area-policy-digest D, only with --area-policy: D is sha256:<hex> (what kg_policy.py digest FILE prints) or @FILE, a\n"
+"committed file that holds it. The policy read must have that digest, or the gate stops with rc 2 before it judges any\n"
+"graph; pin the same value in the kg-mcp (its --area-policy-digest), and both ends read the same policy.\n"
 msgstr ""
 "O gate do adotante: os grafos de um repo contra o contrato, com catraca POR GRAFO.\n"
 "\n"
-"Mede os .kg.yaml rastreados por git (fora */fixtures/*, docs/materials/* e o vendor do KG-SSOT, qualquer pasta com\n"
+"Mede os .kg.yaml e .kg.json rastreados por git (o .kg.json é lido pelo leitor do kg_validate no perfil JSON do\n"
+"contrato, em todos os modos, depois da 4.56.0; fora */fixtures/*, docs/materials/* e o vendor do KG-SSOT, qualquer pasta com\n"
 "o carimbo .kg-ssot-version: os excluídos padrão; ou o que --exclude disser) contra o MUST e o SHOULD do contrato vigente, e compara com a linha de base:\n"
 "  failing - grafo → códigos MUST que ele carrega hoje (a dívida herdada, nomeada por caminho);\n"
 "  debt    - código SHOULD → quantos grafos o carregam (granularity graph, o padrão) ou quantas ocorrências\n"
-"            (granularity node).\n"
+"            (granularity node). Desde o v4.28 a dívida conta também ratchet.valid-from-status-unknown, os nós\n"
+"            que declaram x_valid_from_status: unknown: não é aviso, é uma contagem que não pode crescer.\n"
 "\n"
 "Reprova (rc 1) quando um grafo fora de failing falha no MUST (grafo novo inclusive), quando um grafo de failing\n"
 "ganha código MUST, ou quando a dívida de um código sobe ou aparece. A identidade do contrato diferente da da base é\n"
 "acusada numa linha \"· identidade\" e não decide o rc (--strict-identity faz reprovar). Um ganho passa, com a dica de\n"
 "travar com --update.\n"
+"Um código SHOULD que um contrato mais novo passou a emitir, num nó cujo conteúdo e arestas não mudaram desde a base,\n"
+"é dívida trazida pelo contrato: não é piora, o --update a grava, e ela só pode cair. Isso pede uma base gravada com\n"
+"a versão do contrato e o hash por nó (do contrato v4.28 em diante). A base mais antiga na pasta .kg-ssot/gate/ é\n"
+"completada pelo commit que a gravou por último (os grafos como estavam ali, e a versão do contrato pela tabela das\n"
+"identidades publicadas, pela identidade que ela gravou), e não mudar quer dizer então desde aquele commit; sem esse\n"
+"histórico (clone raso, nenhum commit, base mudada desde ele), com identidade fora da tabela ou com o arquivo único\n"
+"--baseline X.json, compara como antes.\n"
 "\n"
 "A base é a pasta .kg-ssot/gate/: contract.json, graphs/<meta.id>.json (um registro por grafo) e accepted/ (uma\n"
 "regressão aceita por arquivo). --update mostra a comparação antes de gravar; se algo piorou, só grava com\n"
 "--accept-regression \"<motivo>\", e o motivo fica na base. rc 2: entrada quebrada (não é repo git, base ilegível ou\n"
-"fora do formato, base ausente sem --update, .kg.yaml ilegível).\n"
+"fora do formato, base ausente sem --update, grafo ilegível).\n"
 "\n"
 "Rodando de um vendor trazido pelo kg_vendor.py update --ref (a bancada antes da tag; o carimbo diz unreleased), o gate\n"
 "reprova (rc 1) sem --allow-unreleased, e nunca grava a base a partir de um.\n"
 "\n"
 "Uso:\n"
 "  kg_gate.py [--repo DIR] [--baseline PASTA|ARQ.json] [--exclude GLOB ...] [--no-default-excludes]\n"
-"             [--strict-identity] [--allow-unreleased] [--sources] [--update [--accept-regression MOTIVO] [--granularity graph|node]]\n"
-"       kg_gate.py --touched BASE [--repo DIR] [--exclude GLOB ...] [--no-default-excludes] [--allow-unreleased] [--sources]\n"
+"             [--strict-identity] [--allow-unreleased] [--sources] [--private-repos ARQ]\n"
+"             [--classification-floor NÍVEL] [--classification-cites] [--classification-downgrade --base REF]\n"
+"             [--area-policy ARQ [--area-policy-digest D]]\n"
+"             [--update [--accept-regression MOTIVO] [--granularity graph|node]]\n"
+"       kg_gate.py --touched BASE [--profile NOME] [--repo DIR] [--exclude GLOB ...] [--no-default-excludes] [--allow-unreleased] [--sources]\n"
+"                  [--private-repos ARQ] [--classification-floor NÍVEL] [--classification-cites] [--classification-downgrade]\n"
+"                  [--area-policy ARQ [--area-policy-digest D]]\n"
+"       kg_gate.py --profile-report NOME [--repo DIR] [--exclude GLOB ...] [--no-default-excludes]\n"
 "\n"
 "--touched BASE é outro modo, sem base de catraca: reprova (rc 1) só se um nó tocado desde o ancestral comum de BASE e\n"
-"HEAD carrega integrity.bare-decision ou integrity.superseded-without-successor. Tocado é o nó novo, o nó com qualquer\n"
+"HEAD carrega integrity.bare-decision, integrity.superseded-without-successor ou integrity.valid-from-status-conflict. Tocado é o nó novo, o nó com qualquer\n"
 "campo diferente (verified_at e verified_against sozinhos não contam, nem a classe de provenance.method trocada entre o apelido em português e a classe canônica em inglês, nos dois sentidos, com o detalhe idêntico, a troca do kg_migrate.py methods) e o nó que ganhou a dívida no diff (por exemplo, perdeu a aresta SUPPORTS ou SUPERSEDES que chegava a\n"
 "ele). Compara a árvore de trabalho, nó a nó; reformatar o YAML não toca. O grafo renomeado pareia pelo meta.id. O nó\n"
 "movido para outro grafo conta como novo no destino. rc 0: nenhum; rc 2: BASE que não resolve (clone raso) ou grafo\n"
 "alterado que não parseia. A conferência do carimbo do vendor vale como no modo da catraca.\n"
+"\n"
+"--profile NOME, só com --touched, cobra também no nó tocado os códigos SHOULD de um perfil estrito opcional, lidos do\n"
+"mapa spec/kg-strict-profiles.json (strict-1: form.deprecated.node.provenance.method, yaml.unquoted-date,\n"
+"integrity.bare-decision, integrity.untraced-decision e integrity.superseded-without-successor). O form.* sai do caminho\n"
+"do erro no nó; o yaml.unquoted-date, que o leitor dá por arquivo, cai no nó cuja subárvore tem a data sem aspas, e a data\n"
+"sem aspas fora de um nó (meta, aresta) não é cobrada pelo perfil. Pôr aspas numa data não toca o nó. Perfil publicado é\n"
+"congelado: regra nova só num perfil novo. Perfil que o mapa não tem, ou --profile sem --touched, dá rc 2.\n"
+"\n"
+"--profile-report NOME é outro modo, que nunca reprova: mede o corpus inteiro e lista, por grafo e por código, a dívida\n"
+"do perfil estrito em todos os nós (não só nos tocados), pela mesma regra de lugar do --profile. Serve para rodar a\n"
+"cada tag e para ver o tamanho da dívida antes de ligar o perfil. rc 0, salvo perfil que o mapa não tem, mapa\n"
+"ilegível, --repo que não é repositório git, ou opção que não seja --repo, --exclude e --no-default-excludes (rc 2);\n"
+"o grafo que não parseia sai como não lido. Quais grafos ligaram o perfil não sai daqui: o perfil é\n"
+"ligado no CI de quem adota, não no grafo, e isso fica para uma decisão de desenho.\n"
 "\n"
 "--sources, nos dois modos, confere também cada fonte citada dos grafos medidos, como o kg_trace check --strict-sources,\n"
 "com os excludes do gate: o provenance.sha256 ou node_sha256 que não confere, o locator lido pelo esquema que não acha o\n"
@@ -392,6 +537,74 @@ msgstr ""
 "pelo disco (a edição local conta depois do git add); a fonte que não está no índice é ausente, e o submódulo não\n"
 "baixado, o link rastreado que não se segue, o segmento .git e o segmento . ou .. contam como não conferidos, como a URL:\n"
 "o gate não vai à rede. Desligado por padrão; não combina com --update.\n"
+"\n"
+"--private-repos ARQ (4.51.0), nos dois modos: o repositório privado citado sem o marcador private-cite:<id> (contrato\n"
+"v4.22). O grafo não sabe que um repositório é privado; quem sabe é o dono, que lista os padrões num arquivo privado, um\n"
+"por linha (o prefixo de URL, owner/repo ou repo@; o espaço das pontas sai, e a linha vazia e a que começa por # ficam de\n"
+"fora: o # só começa um comentário no início da linha, e o padrão com espaço ou # no meio é entrada quebrada, rc 2, com o\n"
+"número da linha e nunca o conteúdo). Cada padrão é procurado, sem distinguir maiúscula, em todo valor de texto e em toda\n"
+"chave de mapeamento dos grafos medidos (o meta, cada campo de cada nó em qualquer profundidade e as arestas), com o %xx\n"
+"decodificado e o Unicode em NFC, no texto e no padrão; a ponta do padrão que é letra, dígito, _ ou - não pode encostar\n"
+"em outra dessas (acme/core não casa acme/core-public). Largura cheia, espaço de largura zero, barra invertida, o nome\n"
+"quebrado num bloco dobrado, a dupla codificação (o %xx é decodificado uma vez só) e os sósias de caractere não são\n"
+"cobertos, o padrão com caractere de formatação invisível (Cf do Unicode) é entrada quebrada, rc 2, e o comentário YAML\n"
+"de um grafo que parseia não é lido. O grafo que não\n"
+"parseia é lido como texto, linha a linha. Cada achado reprova (rc 1) e sai como grafo, nó e campo, com a linha do padrão\n"
+"no arquivo, nunca o padrão nem o valor: a chave, o id de nó e o caminho do grafo que contêm um padrão saem mascarados\n"
+"(<key #i>, <node #i>, <graph #i>). O arquivo ilegível ou sem nenhum padrão é entrada quebrada (rc 2): uma lista vazia\n"
+"não confere nada. Lê só os grafos que o gate mede (o .kg.yaml e o .kg.json): nunca, por padrão, as fixtures,\n"
+"docs/materials e o vendor, nem o que o --exclude tira. Não combina com --update.\n"
+"\n"
+"--classification-floor NÍVEL --area-policy ARQ (contrato v4.23), juntos, nos dois modos: reprova (rc 1) o grafo cujo\n"
+"meta.x_classification está em NÍVEL ou acima, pela ordem de levels do arquivo de política do kg-mcp (o mesmo do\n"
+"--area-policy dele, lido pelo mesmo leitor estrito). Mede todo .kg.yaml e .kg.json que o git rastreia, sem os excludes\n"
+"padrão da catraca (as fixtures, docs/materials e o vendor entram) e só com o --exclude explícito. O grafo sem a chave\n"
+"tem o default_level da política; o que não parseia, não é UTF-8, cujo meta não é mapa ou cujo nível a lista não tem\n"
+"também reprova (a falha fecha). Com --touched, só os grafos alterados desde o ancestral comum (o caminho novo conta),\n"
+"lidos do índice do git e nunca do disco, porque é o índice que o commit leva.\n"
+"Política ausente, ilegível, fora do formato ou sem levels, NÍVEL que levels não tem, uma opção sem a outra e um valor\n"
+"vazio são entrada quebrada (rc 2). No CI, o gate barra o merge, não a entrada do dado: o\n"
+"commit com o grafo já existe na branch; para barrar antes do commit, o mesmo gate com --touched num hook de\n"
+"pre-commit (manual, capítulo 5). Não combina com --update.\n"
+"\n"
+"--classification-cites --area-policy ARQ, nos dois modos, com ou sem o --classification-floor: reprova (rc 1) o grafo\n"
+"que cita, num campo estruturado, um grafo rastreado de nível MAIOR que o dele, pela mesma ordem de levels (o grafo sem a\n"
+"chave tem o default_level). Os campos lidos são as duas pontas das external_edges, o trace, o provenance.source e o\n"
+"provenance.locator (texto, lista ou mapa, qualquer scheme) e o criterion do x_measured_under. O valor que menciona\n"
+".kg.yaml, .kg.yml ou .kg.json, em qualquer caixa, é resolvido pelo resolvedor do kg_trace (as mesmas regras do kg_trace\n"
+"check: locate para o trace, locate_source para o resto, a partir da raiz, da pasta do grafo e da pasta pai dela), mais\n"
+"uma regra: o valor que é exatamente o caminho de um grafo do índice do git resolve para ele. A citação que resolve em\n"
+"mais de um lugar é julgada pelo maior nível entre eles. A falha fecha, negar por padrão: o valor com a forma de caminho\n"
+"relativo que não resolve para um grafo rastreado reprova, e também o nível desconhecido e o grafo que cita e não\n"
+"parseia. Além disso, todo valor lido é varrido atrás do caminho de cada grafo do índice (a partir da raiz, da pasta\n"
+"do grafo e da pasta pai dela, sem distinção de caixa), com fronteira de caminho, e cada grafo achado é julgado pelo\n"
+"nível (a prosa, o rev:caminho, o caminho depois de uma URL). A varredura nunca tira a falha fechada, salvo quando o\n"
+"valor inteiro, sem a pontuação de fronteira das pontas, é exatamente um grafo do índice (o caminho com ponto final). A\n"
+"prosa que não nomeia grafo, o valor que nomeia só o próprio grafo, toda URL, o caminho absoluto e o marcador\n"
+"private-cite são contados e não julgados. O texto livre (label, narrative, verified_against, outros campos x_) não é\n"
+"lido. O sentido do maior para o menor e o mesmo nível passam. A saída nomeia os arquivos e os níveis, nunca o id\n"
+"citado. O --exclude tira o grafo que cita, nunca o citado. Com --touched, só o par em que uma das pontas mudou, lido do\n"
+"índice; a troca só da política não é mudança. Não combina com --update.\n"
+"\n"
+"--classification-downgrade --area-policy ARQ (contrato v4.24), nos dois modos, com ou sem os outros dois: reprova (rc\n"
+"1) o grafo cujo nível caiu frente à base sem o registro da queda. A base é o ancestral comum do --touched, comparado\n"
+"com o índice do git; no modo da catraca, --base REF a dá (o ancestral comum de REF e HEAD), comparada com a árvore do\n"
+"checkout, e sem --base a opção é entrada quebrada (rc 2). Cada .kg.yaml e .kg.json rastreado que mudou (sem os excludes\n"
+"padrão, só o --exclude) é pareado com a base pelo caminho, pelo meta.id e pelo rename que o git detecta (com a quebra\n"
+"de reescrita, -B -M, que conta também o caminho que já existia); o nível da base é o maior entre os pares, o nível\n"
+"desconhecido na base conta como o mais alto de levels, e o grafo sem par é novo e não é julgado aqui. O nível de cada\n"
+"ponta é lido como no piso (o grafo sem a chave tem o default_level). Na queda, o último registro de meta.x_downgrade\n"
+"tem de ter from e to iguais aos dois níveis, reason, approved_by e ref não vazios e date AAAA-MM-DD, e tem de vir\n"
+"depois da trilha da base, que fica como era (a trilha da base é prefixo da de agora); o approved_by não pode nomear\n"
+"(pelo e-mail ou pelo nome, sem distinguir caixa) o autor ou o committer de commit desde a base que mudou o nível, nem\n"
+"quem vai commitar, como autor ou committer, quando o índice ou a árvore difere de HEAD. O nível desconhecido agora\n"
+"reprova. A saída nomeia o arquivo e os níveis, nunca o motivo, o aprovador ou a referência. O gate não autentica o\n"
+"aprovador: a trava real é o review do pull request com a branch protection (manual, capítulo 6). Não combina com\n"
+"--update.\n"
+"\n"
+"--area-policy-digest D, só com --area-policy: D é sha256:<hex> (o que kg_policy.py digest ARQ imprime) ou @ARQ, um\n"
+"arquivo commitado que o guarda. A política lida tem de ter esse digest, ou o gate para com rc 2 antes de julgar\n"
+"qualquer grafo; fixe o mesmo valor no kg-mcp (o --area-policy-digest dele), e as duas pontas leem a mesma política.\n"
 
 #: tools/kg_gate.py
 msgid "✗ cited source does not match: {graph}#{node} {code} → {target}"
@@ -538,6 +751,54 @@ msgid "· identity {key}: the baseline is from {old}, the measurement is from {n
 msgstr "· identidade {key}: a base é de {old}, a medição é de {new} — o veredito decide pela comparação abaixo, medida com o contrato de agora; grave a identidade nova com --update quando quiser"
 
 #: tools/kg_gate.py
+msgid "· contract-carried debt in the baseline {code}: {n} (it may only fall)"
+msgstr "· dívida trazida pelo contrato na base {code}: {n} (só pode cair)"
+
+#: tools/kg_gate.py
+msgid "· contract-carried debt {code}: {n} (a SHOULD code new in the contract, on nodes unchanged since the baseline: no worsening; --update records it, and it may only fall)"
+msgstr "· dívida trazida pelo contrato {code}: {n} (um código SHOULD novo do contrato, em nós que não mudaram desde a base: sem piora; o --update a grava, e ela só pode cair)"
+
+#: tools/kg_gate.py
+msgid "· the baseline has no contract version and no per-node hashes (written before the contract-carried debt): a SHOULD code new in the contract is compared as before; once the baseline is written with --update, the next new code on an unchanged node will be contract-carried debt"
+msgstr "· a base não tem a versão do contrato nem o hash por nó (gravada antes da dívida trazida pelo contrato): um código SHOULD novo do contrato é comparado como antes; depois que a base for gravada com --update, o próximo código novo num nó que não mudou será dívida trazida pelo contrato"
+
+#: tools/kg_gate.py
+msgid "· the baseline has no contract version and no per-node hashes, and they could not be read from the commit that wrote it ({why}): a SHOULD code new in the contract is compared as before; once the baseline is written with --update, the next new code on an unchanged node will be contract-carried debt"
+msgstr "· a base não tem a versão do contrato nem o hash por nó, e eles não puderam ser lidos do commit que a gravou ({why}): um código SHOULD novo do contrato é comparado como antes; depois que a base for gravada com --update, o próximo código novo num nó que não mudou será dívida trazida pelo contrato"
+
+#: tools/kg_gate.py
+msgid "· old baseline: the contract version ({version}) and the per-node hashes were read from commit {sha}, which last wrote it"
+msgstr "· base antiga: a versão do contrato ({version}) e o hash por nó foram lidos do commit {sha}, o último que a gravou"
+
+#: tools/kg_gate.py
+msgid "· the single-file baseline (--baseline X.json) records neither the contract version nor per-node hashes: contract-carried debt needs the {folder}/ folder; a SHOULD code new in the contract is compared as before"
+msgstr "· a base de arquivo único (--baseline X.json) não grava a versão do contrato nem o hash por nó: a dívida trazida pelo contrato pede a pasta {folder}/; um código SHOULD novo do contrato é comparado como antes"
+
+#: tools/kg_gate.py
+msgid "the baseline is outside the repository"
+msgstr "a base está fora do repositório"
+
+#: tools/kg_gate.py
+msgid "the repository is not git"
+msgstr "o repositório não é git"
+
+#: tools/kg_gate.py
+msgid "shallow clone: the history that wrote the baseline may be missing (fetch-depth: 0)"
+msgstr "clone raso: pode faltar o histórico que gravou a base (fetch-depth: 0)"
+
+#: tools/kg_gate.py
+msgid "the baseline changed since its last commit"
+msgstr "a base mudou desde o último commit dela"
+
+#: tools/kg_gate.py
+msgid "no commit wrote the baseline"
+msgstr "nenhum commit gravou a base"
+
+#: tools/kg_gate.py
+msgid "the contract identity the baseline recorded is not one of a published release"
+msgstr "a identidade do contrato que a base gravou não é de nenhuma release publicada"
+
+#: tools/kg_gate.py
 msgid "· the corpus shrank: {old} → {new} graphs (deleted or excluded; check it in the PR)"
 msgstr "· o corpus encolheu: {old} → {new} grafos (apagado ou excluído; confira no PR)"
 
@@ -602,8 +863,8 @@ msgid "✗ bench vendor: {stamp} says unreleased (commit {commit}); a release co
 msgstr "✗ vendor de bancada: o {stamp} diz unreleased (commit {commit}); uma release vem do update --tag, e a bancada passa --allow-unreleased"
 
 #: tools/kg_mcp.py
-msgid "--allow-remote without --secret-env: outside the loopback, every request must carry the secret"
-msgstr "--allow-remote sem --secret-env: fora do loopback, toda requisição tem de trazer o segredo"
+msgid "--allow-remote without --secret-env or --secret-file: outside the loopback, every request must carry the secret"
+msgstr "--allow-remote sem --secret-env nem --secret-file: fora do loopback, toda requisição tem de trazer o segredo"
 
 #: tools/kg_mcp.py
 msgid "--gate-cmd with --read-only: without writes, the gate would never run"
@@ -622,8 +883,8 @@ msgid "--host {host} leaves the loopback: use --allow-remote, with --secret-env,
 msgstr "--host {host} sai do loopback: use --allow-remote, com --secret-env, atrás de um proxy com TLS"
 
 #: tools/kg_mcp.py
-msgid "--identity-header without --secret-env: a header identity is never enough on its own"
-msgstr "--identity-header sem --secret-env: a identidade por header nunca vale sozinha"
+msgid "--identity-header without --secret-env or --secret-file: a header identity is never enough on its own"
+msgstr "--identity-header sem --secret-env nem --secret-file: a identidade por header nunca vale sozinha"
 
 #: tools/kg_mcp.py
 msgid "--identity-header, --secret-env and --max-concurrent only apply with --http"
@@ -674,8 +935,8 @@ msgid "an external gate, after the contract, on every write and removal: the com
 msgstr "um gate externo, depois do contrato, em toda gravação e remoção: o comando (sem shell) recebe o texto no stdin e devolve um kg-ssot.verdict/1; é por ele que quem adota liga o próprio gate"
 
 #: tools/kg_mcp.py
-msgid "behind-proxy profile (HTTP only): the identity of each request comes from this header (an email, e.g. X-User-Email); each identity writes in its own area under --root and signs the writes. Requires --secret-env"
-msgstr "perfil atrás de proxy (só HTTP): a identidade de cada requisição vem deste header (um e-mail, ex.: X-User-Email); cada identidade grava na própria área sob --root e assina as gravações. Exige --secret-env"
+msgid "behind-proxy profile (HTTP only): the identity of each request comes from this header (an email, e.g. X-User-Email); each identity writes in its own area under --root and signs the writes. Requires --secret-env or --secret-file"
+msgstr "perfil atrás de proxy (só HTTP): a identidade de cada requisição vem deste header (um e-mail, ex.: X-User-Email); cada identidade grava na própria área sob --root e assina as gravações. Exige --secret-env ou --secret-file"
 
 #: tools/kg_mcp.py
 msgid "empty root: name the directory of the areas"
@@ -882,6 +1143,16 @@ msgid ""
 "  kg_migrate.py keys [--apply] [--json] [--root DIR] [--exclude GLOB] [--no-default-excludes] [graph.kg.yaml ...]\n"
 "  kg_migrate.py nest --map MAP.yaml [--apply] [--json] [--root DIR] [--exclude GLOB] [--no-default-excludes] [graph.kg.yaml ...]\n"
 "  kg_migrate.py methods plan|apply [--json] [--confirmed-out FILE.tsv] [--manifest-out FILE.tsv] [--root DIR] [--exclude GLOB] [--no-default-excludes] [graph.kg.yaml ...]\n"
+"  kg_migrate.py dates plan|apply [--json] [--root DIR] [--exclude GLOB] [--no-default-excludes] [graph.kg.yaml ...]\n"
+"  kg_migrate.py format --to json [--apply] [--json] [--root DIR] [--repo-name NAME] graph.kg.yaml ...\n"
+"\n"
+"format turns each graph given into a .kg.json through the contract's parse (the round trip through the reader must\n"
+"give the same document; NaN, infinity or a lone surrogate is refused) and rewrites, by text, every string of a\n"
+"tracked graph that starts with the old path (external_edges, trace, verified_against, provenance.source): the path\n"
+"alone, or followed by # or :, also as <repo>:<path> with this repository's name. A path inside prose stays and is counted, and the files outside the graphs that mention\n"
+"it are listed. Each file touched goes through the gate with the corpus before and after, and may not gain a MUST code\n"
+"or a SHOULD warning; a graph whose citer cannot be rewritten, or that would fail, is refused. With --apply, the\n"
+"citers are written, the .kg.json is written and the .kg.yaml leaves (git keeps it).\n"
 "\n"
 "methods swaps the Portuguese alias of the provenance.method class (medição, leitura, juízes, derivado, testemunho)\n"
 "for the canonical English one (measurement, reading, judges, derived, testimony), by text: only the class changes,\n"
@@ -890,6 +1161,16 @@ msgid ""
 "and a node in flow style, an anchored method or a block scalar goes to the reviewer. apply writes under the same\n"
 "checks as keys and counts the SHOULD warnings that fall; --confirmed-out writes the confirmed nodes touched.\n"
 "apply --manifest-out writes the receipt of each swap written: graph, id, and the method before and after.\n"
+"\n"
+"dates (4.69) puts double quotes around each unquoted ISO date (YYYY-MM-DD, with or without a time) in a date place\n"
+"of the contract: the key where the MUST or SHOULD schema defines a date, matched by its path (meta.baseline,\n"
+"node verified_at, the window of x_measurement...), never by the name alone; YYYY and YYYY-MM only where the schema\n"
+"takes a partial date (valid_from). By text: only the value changes, and comments, indentation and the rest of the\n"
+"line stay. A date in flow style, with an anchor or an alias, a block scalar, a value of a date place that is not a\n"
+"date, and an unquoted date outside a date place (an x_ field of the adopter, an edge) or used as a key go to the\n"
+"reviewer, listed and never edited. apply\n"
+"writes under the same checks as methods, counts the SHOULD warnings that fall and the files with\n"
+"yaml.unquoted-date before and after; running it again writes nothing.\n"
 "\n"
 "nest (4.21.0) moves the adopter's own x_ keys into a canonical node profile (x_mirror, x_doc_cycle, x_questionnaire),\n"
 "by text, as the map says (spec/kg-migrate-nest.schema.json): each profile field comes from a constant, from an x_ key\n"
@@ -932,6 +1213,16 @@ msgstr ""
 "  kg_migrate.py keys [--apply] [--json] [--root DIR] [--exclude GLOB] [--no-default-excludes] [grafo.kg.yaml ...]\n"
 "  kg_migrate.py nest --map MAPA.yaml [--apply] [--json] [--root DIR] [--exclude GLOB] [--no-default-excludes] [grafo.kg.yaml ...]\n"
 "  kg_migrate.py methods plan|apply [--json] [--confirmed-out ARQ.tsv] [--manifest-out ARQ.tsv] [--root DIR] [--exclude GLOB] [--no-default-excludes] [grafo.kg.yaml ...]\n"
+"  kg_migrate.py dates plan|apply [--json] [--root DIR] [--exclude GLOB] [--no-default-excludes] [grafo.kg.yaml ...]\n"
+"  kg_migrate.py format --to json [--apply] [--json] [--root DIR] [--repo-name NOME] grafo.kg.yaml ...\n"
+"\n"
+"format transforma cada grafo dado num .kg.json pelo parse do contrato (a ida e volta pelo leitor tem de dar o mesmo\n"
+"documento; NaN, infinito ou surrogate solto é recusado) e reescreve, pelo texto, toda string de um grafo rastreado\n"
+"que começa pelo caminho antigo (external_edges, trace, verified_against, provenance.source): o caminho sozinho, ou\n"
+"seguido de # ou de :, também como <repo>:<caminho> com o nome deste repositório. Caminho no meio da prosa fica e é\n"
+"contado, e os arquivos fora dos grafos que o mencionam são listados. Cada arquivo tocado passa pelo gate com o corpus\n"
+"antes e depois, e não pode ganhar código MUST nem aviso SHOULD; o grafo cujo citador não se reescreve, ou que\n"
+"reprovaria, é recusado. Com --apply, os citadores são gravados, o .kg.json é gravado e o .kg.yaml sai (o git o guarda).\n"
 "\n"
 "methods troca o apelido em português da classe de provenance.method (medição, leitura, juízes, derivado, testemunho)\n"
 "pela canônica em inglês (measurement, reading, judges, derived, testimony), pelo texto: só a classe muda, o detalhe\n"
@@ -940,6 +1231,16 @@ msgstr ""
 "o method com âncora e o escalar em bloco vão para quem revisa. O apply grava sob as mesmas conferências do keys e\n"
 "conta os avisos SHOULD que caem; --confirmed-out grava os nós confirmed tocados.\n"
 "apply --manifest-out grava o recibo de cada troca gravada: grafo, id e o method de antes e o de depois.\n"
+"\n"
+"dates (4.69) põe aspas duplas em cada data ISO sem aspas (AAAA-MM-DD, com ou sem hora) num lugar de data do\n"
+"contrato: a chave onde o schema MUST ou SHOULD define uma data, casada pelo caminho (meta.baseline, verified_at do\n"
+"nó, a janela do x_measurement...), nunca só pelo nome; AAAA e AAAA-MM só onde o schema aceita data parcial\n"
+"(valid_from). Pelo texto: só o valor muda, e o comentário, a indentação e o resto da linha ficam. A data em estilo\n"
+"de fluxo, com âncora ou alias, o escalar de bloco, o valor de lugar de data que não é data e a data sem aspas fora\n"
+"de um lugar de data (um campo x_ do adotante, uma aresta) ou usada como chave vão ao revisor, listados e nunca\n"
+"editados. O apply grava sob as mesmas conferências do\n"
+"methods, conta os avisos SHOULD que caem e os arquivos com yaml.unquoted-date antes e depois; rodá-lo de novo não\n"
+"grava nada.\n"
 "\n"
 "nest (4.21.0) leva as chaves x_ próprias do adotante para um perfil canônico de nó (x_mirror, x_doc_cycle,\n"
 "x_questionnaire), pelo texto, como o mapa diz (spec/kg-migrate-nest.schema.json): cada campo do perfil vem de uma\n"
@@ -2014,8 +2315,8 @@ msgid "{root} has no .git (use init=True to create it)"
 msgstr "{root} não tem .git (use init=True para criar)"
 
 #: tools/kg_validate.py
-msgid " (today)"
-msgstr " (hoje)"
+msgid " (on the date)"
+msgstr " (na data)"
 
 #: tools/kg_validate.py
 msgid " ({n} days late)"
@@ -2146,78 +2447,6 @@ msgid "Missing required field \"{field}\" {scope}."
 msgstr "Falta o campo obrigatório «{field}» {scope}."
 
 #: tools/kg_validate.py
-msgid ""
-"NEUTRAL reference reader of the .kg.yaml: validates graphs against a JSON Schema.\n"
-"\n"
-"It depends only on Python 3, PyYAML, and jsonschema, and on no agent harness. It is also the instrument of the\n"
-"measurement that gave rise to the contract (the \"spike\", options --spike and --json).\n"
-"\n"
-"Layers measured per file:\n"
-"  1. parse     — valid YAML, a single document, the root is a map;\n"
-"  2. schema    — the canonical JSON (dates in ISO, keys as strings) meets the schema;\n"
-"  3. integrity — unique ids, edges with no orphan end, and no node of degree 0 (what JSON Schema cannot reach).\n"
-"\n"
-"Human output: per file, the verdict and the codes, in the SAME vocabulary as the gate (kg_gate.py) and the\n"
-"conformance suite (parse.*, form.*, integrity.*, yaml.*), with the occurrence count:\n"
-"  FAIL <file>   MUST  form.required.node.provenance ×33 · yaml.forbidden-key-on ×7\n"
-"                SHOULD form.required.node.verified_at ×33\n"
-"  PASS <file>   (SHOULD only warns, it does not fail)\n"
-"Without --schema, the contract is the current one and the warnings come from its SHOULD schema. With --schema S, the\n"
-"SHOULD schema is --should-schema, or the sibling S.should.schema.json when it exists, or none.\n"
-"\n"
-"A .kg.json (the same data model in JSON) is read by the JSON parser in the contract profile (RFC 8259 and I-JSON): a\n"
-"*.json file is read as JSON, and '-' follows --stdin-format yaml|json.\n"
-"\n"
-"--corpus DIR enables the check of the external end of external_edges against the graphs under DIR.\n"
-"--due YYYY-MM-DD replaces the verdict with the due report: nodes whose verified_at plus the reverify_every cadence\n"
-"has passed on the date, nodes with a cadence and no stamp, and nodes with only reverify_on. It never changes the\n"
-"verdict: rc is 0, or 2 on broken input. With --format json, the report uses the kg-ssot.due/1 format.\n"
-"--where adds, per file, one line per occurrence with the node or edge.\n"
-"--spike replaces the human output and the rc with those of the spike; --json OUT ALWAYS writes the frozen spike format.\n"
-"\n"
-"rc: 0 every file passes the MUST · 1 some file fails · 2 broken input (unreadable schema or file, failing git show).\n"
-"\n"
-"Usage:\n"
-"  kg_validate.py [--schema S [--should-schema S2]] [--stdin-format yaml|json] FILE...\n"
-"  kg_validate.py --schema S --git REPO --rev SHA --list LISTFILE [--json OUT] [--spike]\n"
-"  kg_validate.py --due YYYY-MM-DD [--format json] FILE...\n"
-msgstr ""
-"Leitor de referência NEUTRO do .kg.yaml: valida grafos contra um JSON Schema.\n"
-"\n"
-"Depende só de Python 3, PyYAML e jsonschema, e não depende de nenhum harness de agente. Também é o instrumento\n"
-"da medição que deu origem ao contrato (o \"spike\", opções --spike e --json).\n"
-"\n"
-"Camadas medidas por arquivo:\n"
-"  1. parse     — YAML válido, um documento só, raiz é mapa;\n"
-"  2. schema    — o JSON canônico (datas em ISO, chaves em string) cumpre o schema;\n"
-"  3. integrity — ids únicos, arestas sem ponta órfã e nenhum nó de grau 0 (o que JSON Schema não alcança).\n"
-"\n"
-"Saída humana: por arquivo, o veredito e os códigos com o MESMO vocabulário do gate (kg_gate.py) e da suíte\n"
-"(parse.*, form.*, integrity.*, yaml.*), com a contagem de ocorrências:\n"
-"  REPROVA <arquivo>   MUST  form.required.node.provenance ×33 · yaml.forbidden-key-on ×7\n"
-"                      SHOULD form.required.node.verified_at ×33\n"
-"  PASSA   <arquivo>   (SHOULD só avisa, não reprova)\n"
-"Sem --schema, o contrato é o vigente e os avisos são do SHOULD dele. Com --schema S, o SHOULD é --should-schema,\n"
-"ou o vizinho S.should.schema.json quando existe, ou nenhum.\n"
-"\n"
-"O .kg.json (o mesmo modelo de dados em JSON) é lido pelo parser JSON no perfil do contrato (RFC 8259 e I-JSON): um\n"
-"arquivo *.json é lido como JSON, e '-' segue --stdin-format yaml|json.\n"
-"\n"
-"--corpus DIR liga a conferência da ponta externa das external_edges contra os grafos sob DIR.\n"
-"--due AAAA-MM-DD troca o veredito pelo relatório de vencimento: o nó cujo verified_at somado à cadência\n"
-"reverify_every já passou na data, o que tem cadência e não tem carimbo, e o que só tem reverify_on. Nunca muda o\n"
-"veredito: o rc é 0, ou 2 com entrada quebrada. Com --format json, o relatório sai no formato kg-ssot.due/1.\n"
-"--where acrescenta, por arquivo, uma linha por ocorrência com o nó ou a aresta.\n"
-"--spike troca a saída humana e o rc pelos do spike; --json OUT grava SEMPRE o formato do spike, congelado.\n"
-"\n"
-"rc: 0 todo arquivo passa no MUST · 1 algum reprova · 2 entrada quebrada (schema ou arquivo ilegível, git show que falha).\n"
-"\n"
-"Uso:\n"
-"  kg_validate.py [--schema S [--should-schema S2]] [--stdin-format yaml|json] FILE...\n"
-"  kg_validate.py --schema S --git REPO --rev SHA --list LISTFILE [--json OUT] [--spike]\n"
-"  kg_validate.py --due AAAA-MM-DD [--format json] FILE...\n"
-
-#: tools/kg_validate.py
 msgid "UNREADABLE"
 msgstr "NÃO LIDO"
 
@@ -2335,7 +2564,7 @@ msgstr "SEM CARIMBO"
 
 #: tools/kg_validate.py
 msgid "Use the form '<class>: <detail>', with class measurement, reading, judges, derived, or testimony."
-msgstr "Use a forma '<classe>: <detalhe>', com classe measurement, reading, judges, derived ou testimony (o apelido em português, medição, leitura, juízes, derivado ou testemunho, ainda passa, com aviso, até o v5)."
+msgstr "Use a forma '<classe>: <detalhe>', com classe measurement, reading, judges, derived ou testimony (o apelido em português, medição, leitura, juízes, derivado ou testemunho, ainda passa, com aviso)."
 
 #: tools/kg_validate.py
 msgid "Value differs from the required one in \"{field}\" {scope}."
@@ -2466,8 +2695,8 @@ msgid "· {n} file(s) with external_edges: the external end was NOT verified (ru
 msgstr "· {n} arquivo(s) com external_edges: a ponta externa NÃO foi conferida (rode com --corpus <raiz do repo>)"
 
 #: tools/kg_validate.py
-msgid "x_term is the vocabulary profile (v4.11): pref is required; each item of labels needs literal, kind (alt or hidden), and source, and a label with reverify_every needs verified_at."
-msgstr "x_term é o perfil de vocabulário (v4.11): pref é obrigatório; cada item de labels precisa de literal, kind (alt ou hidden) e source, e o rótulo com reverify_every precisa de verified_at."
+msgid "x_term is the vocabulary profile (v4.11): pref is required; each item of labels needs literal, kind (alt or hidden), and source, and a label with reverify_every needs verified_at; scope.level is domain, case (with case), or condition (v4.27), and only condition takes when, a list that is not empty of {field, equals} that must all hold, with equals as quoted text (the issuing body is field: issuer)."
+msgstr "x_term é o perfil de vocabulário (v4.11): pref é obrigatório; cada item de labels precisa de literal, kind (alt ou hidden) e source, e o rótulo com reverify_every precisa de verified_at; scope.level é domain, case (com case) ou condition (v4.27), e só o condition leva when, uma lista não vazia de {field, equals} que têm de valer todas, com equals como texto entre aspas (o órgão emissor é field: issuer)."
 
 #: tools/kg_validate.py
 msgid "x_mirror copies a record of another system (v4.11): system, ref, state, and synced_at are required; resync_every is the cadence that the due report checks."
@@ -2548,10 +2777,10 @@ msgstr "Forma aceita e em retirada em «{field}» {scope}."
 #: tools/kg_validate.py
 msgid ""
 "Write the class in English: measurement, reading, judges, derived, or testimony (v4.21). The Portuguese alias still "
-"passes and leaves in v5."
+"passes; the strict-1 profile fails it on a touched node."
 msgstr ""
 "Escreva a classe em inglês: measurement, reading, judges, derived ou testimony (v4.21). O apelido em português ainda "
-"passa e sai no v5."
+"passa; o perfil strict-1 o reprova no nó tocado."
 
 #: tools/kg_validate.py
 msgid "If the criterion changed, register an amendment (a new node with amends and reason) instead of editing it in place; if not, write the sha256 that kg_criterion.py digest prints."
@@ -3698,6 +3927,54 @@ msgstr "· {url} lido da árvore de trabalho: o commit da URL não está naquela
 msgid "· {page} declares projection_of but cites no id between backticks: nothing was checked"
 msgstr "· {page} declara projection_of mas não cita id entre crases: nada foi conferido"
 
+#: tools/kg_trace.py
+msgid "· {page}  kg: cites no id between backticks: nothing was checked (a warning)"
+msgstr "· {page}  kg: não cita id entre crases: nada foi conferido (aviso)"
+
+#: tools/kg_trace.py
+msgid "· {page}  `{id}` is in a graph that its kg: does not list: {graphs} (a warning)"
+msgstr "· {page}  `{id}` está num grafo que o kg: dela não lista: {graphs} (aviso)"
+
+#: tools/kg_trace.py
+msgid "· on the kg: page(s), warnings only: {uncited} cite no id, {elsewhere} id(s) elsewhere, {outside} in another repository not read (--with), {missing} missing, {superseded} superseded or refuted"
+msgstr "· nas página(s) do kg:, só avisos: {uncited} sem id citado, {elsewhere} id(s) em outro grafo, {outside} em outro repositório não lido (--with), {missing} faltando, {superseded} superado(s) ou refutado(s)"
+
+#: tools/kg_trace.py
+msgid "· {page}  `{id}` is {status} in a graph of its kg: the page rests on what the graph replaced or overturned (a warning)"
+msgstr "· {page}  `{id}` está {status} num grafo do kg: dela: a página se apoia no que o grafo trocou ou derrubou (aviso)"
+
+#: tools/kg_trace.py
+msgid "· {page}  kg: {kg} names no graph that reads: the page is not checked against it"
+msgstr "· {page}  kg: {kg} não nomeia um grafo que se lê: a página não é conferida contra ele"
+
+#: tools/kg_trace.py
+msgid "· {page}  `{id}` is in no graph of its kg: (a warning: only projection_of fails)"
+msgstr "· {page}  `{id}` não está em nenhum grafo do kg: dela (aviso: só o projection_of reprova)"
+
+#: tools/kg_trace.py
+msgid "· {page}  kg: names {graphs}, which projection_of does not list: projection_of rules"
+msgstr "· {page}  o kg: nomeia {graphs}, que o projection_of não lista: vale o projection_of"
+
+#: tools/kg_trace.py
+msgid "· {count} of those page(s) declare the projection by kg: only: there, nothing fails"
+msgstr "· {count} dessa(s) página(s) declara(m) a projeção só pelo kg: — ali nada reprova"
+
+#: tools/kg_trace.py
+msgid "· {page}  kg: page not checked: {reason}"
+msgstr "· {page}  página do kg: não conferida: {reason}"
+
+#: tools/kg_trace.py
+msgid "the front matter does not read ({error})"
+msgstr "o frontmatter não se lê ({error})"
+
+#: tools/kg_trace.py
+msgid "the page is not UTF-8"
+msgstr "a página não é UTF-8"
+
+#: tools/kg_trace.py
+msgid "projection_ignore is a list of text, and projection_faithful is true or false"
+msgstr "o projection_ignore é uma lista de texto, e o projection_faithful é true ou false"
+
 #: tools/kg_query.py
 msgid "  (the node is a {kind}, not a decision)"
 msgstr "  (o nó é um {kind}, não uma decisão)"
@@ -4031,12 +4308,12 @@ msgid "--has and --missing ask for opposite things about {fields}: no node has a
 msgstr "--has e --missing pedem o oposto sobre {fields}: nenhum nó tem e não tem um campo"
 
 #: tools/kg_query.py
-msgid "--where {item}: the degree is a count: use = and a whole number (degree.in.SUPPORTS=0)"
-msgstr "--where {item}: o grau é uma contagem: use = e um número inteiro (degree.in.SUPPORTS=0)"
+msgid "--where {item}: the degree is a count: use =, >, >=, < or <= and a whole number (degree.in.SUPPORTS=0)"
+msgstr "--where {item}: o grau é uma contagem: use =, >, >=, < ou <= e um número inteiro (degree.in.SUPPORTS=0)"
 
 #: tools/kg_query.py
-msgid "--where {item}: the key is owner, an x_* field (x_raci.responsible), provenance.<key> or degree.in, degree.out or degree.total, with an optional edge type"
-msgstr "--where {item}: a chave é owner, um campo x_* (x_raci.responsible), provenance.<chave> ou degree.in, degree.out ou degree.total, com o tipo de aresta opcional"
+msgid "--where {item}: the key is owner, trace, impact, confidence, label.length, an x_* field (x_raci.responsible), provenance.<key> or degree.in, degree.out or degree.total, with an optional edge type"
+msgstr "--where {item}: a chave é owner, trace, impact, confidence, label.length, um campo x_* (x_raci.responsible), provenance.<chave> ou degree.in, degree.out ou degree.total, com o tipo de aresta opcional"
 
 #: tools/kg_query.py
 msgid "Query a corpus of .kg.yaml and .kg.json graphs without judging them: list and filter nodes or edges, count them by group, walk the neighborhood, follow transmission chains and decisions, and find what is due."
@@ -4063,8 +4340,8 @@ msgid "only the nodes that lack the field, or have it as null (repeatable, up to
 msgstr "só os nós a que falta o campo, ou que o têm como null (repetível, até 10)"
 
 #: tools/kg_query.py
-msgid "only the nodes where the key has the value (repeatable, all of them): owner, an x_* field, with a dot for a nested key (x_raci.responsible), provenance.<key>, or the degree derived from the internal edges of its own graph (degree.in, degree.out, degree.total, degree.in.SUPPORTS=0 for no internal edge of a type); KEY^=VALUE starts with and KEY*=VALUE contains, case-sensitive, text only; with --revisit, its decisions"
-msgstr "só os nós em que a chave tem o valor (repetível, todas valendo): owner, um campo x_*, com ponto para uma chave aninhada (x_raci.responsible), provenance.<chave>, ou o grau derivado das arestas internas do próprio grafo (degree.in, degree.out, degree.total, degree.in.SUPPORTS=0 para nenhuma aresta interna de um tipo); CHAVE^=VALOR começa com e CHAVE*=VALOR contém, distinguindo maiúsculas, só em texto; com --revisit, as decisões dele"
+msgid "only the nodes where the key has the value (repeatable, all of them): owner, an x_* field, with a dot for a nested key (x_raci.responsible), provenance.<key>, or the degree derived from the internal edges of its own graph (degree.in, degree.out, degree.total, degree.in.SUPPORTS=0 for no internal edge of a type), and the core fields trace, impact, confidence and label.length (the label's length); KEY^=VALUE starts with and KEY*=VALUE contains, case-sensitive, text only; KEY>N, KEY>=N, KEY<N and KEY<=N compare numbers (impact>=4, label.length>280); with --revisit, its decisions"
+msgstr "só os nós em que a chave tem o valor (repetível, todas valendo): owner, um campo x_*, com ponto para uma chave aninhada (x_raci.responsible), provenance.<chave>, ou o grau derivado das arestas internas do próprio grafo (degree.in, degree.out, degree.total, degree.in.SUPPORTS=0 para nenhuma aresta interna de um tipo), e os campos do núcleo trace, impact, confidence e label.length (o comprimento do label); CHAVE^=VALOR começa com e CHAVE*=VALOR contém, distinguindo maiúsculas, só em texto; CHAVE>N, CHAVE>=N, CHAVE<N e CHAVE<=N comparam números (impact>=4, label.length>280); com --revisit, as decisões dele"
 
 #: tools/kg_query.py
 msgid "the batch stopped at {n} paths: ask this id in a smaller batch"
@@ -4119,8 +4396,8 @@ msgid "· {done} of {n} chain(s) projected"
 msgstr "· {done} de {n} cadeia(s) projetada(s)"
 
 #: tools/kg_query.py
-msgid "--where {item}: {char} is not an operator: write KEY=VALUE, KEY^=VALUE or KEY*=VALUE"
-msgstr "--where {item}: {char} não é um operador: escreva CHAVE=VALOR, CHAVE^=VALOR ou CHAVE*=VALOR"
+msgid "--where {item}: {char} is not an operator: write KEY=VALUE, KEY^=VALUE, KEY*=VALUE or a number comparison, KEY>N, KEY>=N, KEY<N or KEY<=N"
+msgstr "--where {item}: {char} não é um operador: escreva CHAVE=VALOR, CHAVE^=VALOR, CHAVE*=VALOR ou uma comparação de números, CHAVE>N, CHAVE>=N, CHAVE<N ou CHAVE<=N"
 
 #: tools/kg_query.py
 msgid "--where {field}: the edge type {type} does not exist in the internal edges of the corpus, and --revisit has no way to warn"
@@ -4357,6 +4634,10 @@ msgid "attestation of {tag}: could not download {name} from {repo} (releases bef
 msgstr "atestação de {tag}: não deu para baixar {name} de {repo} (as releases antes da 4.47.0 não têm): {error}"
 
 #: tools/kg_vendor.py
+msgid "attestation of {tag} was not checked: the Sigstore verifier of gh did not start (it could not write its TUF cache), so this says nothing about the release; set XDG_CACHE_HOME to a writable folder and run again: {error}"
+msgstr "a atestação de {tag} não foi conferida: o verificador do Sigstore do gh não subiu (não conseguiu gravar o cache TUF), então isto não diz nada sobre a release; defina XDG_CACHE_HOME para uma pasta gravável e rode de novo: {error}"
+
+#: tools/kg_vendor.py
 msgid "attestation of {tag} did not verify in {repo}: {error}"
 msgstr "a atestação de {tag} não verificou em {repo}: {error}"
 
@@ -4405,8 +4686,8 @@ msgid "stamp in {dest}: attestation is malformed (--no-verify-attestation replac
 msgstr "carimbo em {dest}: attestation fora da forma (--no-verify-attestation o substitui)"
 
 #: tools/kg_gate.py
-msgid "another mode: fails only when a node touched since the common ancestor of BASE and HEAD carries integrity.bare-decision or integrity.superseded-without-successor"
-msgstr "outro modo: reprova só se um nó tocado desde o ancestral comum de BASE e HEAD carrega integrity.bare-decision ou integrity.superseded-without-successor"
+msgid "another mode: fails only when a node touched since the common ancestor of BASE and HEAD carries integrity.bare-decision, integrity.superseded-without-successor or integrity.valid-from-status-conflict (v4.28)"
+msgstr "outro modo: reprova só se um nó tocado desde o ancestral comum de BASE e HEAD carrega integrity.bare-decision, integrity.superseded-without-successor ou integrity.valid-from-status-conflict (v4.28)"
 
 #: tools/kg_gate.py
 msgid "if this is a shallow clone, it needs the history (fetch-depth: 0)"
@@ -4451,3 +4732,1748 @@ msgstr "--area-policy só vale com --identity-header"
 #: tools/kg_mcp.py
 msgid "--area-policy did not load: {error}"
 msgstr "--area-policy não carregou: {error}"
+
+#: tools/kg_gate.py
+msgid "--private-repos {path} cannot be read ({error})"
+msgstr "--private-repos {path} não se lê ({error})"
+
+#: tools/kg_gate.py
+msgid "--private-repos {path} has no pattern: an empty list checks nothing"
+msgstr "--private-repos {path} não tem nenhum padrão: uma lista vazia não confere nada"
+
+#: tools/kg_gate.py
+msgid "GATE BROKEN  --private-repos does not go with --update (the check is not part of the baseline)"
+msgstr "GATE QUEBRADO  --private-repos não combina com --update (a conferência não faz parte da linha de base)"
+
+#: tools/kg_gate.py
+msgid "fails (rc 1) when a text value of a measured graph cites a private repository without the private-cite: marker; FILE lists one pattern per line (a URL prefix, owner/repo, or repo@; a line starting with # is a comment), and a hit names graph, node and field, never the pattern"
+msgstr "reprova (rc 1) quando um valor de texto de um grafo medido cita um repositório privado sem o marcador private-cite:; ARQ lista um padrão por linha (o prefixo de URL, owner/repo ou repo@; a linha que começa por # é um comentário), e o achado nomeia grafo, nó e campo, nunca o padrão"
+
+#: tools/kg_gate.py
+msgid "· --private-repos: {patterns} pattern(s) in {graphs} graph(s): {hits} field(s) cite a private repository without the marker"
+msgstr "· --private-repos: {patterns} padrão(ões) em {graphs} grafo(s): {hits} campo(s) citam um repositório privado sem o marcador"
+
+#: tools/kg_gate.py
+msgid "· --sources: {n} source(s) as private-cite: (a node in a private repository, declared not checkable): not read, not missing"
+msgstr "· --sources: {n} fonte(s) como private-cite: (um nó num repositório privado, declarado não conferível): não lidas, não ausentes"
+
+#: tools/kg_gate.py
+msgid "✗ private repository cited without the private-cite: marker: {graph}#{where} {field} (pattern on line {lines} of --private-repos)"
+msgstr "✗ repositório privado citado sem o marcador private-cite:: {graph}#{where} {field} (padrão na linha {lines} do --private-repos)"
+
+#: tools/kg_trace.py
+msgid "private-cite-id takes no argument"
+msgstr "private-cite-id não leva argumento"
+
+#: tools/kg_trace.py
+msgid "· {sources} provenance.source and {traces} trace as private-cite: (a node in a private repository, declared not checkable): never read, never missing"
+msgstr "· {sources} provenance.source e {traces} trace como private-cite: (um nó num repositório privado, declarado não conferível): nunca lidos, nunca ausentes"
+
+#: tools/kg_validate.py
+msgid "Write the marker as private-cite: followed by a random id of 22 to 43 base64url characters (A-Z, a-z, 0-9, - and _), one per citation, such as the output of kg_trace.py private-cite-id (v4.22). The repository, commit, and path go in the resolution table of the private repository, never in the graph."
+msgstr "Escreva o marcador como private-cite: seguido de um id aleatório de 22 a 43 caracteres base64url (A-Z, a-z, 0-9, - e _), um por citação, como a saída do kg_trace.py private-cite-id (v4.22). O repositório, o commit e o caminho vão na tabela de resolução do repositório privado, nunca no grafo."
+
+#: tools/kg_gate.py
+msgid "--private-repos {path}: the pattern on line {line} has a space or a #; a comment only starts at the beginning of a line"
+msgstr "--private-repos {path}: o padrão da linha {line} tem espaço ou #; o comentário só começa no início da linha"
+
+#: tools/kg_gate.py
+msgid "--private-repos {path}: the pattern on line {line} has an invisible format character (Unicode category Cf)"
+msgstr "--private-repos {path}: o padrão da linha {line} tem um caractere de formatação invisível (categoria Cf do Unicode)"
+
+#: tools/kg_gate.py
+msgid "--area-policy {path} cannot be read ({error})"
+msgstr "--area-policy {path} não pode ser lido ({error})"
+
+#: tools/kg_gate.py
+msgid ""
+"--area-policy {path} has no levels: the order of the levels comes from the policy, and without it the floor cannot be judged"
+msgstr ""
+"--area-policy {path} não tem levels: a ordem dos níveis vem da política, e sem ela o piso não pode ser julgado"
+
+#: tools/kg_gate.py
+msgid "--area-policy {path} is not a valid policy: {error}"
+msgstr "--area-policy {path} não é uma política válida: {error}"
+
+#: tools/kg_gate.py
+msgid "--classification-floor {level} is not one of the levels of {path} ({levels})"
+msgstr "--classification-floor {level} não é um dos levels de {path} ({levels})"
+
+#: tools/kg_validate.py
+msgid "; the hold lapsed on {date}"
+msgstr "; a suspensão caducou em {date}"
+
+#: tools/kg_validate.py
+msgid "CONFLICT"
+msgstr "CONFLITO"
+
+#: tools/kg_validate.py
+msgid "DISPOSAL DUE"
+msgstr "EXPURGO VENCIDO"
+
+#: tools/kg_validate.py
+msgid "DISPOSAL HELD"
+msgstr "EXPURGO SUSPENSO"
+
+#: tools/kg_gate.py
+msgid ""
+"GATE BROKEN  --classification-floor and --area-policy go together (the order of the levels comes from the policy)"
+msgstr ""
+"GATE QUEBRADO  --classification-floor e --area-policy vão juntos (a ordem dos níveis vem da política)"
+
+#: tools/kg_gate.py
+msgid ""
+"GATE BROKEN  --classification-floor does not go with --update (the check is not part of the baseline)"
+msgstr ""
+"GATE QUEBRADO  --classification-floor não combina com --update (a conferência não faz parte da linha de base)"
+
+#: tools/kg_validate.py
+msgid "dispose by {date}, basis: {basis}"
+msgstr "descartar até {date}, base: {basis}"
+
+#: tools/kg_validate.py
+msgid "dispose by {date}, held until {until}: {reason}"
+msgstr "descartar até {date}, suspenso até {until}: {reason}"
+
+#: tools/kg_gate.py
+msgid ""
+"fails (rc 1) when a tracked .kg.yaml or .kg.json (with --touched, a changed one) has its meta.x_classification at LEVEL or above, in the order of levels in the kg-mcp policy given by --area-policy; the default excludes do not apply, only --exclude; a graph without the key has the policy's default_level; contract v4.23"
+msgstr ""
+"reprova (rc 1) quando um .kg.yaml ou .kg.json rastreado (com --touched, um alterado) tem o meta.x_classification em NÍVEL ou acima, pela ordem de levels da política do kg-mcp dada por --area-policy; os excludes padrão não valem, só o --exclude; o grafo sem a chave tem o default_level da política; contrato v4.23"
+
+#: tools/kg_validate.py
+msgid "not declared"
+msgstr "não declarada"
+
+#: tools/kg_validate.py
+msgid ""
+"retain_for {retain_for} in a graph with x_dispose_by {dispose_by}: the owner decides, the report does not compute which one prevails"
+msgstr ""
+"retain_for {retain_for} num grafo com x_dispose_by {dispose_by}: o dono decide, o relatório não calcula qual prevalece"
+
+#: tools/kg_gate.py
+msgid ""
+"the kg-mcp policy file whose levels order the --classification-floor and the --classification-cites; a missing, unreadable or invalid policy, a policy without levels, or a level it does not have is broken input (rc 2)"
+msgstr ""
+"o arquivo de política do kg-mcp cujo levels ordena o --classification-floor e o --classification-cites; a política ausente, ilegível ou inválida, a política sem levels, ou o nível que ela não tem é entrada quebrada (rc 2)"
+
+#: tools/kg_validate.py
+msgid ""
+"x_dispose_basis belongs in meta (v4.23), next to x_dispose_by: the unit of disposal is the graph, not the node."
+msgstr ""
+"x_dispose_basis fica no meta (v4.23), ao lado do x_dispose_by: a unidade do descarte é o grafo, não o nó."
+
+#: tools/kg_validate.py
+msgid ""
+"x_dispose_basis is the basis of the disposal deadline (v4.23): text that is not empty, such as the law, the contract, or the decision."
+msgstr ""
+"x_dispose_basis é a base do prazo de expurgo (v4.23): um texto não vazio, como a lei, o contrato ou a decisão."
+
+#: tools/kg_validate.py
+msgid ""
+"x_dispose_by belongs in meta (v4.23): the unit of disposal is the graph, not the node. Move the node to a graph of its own and declare the deadline in that graph's meta."
+msgstr ""
+"x_dispose_by fica no meta (v4.23): a unidade do descarte é o grafo, não o nó. Mova o nó para um grafo próprio e declare o prazo no meta desse grafo."
+
+#: tools/kg_validate.py
+msgid ""
+"x_dispose_by is the date by which the whole graph is to be disposed of (v4.23): a calendar date YYYY-MM-DD in quotes. Only its form is judged; the date coming due opens the disposal procedure, listed by kg_validate.py --due, and no tool deletes anything."
+msgstr ""
+"x_dispose_by é a data até a qual o grafo inteiro deve ser descartado (v4.23): uma data do calendário AAAA-MM-DD entre aspas. Só a forma é julgada; o vencimento abre o procedimento de descarte, listado pelo kg_validate.py --due, e nenhuma ferramenta apaga nada."
+
+#: tools/kg_validate.py
+msgid ""
+"x_hold belongs in meta (v4.23), next to x_dispose_by: the unit of disposal is the graph, not the node."
+msgstr "x_hold fica no meta (v4.23), ao lado do x_dispose_by: a unidade do descarte é o grafo, não o nó."
+
+#: tools/kg_validate.py
+msgid ""
+"x_hold suspends the disposal (v4.23): a map with reason (text that is not empty) and until (the date YYYY-MM-DD when the suspension lapses)."
+msgstr ""
+"x_hold suspende o descarte (v4.23): um mapa com reason (um texto não vazio) e until (a data AAAA-MM-DD em que a suspensão caduca)."
+
+#: tools/kg_gate.py
+msgid ""
+"· --classification-floor {level}: {checked} graph(s) checked, {hits} at or above the floor or with an unknown level"
+msgstr ""
+"· --classification-floor {level}: {checked} grafo(s) conferido(s), {hits} no piso ou acima, ou com nível desconhecido"
+
+#: tools/kg_validate.py
+msgid ""
+"· disposal: {due} due, {held} held, {malformed} unreadable, {conflict} conflict(s) with retain_for; the date opens the disposal procedure, and no tool deletes anything"
+msgstr ""
+"· expurgo: {due} vencido(s), {held} suspenso(s), {malformed} ilegível(is), {conflict} conflito(s) com retain_for; a data abre o procedimento de descarte, e nenhuma ferramenta apaga nada"
+
+#: tools/kg_gate.py
+msgid ""
+"✗ classification floor: {graph} has an unknown level (it is not UTF-8, it does not parse, its meta is not a map, or its x_classification is not one of the levels)"
+msgstr ""
+"✗ piso de classificação: {graph} tem nível desconhecido (não é UTF-8, não parseia, o meta não é mapa, ou o x_classification não é um dos levels)"
+
+#: tools/kg_gate.py
+msgid "✗ classification floor: {graph} is at {got}, at or above {level}"
+msgstr "✗ piso de classificação: {graph} está em {got}, no nível {level} ou acima"
+
+#: tools/kg_validate.py
+msgid "; x_hold cannot be read (its until is not a YYYY-MM-DD date), so it does not suspend"
+msgstr "; o x_hold não se lê (o until não é uma data AAAA-MM-DD), então não suspende"
+
+#: tools/kg_validate.py
+msgid "DISPOSAL UNREADABLE"
+msgstr "EXPURGO ILEGÍVEL"
+
+#: tools/kg_gate.py
+msgid ""
+"GATE BROKEN  --classification-floor and --area-policy cannot be empty (an empty value would switch the floor off in silence)"
+msgstr ""
+"GATE QUEBRADO  --classification-floor e --area-policy não podem ser vazios (o valor vazio desligaria o piso em silêncio)"
+
+#: tools/kg_validate.py
+msgid "x_dispose_by {value} is not a YYYY-MM-DD date: the deadline is not measured"
+msgstr "x_dispose_by {value} não é uma data AAAA-MM-DD: o prazo não é medido"
+
+#: tools/kg_audit.py
+msgid "{file} does not pass the contract MUST ({codes}): the package would read it wrong; see kg_validate.py {file}"
+msgstr "{file} não passa no MUST do contrato ({codes}): o pacote o leria errado; veja kg_validate.py {file}"
+
+#: tools/kg_gate.py
+msgid ""
+"--area-policy {path} does not have the digest that --area-policy-digest pins: the gate and the server would not read the same policy (kg_policy.py digest FILE prints the digest of a policy, to compare locally)"
+msgstr ""
+"--area-policy {path} não tem o digest que o --area-policy-digest fixa: o gate e o servidor não leriam a mesma política (kg_policy.py digest ARQ imprime o digest de uma política, para comparar localmente)"
+
+#: tools/kg_mcp.py
+msgid "--area-policy-digest only goes with --area-policy"
+msgstr "--area-policy-digest só vale com --area-policy"
+
+#: tools/kg_gate.py tools/kg_mcp.py
+msgid "--area-policy-digest: {error}"
+msgstr "--area-policy-digest: {error}"
+
+#: tools/kg_gate.py
+msgid "GATE BROKEN  --area-policy-digest only goes with --area-policy"
+msgstr "GATE QUEBRADO  --area-policy-digest só vale com --area-policy"
+
+#: tools/kg_policy.py
+msgid ""
+"The kg-mcp area policy: digest FILE prints the sha256 of its normalized form, the value that --area-policy-digest pins in the gate and in the kg-mcp."
+msgstr ""
+"A política de áreas do kg-mcp: digest ARQ imprime o sha256 da forma normalizada dela, o valor que o --area-policy-digest fixa no gate e no kg-mcp."
+
+#: tools/kg_gate.py
+msgid ""
+"only with --area-policy: the digest that the policy must have (kg_policy.py digest FILE), as a value or as @FILE, a committed file that holds it; a policy with another digest, or a malformed value, is broken input (rc 2). Pin the same value in the kg-mcp"
+msgstr ""
+"só com --area-policy: o digest que a política tem de ter (kg_policy.py digest ARQ), como valor ou como @ARQ, um arquivo commitado que o guarda; a política com outro digest, ou um valor malformado, é entrada quebrada (rc 2). Fixe o mesmo valor no kg-mcp"
+
+#: tools/kg_mcp.py
+msgid ""
+"only with --area-policy: the digest that the policy must have (kg_policy.py digest FILE), as a value or as @FILE, read once at startup; with another digest the server does not start, and a policy changed to another digest while it runs closes reading"
+msgstr ""
+"só com --area-policy: o digest que a política tem de ter (kg_policy.py digest ARQ), como valor ou como @ARQ, lido uma vez na partida; com outro digest o servidor não sobe, e a política trocada por outro digest com ele de pé fecha a leitura"
+
+#: tools/kg_policy.py
+msgid "the policy file (JSON)"
+msgstr "o arquivo da política (JSON)"
+
+#: tools/kg_policy.py
+msgid "{path} cannot be read ({error})"
+msgstr "{path} não pode ser lido ({error})"
+
+#: tools/kg_policy.py
+msgid "{path} is not a valid policy: {error}"
+msgstr "{path} não é uma política válida: {error}"
+
+#: tools/kg_gate.py
+msgid ""
+"✗ classification cites: {graph} cannot be read (it is not UTF-8 or it does not parse), so its citations are unknown"
+msgstr ""
+"✗ citação entre níveis: {graph} não pode ser lido (não é UTF-8 ou não parseia), e as citações dele não se sabem"
+
+#: tools/kg_gate.py
+msgid ""
+"✗ classification cites: {graph} cites {target} in {count} place(s) ({fields}), and the level of {unknown} is unknown"
+msgstr ""
+"✗ citação entre níveis: {graph} cita {target} em {count} lugar(es) ({fields}), e o nível de {unknown} é desconhecido"
+
+#: tools/kg_gate.py
+msgid ""
+"✗ classification cites: {graph} ({low}) cites {target} ({high}), a higher level, in {count} place(s) ({fields})"
+msgstr ""
+"✗ citação entre níveis: {graph} ({low}) cita {target} ({high}), um nível maior, em {count} lugar(es) ({fields})"
+
+#: tools/kg_gate.py
+msgid ""
+"· --classification-cites: {checked} graph(s) checked, {pairs} pair(s) of graphs cited, {hits} failing; not judged: {counted} citation(s) to an absolute path, a URL or a private-cite, {prose} in prose and {selfs} to the citing graph itself"
+msgstr ""
+"· --classification-cites: {checked} grafo(s) conferido(s), {pairs} par(es) de grafos citados, {hits} reprovado(s); não julgadas: {counted} citação(ões) a caminho absoluto, URL ou private-cite, {prose} em prosa e {selfs} ao próprio grafo"
+
+#: tools/kg_gate.py
+msgid ""
+"✗ classification cites: {graph} names a graph that does not resolve to a tracked one in {count} place(s) ({fields}); a relative citation of a graph has to resolve (it fails closed)"
+msgstr ""
+"✗ citação entre níveis: {graph} nomeia um grafo que não resolve para um rastreado em {count} lugar(es) ({fields}); a citação relativa de um grafo tem de resolver (a falha fecha)"
+
+#: tools/kg_gate.py
+msgid ""
+"GATE BROKEN  --classification-cites needs --area-policy (the order of the levels comes from the policy)"
+msgstr ""
+"GATE QUEBRADO  --classification-cites precisa do --area-policy (a ordem dos níveis vem da política)"
+
+#: tools/kg_gate.py
+msgid ""
+"GATE BROKEN  --area-policy cannot be empty (an empty value would switch the check off in silence)"
+msgstr ""
+"GATE QUEBRADO  --area-policy não pode ser vazio (um valor vazio desligaria a conferência em silêncio)"
+
+#: tools/kg_gate.py
+msgid ""
+"GATE BROKEN  --classification-cites does not go with --update (the check is not part of the baseline)"
+msgstr ""
+"GATE QUEBRADO  --classification-cites não combina com --update (a conferência não faz parte da linha de base)"
+
+#: tools/kg_gate.py
+msgid ""
+"fails (rc 1) when a tracked graph cites, in a structured field (external_edges, trace, provenance.source, provenance.locator, the criterion of x_measured_under), resolved as kg_trace resolves it, a tracked graph of a higher level, in the order of levels in the policy given by --area-policy; with --touched, a pair with a changed end; the output names both files and levels, never the cited id; not with --update"
+msgstr ""
+"reprova (rc 1) o grafo rastreado que cita, num campo estruturado (external_edges, trace, provenance.source, provenance.locator, o criterion do x_measured_under), resolvido como o kg_trace o resolve, um grafo rastreado de nível maior, pela ordem de levels da política dada no --area-policy; com --touched, o par com uma ponta alterada; a saída nomeia os dois arquivos e os níveis, nunca o id citado; não combina com --update"
+
+#: tools/kg_gate.py
+msgid "GATE BROKEN  --base does not go with --touched (the base is that of --touched)"
+msgstr "GATE QUEBRADO  --base não combina com --touched (a base é a do --touched)"
+
+#: tools/kg_gate.py
+msgid "GATE BROKEN  --base only goes with --classification-downgrade"
+msgstr "GATE QUEBRADO  --base só vale com --classification-downgrade"
+
+#: tools/kg_gate.py
+msgid "GATE BROKEN  --classification-downgrade does not go with --update (the check is not part of the baseline)"
+msgstr "GATE QUEBRADO  --classification-downgrade não combina com --update (a conferência não faz parte da linha de base)"
+
+#: tools/kg_gate.py
+msgid "GATE BROKEN  --classification-downgrade needs --area-policy (the order of the levels comes from the policy)"
+msgstr "GATE QUEBRADO  --classification-downgrade pede --area-policy (a ordem dos níveis vem da política)"
+
+#: tools/kg_gate.py
+msgid "GATE BROKEN  --classification-downgrade needs a base: --touched BASE, or --base REF in the ratchet mode"
+msgstr "GATE QUEBRADO  --classification-downgrade pede uma base: --touched BASE, ou --base REF no modo da catraca"
+
+#: tools/kg_gate.py
+msgid "fails (rc 1) when the level of a tracked graph dropped against the base (paired by path, meta.id and the rename git detects) without the record of the drop appended to the trail of meta.x_downgrade, or with an approved_by that names an author or committer of the change of the level; the base is that of --touched, or --base REF in the ratchet mode; the order of the levels comes from --area-policy; contract v4.24; not with --update"
+msgstr "reprova (rc 1) quando o nível de um grafo rastreado caiu frente à base (pareado pelo caminho, pelo meta.id e pelo rename que o git detecta) sem o registro da queda acrescentado à trilha de meta.x_downgrade, ou com um approved_by que nomeia um autor ou committer da mudança de nível; a base é a do --touched, ou --base REF no modo da catraca; a ordem dos níveis vem do --area-policy; contrato v4.24; não com --update"
+
+#: tools/kg_gate.py
+msgid "only with --classification-downgrade, in the ratchet mode: the levels are compared with the common ancestor of REF and HEAD (with --touched, the base is that of --touched)"
+msgstr "só com --classification-downgrade, no modo da catraca: os níveis são comparados com o ancestral comum de REF e HEAD (com --touched, a base é a do --touched)"
+
+#: tools/kg_validate.py
+msgid "x_downgrade belongs in meta (v4.24), next to x_classification: the unit is the graph, not the node."
+msgstr "x_downgrade fica no meta (v4.24), ao lado do x_classification: a unidade é o grafo, não o nó."
+
+#: tools/kg_validate.py
+msgid "x_downgrade is the trail of the level downgrades of the whole graph (v4.24): a list that is not empty, from the oldest to the newest, each entry a map with from and to (levels, as slugs), reason, approved_by and ref (text that is not empty) and date (YYYY-MM-DD in quotes). kg_gate.py --classification-downgrade asks for the entry when the level drops."
+msgstr "x_downgrade é a trilha dos rebaixamentos de nível do grafo inteiro (v4.24): uma lista não vazia, do mais antigo ao mais novo, cada item um mapa com from e to (níveis, em forma de slug), reason, approved_by e ref (texto não vazio) e date (AAAA-MM-DD entre aspas). O kg_gate.py --classification-downgrade pede o registro quando o nível cai."
+
+#: tools/kg_gate.py
+msgid "· --classification-downgrade: {checked} changed graph(s) compared with {base}, {drops} downgrade(s), {hits} failed"
+msgstr "· --classification-downgrade: {checked} grafo(s) alterado(s) comparado(s) com {base}, {drops} rebaixamento(s), {hits} reprovado(s)"
+
+#: tools/kg_gate.py
+msgid "✗ classification downgrade: {graph} has an unknown level now (it is not UTF-8, it does not parse, its meta is not a map, or its x_classification is not one of the levels)"
+msgstr "✗ rebaixamento de nível: {graph} tem nível desconhecido agora (não é UTF-8, não parseia, o meta não é mapa ou o x_classification não é um dos níveis)"
+
+#: tools/kg_gate.py
+msgid "✗ classification downgrade: {graph} went from {old} to {new} without a downgrade record (the last entry of meta.x_downgrade, from {old} to {new}, with reason, approved_by, ref and date)"
+msgstr "✗ rebaixamento de nível: {graph} foi de {old} para {new} sem registro de rebaixamento (o último item de meta.x_downgrade, de {old} para {new}, com reason, approved_by, ref e date)"
+
+#: tools/kg_gate.py
+msgid "✗ classification downgrade: {graph} went from {old} to {new}, and approved_by names an author or committer of a change of the level since {base} ({count} change(s)): the approver is another person"
+msgstr "✗ rebaixamento de nível: {graph} foi de {old} para {new}, e o approved_by nomeia um autor ou committer de mudança do nível desde {base} ({count} mudança(s)): quem aprova é outra pessoa"
+
+#: tools/kg_gate.py
+msgid "✗ classification downgrade: {graph} went from {old} to {new}, and the last entry of meta.x_downgrade does not record this drop (from {old} to {new}, with reason, approved_by and ref not empty and date YYYY-MM-DD)"
+msgstr "✗ rebaixamento de nível: {graph} foi de {old} para {new}, e o último item de meta.x_downgrade não registra esta queda (de {old} para {new}, com reason, approved_by e ref não vazios e date AAAA-MM-DD)"
+
+#: tools/kg_gate.py
+msgid "✗ classification downgrade: {graph} went from {old} to {new}, and the last entry of meta.x_downgrade was already in the base: a new drop takes a new entry"
+msgstr "✗ rebaixamento de nível: {graph} foi de {old} para {new}, e o último item de meta.x_downgrade já estava na base: uma queda nova pede um registro novo"
+
+#: tools/kg_gate.py
+msgid "✗ classification downgrade: {graph} went from {old} to {new}, and meta.x_downgrade does not keep the trail of the base: the entries already there stay as they were, and the new one is appended after them"
+msgstr "✗ rebaixamento de nível: {graph} foi de {old} para {new}, e o meta.x_downgrade não guarda a trilha da base: os registros que já estavam ficam como eram, e o novo vai depois deles"
+
+#: tools/kg_mcp.py
+msgid "--secret-file and --secret-env are exclusive: give the secret one way"
+msgstr "--secret-file e --secret-env se excluem: dê o segredo de um jeito só"
+
+#: tools/kg_mcp.py
+msgid "--secret-file only applies with --http"
+msgstr "--secret-file só vale com --http"
+
+#: tools/kg_mcp.py
+msgid "--secret-file takes @FILE, the path of the file with the secret"
+msgstr "--secret-file recebe @ARQ, o caminho do arquivo com o segredo"
+
+#: tools/kg_mcp.py
+msgid "--secret-file: {error}"
+msgstr "--secret-file: {error}"
+
+#: tools/kg_mcp.py
+msgid "--serve-ref only applies with --backend git"
+msgstr "--serve-ref só vale com --backend git"
+
+#: tools/kg_mcp.py
+msgid "--serve-ref serves a ref, which takes no writes: add --read-only"
+msgstr "--serve-ref serve uma ref, que não recebe gravação: acrescente --read-only"
+
+#: tools/kg_mcp.py
+msgid "--serve-ref with --init: a new repository has no ref to serve"
+msgstr "--serve-ref com --init: um repositório novo não tem ref para servir"
+
+#: tools/kg_mcp.py
+msgid "--serve-ref without --root: there is no clone to serve"
+msgstr "--serve-ref sem --root: não há clone para servir"
+
+#: tools/kg_mcp.py
+msgid "--serve-ref: the area {area} does not serve the ref: {error}"
+msgstr "--serve-ref: a área {area} não serve a ref: {error}"
+
+#: tools/kg_mcp.py
+msgid "--serve-ref: {error}"
+msgstr "--serve-ref: {error}"
+
+#: tools/kg_mcp.py
+msgid "--verify-signers only goes with --serve-ref"
+msgstr "--verify-signers só vale com --serve-ref"
+
+#: tools/kg_mcp.py
+msgid "--verify-signers takes @FILE, the allowed_signers file"
+msgstr "--verify-signers recebe @ARQ, o arquivo allowed_signers"
+
+#: tools/kg_mcp.py
+msgid "--verify-signers: the signers file must stay outside --root"
+msgstr "--verify-signers: o arquivo de signatários tem de ficar fora de --root"
+
+#: tools/kg_mcp.py
+msgid "instead of --secret-env: the file with the shared secret, on one line (UTF-8), reread when it changes; the value never shows in output or errors"
+msgstr "no lugar de --secret-env: o arquivo com o segredo compartilhado, numa linha (UTF-8), relido quando muda; o valor nunca aparece na saída nem nos erros"
+
+#: tools/kg_mcp.py
+msgid "only with --backend git and --read-only: serves exactly the tree of a ref, not the working tree of the clone: refs/heads/NAME (or NAME), while the HEAD of the clone descends from it, or refs/tags/NAME, or a pattern such as refs/tags/hub-v* (the highest semver version), with --verify-signers; the ref is reread when it changes, and one that no longer verifies closes reading"
+msgstr "só com --backend git e --read-only: serve exatamente a árvore de uma ref, não a árvore de trabalho do clone: refs/heads/NOME (ou NOME), enquanto o HEAD do clone descende dela, ou refs/tags/NOME, ou um padrão como refs/tags/hub-v* (a maior versão semver), com --verify-signers; a ref é relida quando muda, e a que deixa de verificar fecha a leitura"
+
+#: tools/kg_mcp.py
+msgid "only with --serve-ref: the allowed_signers file of git (gpg.ssh.allowedSignersFile); the tag (required) or the tip commit of the branch must carry a valid SSH signature, at startup and at every change of the ref"
+msgstr "só com --serve-ref: o arquivo allowed_signers do git (gpg.ssh.allowedSignersFile); a tag (obrigatório) ou o commit da ponta da branch tem de ter assinatura SSH válida, na partida e a cada troca da ref"
+
+#: tools/kg_store.py
+msgid "a branch is served by its exact name, without *: {ref!r}"
+msgstr "a branch é servida pelo nome exato, sem *: {ref!r}"
+
+#: tools/kg_store.py
+msgid "a tag is served only with --verify-signers: without it nothing proves who cut it"
+msgstr "a tag só é servida com --verify-signers: sem ela, nada prova quem a cortou"
+
+#: tools/kg_store.py
+msgid "git cat-file did not return the blob {sha}"
+msgstr "o git cat-file não devolveu o blob {sha}"
+
+#: tools/kg_store.py
+msgid "invalid ref name: {ref!r}"
+msgstr "nome de ref inválido: {ref!r}"
+
+#: tools/kg_store.py
+msgid "no semver tag matches {ref}"
+msgstr "nenhuma tag semver casa {ref}"
+
+#: tools/kg_store.py
+msgid "the HEAD of the clone does not descend from {ref}"
+msgstr "o HEAD do clone não descende de {ref}"
+
+#: tools/kg_store.py
+msgid "the branch {ref} does not exist"
+msgstr "a branch {ref} não existe"
+
+#: tools/kg_store.py
+msgid "the served ref is refs/heads/<name>, <name> or refs/tags/<name or pattern>, not {ref!r}"
+msgstr "a ref servida é refs/heads/<nome>, <nome> ou refs/tags/<nome ou padrão>, não {ref!r}"
+
+#: tools/kg_store.py
+msgid "the signature of {ref} does not verify against the signers file ({error})"
+msgstr "a assinatura de {ref} não confere com o arquivo de signatários ({error})"
+
+#: tools/kg_store.py
+msgid "the signers file {path} cannot be read ({error})"
+msgstr "o arquivo de signatários {path} não pode ser lido ({error})"
+
+#: tools/kg_store.py
+msgid "the signers file {path} has no signer line"
+msgstr "o arquivo de signatários {path} não tem linha de signatário"
+
+#: tools/kg_store.py
+msgid "the signers file {path} is UTF-16: save it as UTF-8"
+msgstr "o arquivo de signatários {path} está em UTF-16: salve em UTF-8"
+
+#: tools/kg_store.py
+msgid "the signers file {path} is larger than {limit} bytes"
+msgstr "o arquivo de signatários {path} passa de {limit} bytes"
+
+#: tools/kg_store.py
+msgid "the signers file {path} is not UTF-8"
+msgstr "o arquivo de signatários {path} não está em UTF-8"
+
+#: tools/kg_store.py
+msgid "the signers file {path} starts with a BOM: save it as UTF-8 without BOM"
+msgstr "o arquivo de signatários {path} começa com BOM: salve em UTF-8 sem BOM"
+
+#: tools/kg_store.py
+msgid "the tag object of {ref} was cut under another name"
+msgstr "o objeto de tag de {ref} foi cortado com outro nome"
+
+#: tools/kg_store.py
+msgid "the tag pattern {ref!r} has one * only, where the semver version goes"
+msgstr "o padrão de tag {ref!r} tem um * só, onde vai a versão semver"
+
+#: tools/kg_store.py
+msgid "the tag {ref} does not exist"
+msgstr "a tag {ref} não existe"
+
+#: tools/kg_store.py
+msgid "the tags {a} and {b} have the same version: the pattern {ref} does not choose"
+msgstr "as tags {a} e {b} têm a mesma versão: o padrão {ref} não escolhe"
+
+#: tools/kg_store.py
+msgid "this store serves the ref {ref}: it does not write"
+msgstr "este armazém serve a ref {ref}: ele não grava"
+
+#: tools/kg_store.py
+msgid "{ref} does not point to a commit"
+msgstr "{ref} não aponta para um commit"
+
+#: tools/kg_store.py
+msgid "{ref} has no SSH signature (GPG is out of this version)"
+msgstr "{ref} não tem assinatura SSH (a GPG fica fora desta versão)"
+
+#: tools/kg_store.py
+msgid "{ref} is a lightweight tag: only an annotated, signed tag is served"
+msgstr "{ref} é uma tag leve: só a tag anotada e assinada é servida"
+
+#: tools/kg_mcp.py
+msgid "--serve-state only goes with --serve-ref"
+msgstr "--serve-state só vale com --serve-ref"
+
+#: tools/kg_mcp.py
+msgid "--serve-state: the directory {path} is not writable"
+msgstr "--serve-state: o diretório {path} não aceita gravação"
+
+#: tools/kg_mcp.py
+msgid "--serve-state: the state directory must stay outside --root"
+msgstr "--serve-state: o diretório de estado tem de ficar fora de --root"
+
+#: tools/kg_mcp.py
+msgid "required with a tag pattern of --serve-ref: a directory outside the clone and outside --root where the highest version already served is kept; a lower version is never served, also after a restart"
+msgstr "obrigatório com um padrão de tag do --serve-ref: um diretório fora do clone e fora de --root onde fica a maior versão já servida; uma versão menor nunca é servida, também depois de reiniciar"
+
+#: tools/kg_store.py
+msgid "--serve-state only applies with a tag pattern"
+msgstr "--serve-state só vale com um padrão de tag"
+
+#: tools/kg_store.py
+msgid "a tag pattern is served only with --serve-state: without the highest version already served, removing a tag would serve an earlier one"
+msgstr "um padrão de tag só é servido com --serve-state: sem a maior versão já servida, remover uma tag faria servir uma anterior"
+
+#: tools/kg_store.py
+msgid "git {cmd} did not finish within {seconds} s"
+msgstr "o git {cmd} não terminou em {seconds} s"
+
+#: tools/kg_store.py
+msgid "git {cmd} was killed by signal {signal}"
+msgstr "o git {cmd} foi morto pelo sinal {signal}"
+
+#: tools/kg_store.py
+msgid "the clone borrows objects from outside it (objects/info/alternates): clone it without --shared or --reference"
+msgstr "o clone toma objetos de fora dele (objects/info/alternates): clone sem --shared nem --reference"
+
+#: tools/kg_store.py
+msgid "the clone has .git/info/grafts, which rewrites the history outside the signed ref: remove it"
+msgstr "o clone tem .git/info/grafts, que reescreve o histórico por fora da ref assinada: remova-o"
+
+#: tools/kg_store.py
+msgid "the clone is shallow (.git/shallow): the history up to the ref is incomplete, and descent and history are not checked; clone it in full"
+msgstr "o clone é raso (.git/shallow): o histórico até a ref está incompleto, e a descendência e o histórico não se conferem; clone-o inteiro"
+
+#: tools/kg_store.py
+msgid "the highest tag {tag} is below the version already served, {floor}: a higher tag was removed (a rollback is never served)"
+msgstr "a tag mais alta {tag} está abaixo da versão já servida, {floor}: uma tag mais alta foi removida (um rollback nunca é servido)"
+
+#: tools/kg_store.py
+msgid "the serve state {path} cannot be read ({error})"
+msgstr "o estado {path} não pode ser lido ({error})"
+
+#: tools/kg_store.py
+msgid "the serve state {path} cannot be written ({error})"
+msgstr "o estado {path} não pode ser gravado ({error})"
+
+#: tools/kg_store.py
+msgid "the serve state {path} is not a directory"
+msgstr "o estado {path} não é um diretório"
+
+#: tools/kg_store.py
+msgid "the serve state {path} is not valid: fix it or remove it to start a new floor"
+msgstr "o estado {path} não é válido: corrija-o ou remova-o para começar um piso novo"
+
+#: tools/kg_store.py
+msgid "git was not found in the absolute folders of PATH"
+msgstr "o git não foi achado nas pastas absolutas do PATH"
+
+#: tools/kg_store.py
+msgid "ssh-keygen was not found in the absolute folders of PATH: --verify-signers needs it"
+msgstr "o ssh-keygen não foi achado nas pastas absolutas do PATH: o --verify-signers precisa dele"
+
+#: tools/kg_store.py
+msgid "the clone has .git/commondir (a linked worktree): its objects and refs live elsewhere"
+msgstr "o clone tem .git/commondir (uma worktree ligada): os objetos e as refs dele moram em outro lugar"
+
+#: tools/kg_store.py
+msgid "the clone has a symbolic link in .git ({path}): it is refused"
+msgstr "o clone tem um link simbólico em .git ({path}): é recusado"
+
+#: tools/kg_store.py
+msgid "the clone is a partial clone (extensions.partialClone or a promisor remote): a missing object would be fetched by a command of its config; clone it in full"
+msgstr "o clone é um clone parcial (extensions.partialClone ou um remoto promisor): um objeto que falta seria buscado por um comando da config dele; clone-o inteiro"
+
+#: tools/kg_store.py
+msgid "the serve state {path} is writable by the group or by others: chmod go-w"
+msgstr "o estado {path} pode ser gravado pelo grupo ou pelos outros: chmod go-w"
+
+#: tools/kg_store.py
+msgid "the tag {tag} has the version already served, {floor}, but not the tag object that was served ({served}): a tag was moved or cut again"
+msgstr "a tag {tag} tem a versão já servida, {floor}, mas não o objeto de tag que foi servido ({served}): uma tag foi movida ou cortada de novo"
+
+#: tools/kg_store.py
+msgid "git {version} does not honor GIT_NO_LAZY_FETCH, and a partial clone could run a command of its configuration: the served mode needs git {minimum}"
+msgstr "o git {version} não respeita o GIT_NO_LAZY_FETCH, e um clone parcial poderia rodar um comando da config dele: o modo servido pede o git {minimum}"
+
+#: tools/kg_store.py
+msgid "the serve state {path} cannot be locked ({error})"
+msgstr "o estado {path} não pode ser travado ({error})"
+#: tools/kg_validate.py
+msgid "x_ritual goes on a rule or policy node (v4.25): the ritual is a recurring obligation. A run is an evidence node with a TRACES_TO edge to the ritual, and the script or agent that runs it is an artifact the ritual traces to."
+msgstr "x_ritual fica num nó rule ou policy (v4.25): o ritual é uma obrigação recorrente. Uma execução é um nó evidence com uma aresta TRACES_TO para o ritual, e o script ou o agente que o executa é um artifact para o qual o ritual aponta."
+
+#: tools/kg_validate.py
+msgid "Add owner: the role that approves a change to the ritual, never a person's name (v4.25, a node with x_ritual)."
+msgstr "Acrescente owner: o papel que aprova a mudança do ritual, nunca o nome de uma pessoa (v4.25, um nó com x_ritual)."
+
+#: tools/kg_validate.py
+msgid "Give the ritual a cadence the contract judges (v4.25): reverify_every (the longest gap between two runs, such as P1D, which kg_validate.py --due checks) or reverify_on (the CloudEvents type of the triggering event). calendar alone is not enough: it is not judged yet. cadence is not a key."
+msgstr "Dê ao ritual uma cadência que o contrato julga (v4.25): reverify_every (o maior intervalo entre duas execuções, como P1D, que o kg_validate.py --due confere) ou reverify_on (o type CloudEvents do evento que dispara). O calendar sozinho não basta: ainda não é julgado. cadence não é uma chave."
+
+#: tools/kg_validate.py
+msgid "Write the RFC 5545 RRULE value without the RRULE: prefix, in uppercase (v4.25): FREQ first and once, then NAME=VALUE parts separated by ; with no part repeated, never COUNT with UNTIL, values in range, a numbered BYDAY only in MONTHLY or YEARLY (and not with BYWEEKNO), BYWEEKNO only in YEARLY, BYMONTHDAY not in WEEKLY, BYYEARDAY not in DAILY, WEEKLY, or MONTHLY, BYSETPOS only with another BYxxx part, and UNTIL as a date-time in UTC (ending in Z) when dtstart has tz or is in UTC."
+msgstr "Escreva o valor da RRULE da RFC 5545 sem o prefixo RRULE:, em maiúsculas (v4.25): FREQ primeiro e uma vez, depois partes NOME=VALOR separadas por ; sem parte repetida, nunca COUNT com UNTIL, valores na faixa, BYDAY numerado só em MONTHLY ou YEARLY (e não com BYWEEKNO), BYWEEKNO só em YEARLY, BYMONTHDAY não em WEEKLY, BYYEARDAY não em DAILY, WEEKLY nem MONTHLY, BYSETPOS só com outra parte BYxxx, e UNTIL como data e hora em UTC (terminando em Z) quando o dtstart tem tz ou está em UTC."
+
+#: tools/kg_validate.py
+msgid "Write dtstart in the basic RFC 5545 form, in quotes: \"20261116T080000\" (local time, with tz) or \"20261116T110000Z\" (UTC, without tz), a real calendar date and time (v4.25)."
+msgstr "Escreva o dtstart na forma básica da RFC 5545, entre aspas: \"20261116T080000\" (hora local, com tz) ou \"20261116T110000Z\" (UTC, sem tz), com data e hora que existem no calendário (v4.25)."
+
+#: tools/kg_validate.py
+msgid "Write tz as a name of the IANA time zone database, such as America/Sao_Paulo or Etc/UTC (v4.25): parts of up to 14 ASCII letters, digits, ., -, _, or + separated by /, each starting with a letter or _. Only the form is judged."
+msgstr "Escreva o tz como um nome da base de fusos da IANA, como America/Sao_Paulo ou Etc/UTC (v4.25): partes de até 14 caracteres entre letras ASCII, dígitos, ., -, _ ou +, separadas por /, cada uma começando por letra ou _. Só a forma é julgada."
+
+#: tools/kg_validate.py
+msgid "Add tz, the IANA time zone of dtstart, such as America/Sao_Paulo (v4.25): a local time without a time zone floats with the machine that reads it. For UTC, end dtstart in Z."
+msgstr "Acrescente tz, o fuso IANA do dtstart, como America/Sao_Paulo (v4.25): uma hora local sem fuso flutua com a máquina que a lê. Para UTC, termine o dtstart em Z."
+
+#: tools/kg_validate.py
+msgid "Drop tz or the Z of dtstart (v4.25): a UTC time takes no time zone (RFC 5545, §3.2.19)."
+msgstr "Tire o tz ou o Z do dtstart (v4.25): um horário em UTC não leva fuso (RFC 5545, §3.2.19)."
+
+#: tools/kg_validate.py
+msgid "x_ritual is the agent ritual profile, on a rule or policy node (v4.25): purpose (text that is not empty), kind (deterministic or judgment), autonomy (notify or act), and emits (the CloudEvents type of each run, with a reverse-DNS prefix, such as com.example.ritual.briefing.completed) are required; sources and delivery are lists of {channel, ref} and {channel, to}, with channel a slug; promote is on_failure, on_change, or every_run; calendar is {rrule, dtstart, tz}."
+msgstr "x_ritual é o perfil do ritual do agente, num nó rule ou policy (v4.25): purpose (texto não vazio), kind (deterministic ou judgment), autonomy (notify ou act) e emits (o type CloudEvents de cada execução, com prefixo DNS reverso, como com.example.ritual.briefing.completed) são obrigatórios; sources e delivery são listas de {channel, ref} e de {channel, to}, com channel em slug; promote é on_failure, on_change ou every_run; calendar é {rrule, dtstart, tz}."
+
+#: tools/kg_validate.py
+msgid "Add owner: the role that answers for the node, never a person's name."
+msgstr "Acrescente owner: o papel que responde pelo nó, nunca o nome de uma pessoa."
+
+#: tools/kg_rituals.py
+msgid "--grace {value}: give an ISO 8601 duration with time only, such as PT30M or PT1H"
+msgstr "--grace {value}: dê uma duração ISO 8601 só com hora, como PT30M ou PT1H"
+
+#: tools/kg_validate.py
+msgid "--rituals does not combine with --due, --spike, --json, --where, or --corpus"
+msgstr "--rituals não combina com --due, --spike, --json, --where nem --corpus"
+
+#: tools/kg_validate.py
+msgid "--runs and --grace only go with --rituals"
+msgstr "--runs e --grace só vão com --rituals"
+
+#: tools/kg_gate.py
+msgid "GATE BROKEN  --as-of, --runs, and --grace only go with --rituals-overdue"
+msgstr "GATE QUEBRADO  --as-of, --runs e --grace só vão com --rituals-overdue"
+
+#: tools/kg_gate.py
+msgid "GATE BROKEN  --rituals-overdue does not go with --touched (an overdue ritual is not a change)"
+msgstr "GATE QUEBRADO  --rituals-overdue não vai com --touched (um ritual vencido não é uma mudança)"
+
+#: tools/kg_gate.py
+msgid "GATE BROKEN  --rituals-overdue does not go with --update (the check is not part of the baseline)"
+msgstr "GATE QUEBRADO  --rituals-overdue não vai com --update (a conferência não faz parte da base)"
+
+#: tools/kg_rituals.py
+msgid "LATE"
+msgstr "ATRASADO"
+
+#: tools/kg_validate.py
+msgid ""
+"NEUTRAL reference reader of the .kg.yaml: validates graphs against a JSON Schema.\n"
+"\n"
+"It depends only on Python 3, PyYAML, and jsonschema, and on no agent harness. It is also the instrument of the\n"
+"measurement that gave rise to the contract (the \"spike\", options --spike and --json).\n"
+"\n"
+"Layers measured per file:\n"
+"  1. parse     — valid YAML, a single document, the root is a map;\n"
+"  2. schema    — the canonical JSON (dates in ISO, keys as strings) meets the schema;\n"
+"  3. integrity — unique ids, edges with no orphan end, and no node of degree 0 (what JSON Schema cannot reach).\n"
+"\n"
+"Human output: per file, the verdict and the codes, in the SAME vocabulary as the gate (kg_gate.py) and the\n"
+"conformance suite (parse.*, form.*, integrity.*, yaml.*), with the occurrence count:\n"
+"  FAIL <file>   MUST  form.required.node.provenance ×33 · yaml.forbidden-key-on ×7\n"
+"                SHOULD form.required.node.verified_at ×33\n"
+"  PASS <file>   (SHOULD only warns, it does not fail)\n"
+"Without --schema, the contract is the current one and the warnings come from its SHOULD schema. With --schema S, the\n"
+"SHOULD schema is --should-schema, or the sibling S.should.schema.json when it exists, or none.\n"
+"\n"
+"A .kg.json (the same data model in JSON) is read by the JSON parser in the contract profile (RFC 8259 and I-JSON): a\n"
+"*.json file is read as JSON, and '-' follows --stdin-format yaml|json.\n"
+"\n"
+"--corpus DIR enables the check of the external end of external_edges against the graphs under DIR.\n"
+"--due YYYY-MM-DD replaces the verdict with the due report: nodes whose verified_at plus the reverify_every cadence\n"
+"has passed on the date, nodes with a cadence and no stamp, and nodes with only reverify_on. It never changes the\n"
+"verdict: rc is 0, or 2 on broken input. With --format json, the report uses the kg-ssot.due/1 format. Since v4.23,\n"
+"it also lists the disposal deadline of the whole graph (meta.x_dispose_by): the one that came due, the one held by an\n"
+"x_hold in force and, in a graph with x_dispose_by, every node with retain_for as a conflict for the owner to decide,\n"
+"without computing which one prevails. The date opens the disposal procedure; nothing is deleted.\n"
+"--rituals WHEN replaces the verdict with the rhythm report: per owner, each ritual (a node with x_ritual) with an\n"
+"open failure, never run, late (by the cadence or by the calendar), by event only, or on time. WHEN is a date\n"
+"YYYY-MM-DD (the end of the day, in the time zone of each ritual) or an RFC 3339 date-time with an offset. --runs FILE\n"
+"(repeatable) reads the executor's run log (CloudEvents 1.0, one per run), and --grace PT30M gives the executor's\n"
+"slack. The calendar is expanded only with the rituals extra (python-dateutil). It never changes the verdict: rc is 0,\n"
+"or 2 on broken input. With --format json, the report uses the kg-ssot.rituals/1 format.\n"
+"--where adds, per file, one line per occurrence with the node or edge.\n"
+"--explain CODE explains one code without reading any file: the severity (MUST, SHOULD, both, or CHECK when only a\n"
+"corpus tool emits it), the fix, the example in spec/examples, and the manual section; with --format json, the\n"
+"kg-ssot.explain/1 object. It takes no file and no other mode: mixed, or with an unknown code, rc is 2.\n"
+"--spike replaces the human output and the rc with those of the spike; --json OUT ALWAYS writes the frozen spike format.\n"
+"OUT is the file to write: a path ending in .kg.yaml or .kg.json, or one of the files read, is refused (rc 2).\n"
+"\n"
+"rc: 0 every file passes the MUST · 1 some file fails · 2 broken input (unreadable schema or file, failing git show).\n"
+"\n"
+"Usage:\n"
+"  kg_validate.py [--schema S [--should-schema S2]] [--stdin-format yaml|json] FILE...\n"
+"  kg_validate.py --schema S --git REPO --rev SHA --list LISTFILE [--json OUT] [--spike]\n"
+"  kg_validate.py --due YYYY-MM-DD [--format json] FILE...\n"
+"  kg_validate.py --explain CODE [--format json]\n"
+"  kg_validate.py --rituals YYYY-MM-DD|DATE-TIME [--runs FILE]... [--grace PT30M] [--format json] FILE...\n"
+msgstr ""
+"Leitor de referência NEUTRO do .kg.yaml: valida grafos contra um JSON Schema.\n"
+"\n"
+"Depende só de Python 3, PyYAML e jsonschema, e não depende de nenhum harness de agente. Também é o instrumento\n"
+"da medição que deu origem ao contrato (o \"spike\", opções --spike e --json).\n"
+"\n"
+"Camadas medidas por arquivo:\n"
+"  1. parse     — YAML válido, um documento só, raiz é mapa;\n"
+"  2. schema    — o JSON canônico (datas em ISO, chaves em string) cumpre o schema;\n"
+"  3. integrity — ids únicos, arestas sem ponta órfã e nenhum nó de grau 0 (o que JSON Schema não alcança).\n"
+"\n"
+"Saída humana: por arquivo, o veredito e os códigos com o MESMO vocabulário do gate (kg_gate.py) e da suíte\n"
+"(parse.*, form.*, integrity.*, yaml.*), com a contagem de ocorrências:\n"
+"  REPROVA <arquivo>   MUST  form.required.node.provenance ×33 · yaml.forbidden-key-on ×7\n"
+"                      SHOULD form.required.node.verified_at ×33\n"
+"  PASSA   <arquivo>   (SHOULD só avisa, não reprova)\n"
+"Sem --schema, o contrato é o vigente e os avisos são do SHOULD dele. Com --schema S, o SHOULD é --should-schema,\n"
+"ou o vizinho S.should.schema.json quando existe, ou nenhum.\n"
+"\n"
+"O .kg.json (o mesmo modelo de dados em JSON) é lido pelo parser JSON no perfil do contrato (RFC 8259 e I-JSON): um\n"
+"arquivo *.json é lido como JSON, e '-' segue --stdin-format yaml|json.\n"
+"\n"
+"--corpus DIR liga a conferência da ponta externa das external_edges contra os grafos sob DIR.\n"
+"--due AAAA-MM-DD troca o veredito pelo relatório de vencimento: o nó cujo verified_at somado à cadência\n"
+"reverify_every já passou na data, o que tem cadência e não tem carimbo, e o que só tem reverify_on. Nunca muda o\n"
+"veredito: o rc é 0, ou 2 com entrada quebrada. Com --format json, o relatório sai no formato kg-ssot.due/1. Desde o\n"
+"v4.23, lista também o prazo de expurgo do grafo inteiro (meta.x_dispose_by): o vencido, o suspenso por um x_hold\n"
+"vigente e, num grafo com x_dispose_by, todo nó com retain_for como conflito a decidir pelo dono, sem calcular qual\n"
+"prevalece. A data abre o procedimento de descarte; nada é apagado.\n"
+"--rituals QUANDO troca o veredito pelo relatório do ritmo: por dono, cada ritual (o nó com x_ritual) com falha aberta,\n"
+"nunca executado, atrasado (pela cadência ou pelo calendário), só por evento ou em dia. QUANDO é uma data AAAA-MM-DD (o\n"
+"fim do dia, no fuso de cada ritual) ou um instante RFC 3339 com fuso. --runs ARQ (repetível) lê o registro de\n"
+"execuções do executor (CloudEvents 1.0, um por execução), e --grace PT30M dá a folga do executor. O calendário só se\n"
+"expande com o extra rituals (python-dateutil). Nunca muda o veredito: o rc é 0, ou 2 com entrada quebrada. Com\n"
+"--format json, o relatório sai no formato kg-ssot.rituals/1.\n"
+"--where acrescenta, por arquivo, uma linha por ocorrência com o nó ou a aresta.\n"
+"--explain CÓDIGO explica um código sem ler arquivo: a severidade (MUST, SHOULD, as duas, ou CHECK quando só uma\n"
+"ferramenta de corpus o emite), o conserto, o exemplo de spec/examples e a seção do manual; com --format json, o\n"
+"objeto kg-ssot.explain/1. Não recebe arquivo nem outro modo: misturado, ou com código desconhecido, o rc é 2.\n"
+"--spike troca a saída humana e o rc pelos do spike; --json OUT grava SEMPRE o formato do spike, congelado.\n"
+"OUT é o arquivo a gravar: o caminho que termina em .kg.yaml ou .kg.json, ou um dos arquivos lidos, é recusado (rc 2).\n"
+"\n"
+"rc: 0 todo arquivo passa no MUST · 1 algum reprova · 2 entrada quebrada (schema ou arquivo ilegível, git show que falha).\n"
+"\n"
+"Uso:\n"
+"  kg_validate.py [--schema S [--should-schema S2]] [--stdin-format yaml|json] FILE...\n"
+"  kg_validate.py --schema S --git REPO --rev SHA --list LISTFILE [--json OUT] [--spike]\n"
+"  kg_validate.py --due AAAA-MM-DD [--format json] FILE...\n"
+"  kg_validate.py --explain CÓDIGO [--format json]\n"
+"  kg_validate.py --rituals AAAA-MM-DD|INSTANTE [--runs ARQ]... [--grace PT30M] [--format json] ARQ...\n"
+
+#: tools/kg_rituals.py
+msgid "NEVER RUN"
+msgstr "NUNCA EXECUTADO"
+
+#: tools/kg_rituals.py
+msgid "ON TIME"
+msgstr "EM DIA"
+
+#: tools/kg_rituals.py
+msgid "OPEN FAILURE"
+msgstr "FALHA ABERTA"
+
+#: tools/kg_rituals.py
+msgid "UNREADABLE {file}: {error}"
+msgstr "NÃO LIDO {file}: {error}"
+
+#: tools/kg_validate.py
+msgid "WHEN"
+msgstr "QUANDO"
+
+#: tools/kg_rituals.py
+msgid "an evidence node that traces to the ritual has no time and no verified_at"
+msgstr "um nó evidence que aponta o ritual não tem instante nem verified_at"
+
+#: tools/kg_rituals.py
+msgid "calendar: {missed} run(s) missed since {since}"
+msgstr "calendário: {missed} execução(ões) perdida(s) desde {since}"
+
+#: tools/kg_rituals.py
+msgid "every {every}, due on {due_on}, {days} day(s) late"
+msgstr "a cada {every}, venceu em {due_on}, {days} dia(s) de atraso"
+
+#: tools/kg_rituals.py
+msgid "failed at {when} ({ref}), no run passed after it"
+msgstr "falhou em {when} ({ref}), e nenhuma execução passou depois"
+
+#: tools/kg_gate.py
+msgid "fails (rc 1) when a ritual (a node with x_ritual) is overdue, by the cadence or by the calendar. Off by default: the clock makes the same commit pass today and fail tomorrow, so it stays out of the verdict and the baseline"
+msgstr "reprova (rc 1) quando um ritual (um nó com x_ritual) passou do prazo, pela cadência ou pelo calendário. Desligado por padrão: o relógio faz o mesmo commit passar hoje e reprovar amanhã, por isso fica fora do veredito e da base"
+
+#: tools/kg_rituals.py
+msgid "last pass {when}"
+msgstr "última que passou {when}"
+
+#: tools/kg_rituals.py
+msgid "next {when}"
+msgstr "próxima {when}"
+
+#: tools/kg_rituals.py
+msgid "no owner (add owner: the role that approves a change to the ritual)"
+msgstr "sem dono (acrescente owner: o papel que aprova a mudança do ritual)"
+
+#: tools/kg_rituals.py
+msgid "on the event {event}"
+msgstr "no evento {event}"
+
+#: tools/kg_gate.py
+msgid "only with --rituals-overdue: the date YYYY-MM-DD or RFC 3339 date-time to measure at (default: now, from the machine clock)"
+msgstr "só com --rituals-overdue: a data AAAA-MM-DD ou o instante RFC 3339 em que medir (padrão: agora, pelo relógio da máquina)"
+
+#: tools/kg_gate.py
+msgid "only with --rituals-overdue: the executor's run log, CloudEvents 1.0; repeatable"
+msgstr "só com --rituals-overdue: o registro de execuções do executor, CloudEvents 1.0; repetível"
+
+#: tools/kg_gate.py
+msgid "only with --rituals-overdue: the executor's slack, an ISO 8601 duration with time only"
+msgstr "só com --rituals-overdue: a folga do executor, uma duração ISO 8601 só com hora"
+
+#: tools/kg_rituals.py
+msgid "owner {owner}"
+msgstr "dono {owner}"
+
+#: tools/kg_rituals.py
+msgid "the calendar is out of form (see the SHOULD warning), so it was not expanded"
+msgstr "o calendário está fora da forma (veja o aviso SHOULD), por isso não foi expandido"
+
+#: tools/kg_rituals.py
+msgid "the calendar was not expanded: install the rituals extra (python-dateutil)"
+msgstr "o calendário não foi expandido: instale o extra rituals (python-dateutil)"
+
+#: tools/kg_validate.py
+msgid "the rhythm report at WHEN (a date YYYY-MM-DD or an RFC 3339 date-time), instead of the verdict"
+msgstr "o relatório do ritmo em QUANDO (uma data AAAA-MM-DD ou um instante RFC 3339), no lugar do veredito"
+
+#: tools/kg_rituals.py
+msgid "this machine does not know the time zone, so the calendar was not expanded"
+msgstr "esta máquina não conhece o fuso, por isso o calendário não foi expandido"
+
+#: tools/kg_validate.py
+msgid "with --rituals: the executor's run log, CloudEvents 1.0 (JSON Lines, an object, or an array); repeatable"
+msgstr "com --rituals: o registro de execuções do executor, CloudEvents 1.0 (JSON Lines, um objeto ou um array); repetível"
+
+#: tools/kg_validate.py
+msgid "with --rituals: the executor's slack, an ISO 8601 duration with time only"
+msgstr "com --rituals: a folga do executor, uma duração ISO 8601 só com hora"
+
+#: tools/kg_rituals.py
+msgid "{path}: unreadable run log ({error})"
+msgstr "{path}: registro de execuções ilegível ({error})"
+
+#: tools/kg_rituals.py
+msgid "{path}: {size} bytes, above the 64 MiB cap; split the run log"
+msgstr "{path}: {size} bytes, acima do teto de 64 MiB; divida o registro"
+
+#: tools/kg_rituals.py
+msgid "{value}: give a date YYYY-MM-DD or an RFC 3339 date-time with an offset, such as 2026-11-17T10:30:00-03:00"
+msgstr "{value}: dê uma data AAAA-MM-DD ou um instante RFC 3339 com fuso, como 2026-11-17T10:30:00-03:00"
+
+#: tools/kg_rituals.py
+msgid "{value}: the date is YYYY-MM-DD"
+msgstr "{value}: a data é AAAA-MM-DD"
+
+#: tools/kg_rituals.py
+msgid "· no run log (--runs): the last run is the verified_at of the graph, with day precision; an hourly ritual is only measured with the log"
+msgstr "· sem registro de execuções (--runs): a última execução é o verified_at do grafo, com precisão de dia; o ritual de hora em hora só se mede com o registro"
+
+#: tools/kg_rituals.py
+msgid "· on {as_of}: {failing} with an open failure, {never} never run, {late} late, {event} by event, {ok} on time; the report does not change the verdict"
+msgstr "· em {as_of}: {failing} com falha aberta, {never} nunca executado(s), {late} atrasado(s), {event} por evento, {ok} em dia; o relatório não muda o veredito"
+
+#: tools/kg_gate.py
+msgid "· rituals at {when}: {late} overdue of {total}"
+msgstr "· rituais em {when}: {late} vencido(s) de {total}"
+
+#: tools/kg_rituals.py
+msgid "· run log: {events} event(s) read, {ignored} ignored"
+msgstr "· registro de execuções: {events} evento(s) lido(s), {ignored} ignorado(s)"
+
+#: tools/kg_rituals.py
+msgid "· the calendars were not expanded: without the rituals extra (python-dateutil), lateness is measured by the cadence only, per day"
+msgstr "· os calendários não foram expandidos: sem o extra rituals (python-dateutil), o atraso é medido só pela cadência, por dia"
+
+#: tools/kg_gate.py
+msgid "✗ ritual overdue: {file} {id} (owner {owner})"
+msgstr "✗ ritual vencido: {file} {id} (dono {owner})"
+
+#: tools/kg_rituals.py
+msgid "--grace {value}: the slack goes past the start of the calendar"
+msgstr "--grace {value}: a folga passa do começo do calendário"
+
+#: tools/kg_rituals.py
+msgid "--grace {value}: the slack is too large"
+msgstr "--grace {value}: a folga é grande demais"
+
+#: tools/kg_rituals.py
+msgid "the calendar has no more occurrences (COUNT or UNTIL reached)"
+msgstr "o calendário não tem mais ocorrências (o COUNT ou o UNTIL chegou)"
+
+#: tools/kg_migrate.py
+msgid "CONVERT"
+msgstr "CONVERTE"
+
+#: tools/kg_migrate.py
+msgid "JSON cannot represent a value: {error}"
+msgstr "o JSON não representa um valor: {error}"
+
+#: tools/kg_migrate.py
+msgid "REWRITE"
+msgstr "REESCREVE"
+
+#: tools/kg_migrate.py
+msgid "a pointer to a converted graph is not written as its own plain text (escape, line continuation or YAML anchor)"
+msgstr "uma ponta para um grafo convertido não está escrita como texto simples próprio (escape, continuação de linha ou âncora YAML)"
+
+#: tools/kg_migrate.py
+msgid "cited by {graphs} graph(s), {pointers} pointer(s) rewritten; {prose} mention(s) in prose left as they are"
+msgstr "citado por {graphs} grafo(s), {pointers} ponta(s) reescrita(s); {prose} menção(ões) em prosa ficam como estão"
+
+#: tools/kg_migrate.py
+msgid "files outside the graphs that mention it (review by hand): {files}"
+msgstr "arquivos fora dos grafos que o mencionam (revisar à mão): {files}"
+
+#: tools/kg_migrate.py
+msgid "graph that does not parse ({code})"
+msgstr "grafo que não parseia ({code})"
+
+#: tools/kg_migrate.py
+msgid "graph that does not parse and may cite a converted graph: review by hand"
+msgstr "grafo que não parseia e pode citar um grafo convertido: revisar à mão"
+
+#: tools/kg_migrate.py
+msgid "not a .kg.yaml file: {file}"
+msgstr "não é um arquivo .kg.yaml: {file}"
+
+#: tools/kg_migrate.py
+msgid "the graph is inside a vendored folder"
+msgstr "o grafo está numa pasta vendorizada"
+
+#: tools/kg_migrate.py
+msgid "the name other graphs give this repository in <repo>:<path>#<id> pointers (default: the last part of the origin remote URL)"
+msgstr "o nome que outros grafos dão a este repositório nas pontas <repo>:<caminho>#<id> (padrão: o último trecho da URL do remote origin)"
+
+#: tools/kg_migrate.py
+msgid "the round trip through the reader changes the graph"
+msgstr "a ida e volta pelo leitor muda o grafo"
+
+#: tools/kg_migrate.py
+msgid "turns .kg.yaml graphs into .kg.json and rewrites the pointers of who cites them"
+msgstr "transforma grafos .kg.yaml em .kg.json e reescreve as pontas de quem os cita"
+
+#: tools/kg_migrate.py
+msgid "writes the conversion; without it, only the plan"
+msgstr "grava a conversão; sem ele, só o plano"
+
+#: tools/kg_migrate.py
+msgid "{dest} already exists"
+msgstr "{dest} já existe"
+
+#: tools/kg_migrate.py
+msgid "{file} ({n} pointer(s))"
+msgstr "{file} ({n} ponta(s))"
+
+#: tools/kg_migrate.py
+msgid "{file} cites it and cannot be rewritten: {why}"
+msgstr "{file} o cita e não se reescreve: {why}"
+
+#: tools/kg_migrate.py
+msgid "{file} cites it and is inside a vendored folder"
+msgstr "{file} o cita e está numa pasta vendorizada"
+
+#: tools/kg_migrate.py
+msgid "{file} is outside --root {root}"
+msgstr "{file} está fora do --root {root}"
+
+#: tools/kg_migrate.py
+msgid "· {converted} graph(s) converted, {refused} refused, {rewritten} citing graph(s) rewritten{tail}"
+msgstr "· {converted} grafo(s) convertido(s), {refused} recusado(s), {rewritten} grafo(s) citador(es) reescrito(s){tail}"
+
+#: tools/kg_migrate.py
+msgid "the graph is not tracked by git or has uncommitted changes"
+msgstr "o grafo não é rastreado pelo git ou tem mudanças sem commit"
+
+#: tools/kg_migrate.py
+msgid "{n} comment line(s) of the graph do not go to the JSON (git keeps them in the old file)"
+msgstr "{n} linha(s) de comentário do grafo não vão para o JSON (o git as guarda no arquivo antigo)"
+
+#: tools/kg_migrate.py
+msgid "{n} trace(s) carry a line number of the YAML file, which does not hold in the JSON one: review them"
+msgstr "{n} trace(s) levam um número de linha do arquivo YAML, que não vale no JSON: revise-os"
+
+#: tools/kg_migrate.py
+msgid "cannot write {files}, nothing was written"
+msgstr "não dá para gravar {files}, nada foi gravado"
+
+#: tools/kg_migrate.py
+msgid "{error}; everything was undone"
+msgstr "{error}; tudo foi desfeito"
+
+#: tools/kg_migrate.py
+msgid "git mv {file} failed: {error}"
+msgstr "o git mv de {file} falhou: {error}"
+
+#: tools/kg_migrate.py
+msgid "writing failed: {error}"
+msgstr "a gravação falhou: {error}"
+
+#: tools/kg_migrate.py
+msgid "{error}; undoing failed for {files}: restore a citer with git checkout HEAD -- <citer>, and a moved graph with git rm --cached <the .kg.json> and git checkout HEAD -- <the .kg.yaml>"
+msgstr "{error}; desfazer falhou para {files}: restaure um citador com git checkout HEAD -- <citador>, e um grafo movido com git rm --cached <o .kg.json> e git checkout HEAD -- <o .kg.yaml>"
+
+#: tools/kg_migrate.py
+msgid "{file} cites it and has uncommitted changes"
+msgstr "{file} o cita e tem mudanças sem commit"
+
+#: tools/kg_validate.py
+msgid "x_processing_purpose is the purpose of processing of the data the graph holds (v4.26): a list that is not empty of maps with ref (an https:// IRI, or the <path>.kg.yaml#<id> form of a node in your own vocabulary) and scheme (a slug); release (the https:// IRI of the dated release of the vocabulary) is required when ref is an IRI; label is optional text, never personal data."
+msgstr "x_processing_purpose é a finalidade do tratamento do dado que o grafo guarda (v4.26): uma lista não vazia de mapas com ref (um IRI https://, ou a forma <caminho>.kg.yaml#<id> de um nó do seu próprio vocabulário) e scheme (um slug); release (o IRI https:// do release datado do vocabulário) é obrigatório quando o ref é IRI; label é texto opcional, nunca dado pessoal."
+
+#: tools/kg_validate.py
+msgid "x_processing_purpose belongs in meta (v4.26): the unit is the graph, not the node."
+msgstr "x_processing_purpose fica no meta (v4.26): a unidade é o grafo, não o nó."
+
+#: tools/kg_validate.py
+msgid "A conditional synonym names the same field twice in scope.when: with two values it never resolves, and with one the second is noise."
+msgstr "Um sinônimo condicional cita o mesmo field duas vezes no scope.when: com dois valores ele nunca resolve, e com um só a segunda é ruído."
+
+#: tools/kg_validate.py
+msgid "Keep one condition per field; for either of two values (OR), write two synonyms with the same literal, one per value."
+msgstr "Deixe uma condição por field; para um de dois valores (OU), escreva dois sinônimos com o mesmo literal, um por valor."
+
+#: tools/kg_validate.py
+msgid "The web evidence has impact 4 or more but does not say when the fact holds: no valid_from and no x_valid_from_status."
+msgstr "A evidência web tem impact 4 ou mais, mas não diz quando o fato vale: não tem valid_from nem x_valid_from_status."
+
+#: tools/kg_validate.py
+msgid "The node declares x_valid_from_status (unknown or none) and also has a valid_from: the date is either known or it is not."
+msgstr "O nó declara x_valid_from_status (unknown ou none) e também tem valid_from: ou a data é conhecida, ou não é."
+
+#: tools/kg_validate.py
+msgid "The evidence declares x_valid_from_status: none, but an observed fact almost always has a date."
+msgstr "A evidência declara x_valid_from_status: none, mas um fato observado quase sempre tem data."
+
+#: tools/kg_validate.py
+msgid "Write valid_from with the date of the fact (not the date you read it); if the source gives none, write x_valid_from_status: unknown."
+msgstr "Escreva valid_from com a data do fato (não a data em que você leu); se a fonte não dá nenhuma, escreva x_valid_from_status: unknown."
+
+#: tools/kg_validate.py
+msgid "Keep valid_from and remove x_valid_from_status if the date is known; if not, remove valid_from (a date of access is not the date of the fact)."
+msgstr "Se a data é conhecida, mantenha valid_from e tire o x_valid_from_status; se não é, tire o valid_from (a data de acesso não é a data do fato)."
+
+#: tools/kg_validate.py
+msgid "If the fact has a date nobody knows, write unknown; keep none for a rule, a definition, or a policy that has no date of fact."
+msgstr "Se o fato tem uma data que ninguém sabe, escreva unknown; deixe none para regra, definição ou política, que não têm data do fato."
+
+#: tools/kg_validate.py
+msgid "The question is still pending, but a node in this graph already answers it: a settled node SUPERSEDES it, or a decision that is done SUPPORTS it or TRACES_TO it."
+msgstr "A pergunta segue pendente, mas um nó deste grafo já a respondeu: um nó assentado a SUPERSEDES, ou uma decisão done a SUPPORTS ou TRACES_TO."
+
+#: tools/kg_validate.py
+msgid "Close the question (status: done; answered is not superseded). If it really stays open, the edge does not answer it: say why in the narrative and use the edge that says what it is (the question TRACES_TO the decision it came from, or CONSTRAINS when it only refines)."
+msgstr "Feche a pergunta (status: done; respondida não é superada). Se ela segue aberta de fato, a aresta não a responde: diga por quê na narrative e use a aresta que diz o que ela é (a pergunta TRACES_TO a decisão de onde nasceu, ou CONSTRAINS quando só refina)."
+
+#: tools/kg_validate.py
+msgid "The node's trace: is not an anchor: it holds a command or prose instead of a path, a URL or a node."
+msgstr "O trace: do nó não é âncora: tem um comando ou prosa no lugar de um caminho, uma URL ou um nó."
+
+#: tools/kg_validate.py
+msgid "Leave in trace: only where to go back to (a path, a URL, a node), and move how it was measured to provenance.method and the place inside the source to provenance.locator."
+msgstr "Deixe em trace: só para onde voltar (um caminho, uma URL, um nó), e leve o como-foi-medido para provenance.method e o lugar dentro da fonte para provenance.locator."
+
+#: tools/kg_validate.py
+msgid "The SUPPORTS edge goes from an assertion (claim, decision, rule or policy) to an evidence node: the arrow is inverted, since the evidence is what supports the assertion."
+msgstr "A aresta SUPPORTS sai de uma afirmação (claim, decision, rule ou policy) e chega a um nó evidence: a seta está invertida, porque é a evidência que apoia a afirmação."
+
+#: tools/kg_validate.py
+msgid "Swap from and to, so the evidence SUPPORTS the assertion. When the evidence aggregates or restates the assertion (a round summary, a restated finding), do not swap: the edge that fits is the evidence TRACES_TO the assertion. If the assertion only led to the measurement, say so with the same edge (the evidence TRACES_TO the assertion)."
+msgstr "Troque from e to, para que a evidência apoie a afirmação (SUPPORTS). Quando a evidência agrega ou reafirma a afirmação (o resumo de uma rodada, um achado reafirmado), não troque: a aresta que cabe é a evidência TRACES_TO a afirmação. Se a afirmação só levou à medição, diga isso com a mesma aresta (a evidência TRACES_TO a afirmação)."
+
+#: tools/kg_validate.py
+msgid "The node records a measurement (x_measurement) but cites no criterion it was measured under: it has no x_measured_under with at least one criterion."
+msgstr "O nó registra uma medida (x_measurement), mas não cita o critério sob o qual ela foi medida: não tem x_measured_under com ao menos um critério."
+
+#: tools/kg_validate.py
+msgid "The window of the measurement ends before it starts: window.from is after window.to."
+msgstr "A janela da medida termina antes de começar: window.from é depois de window.to."
+
+#: tools/kg_validate.py
+msgid "The false-positive sample of the measurement has more false positives than items: fp_sample.false_positives is greater than fp_sample.n."
+msgstr "A amostra de falsos positivos da medida tem mais falsos positivos que itens: fp_sample.false_positives é maior que fp_sample.n."
+
+#: tools/kg_validate.py
+msgid "Add x_measured_under with measured_at and criteria, citing the node of the criterion version (x_criterion) and its sha256: a measurement that a refuter can redo needs the rule it was measured under."
+msgstr "Acrescente x_measured_under com measured_at e criteria, citando o nó da versão do critério (x_criterion) e o sha256 dela: a medida que um refutador refaz precisa da regra sob a qual foi medida."
+
+#: tools/kg_validate.py
+msgid "Swap window.from and window.to, or fix the date that is wrong; give both a time with a time zone when the window is shorter than a day."
+msgstr "Troque window.from e window.to, ou corrija a data errada; dê às duas uma hora com fuso quando a janela for menor que um dia."
+
+#: tools/kg_validate.py
+msgid "Fix n (the number of items checked) or false_positives (how many of them were false positives), which cannot exceed n."
+msgstr "Corrija n (o número de itens conferidos) ou false_positives (quantos deles foram falsos positivos), que não pode passar de n."
+
+#: tools/kg_validate.py
+msgid "x_measurement records a measurement as a dated fact that a refuter can redo (v4.31): metric ({name, unit}, name required), window ({from, to}, dates or RFC 3339 date-times, both required), source (the command or file the refuter runs again), and contestable_by (the role that can contest it, never a person) are required; fp_sample ({n, false_positives, method}, n an integer from 1 and false_positives from 0) is optional. The rule it was measured under goes in x_measured_under."
+msgstr "x_measurement registra uma medida como fato datado que um refutador refaz (v4.31): metric ({name, unit}, name obrigatório), window ({from, to}, datas ou data-horas RFC 3339, as duas obrigatórias), source (o comando ou o arquivo que o refutador roda de novo) e contestable_by (o papel que pode contestá-la, nunca uma pessoa) são obrigatórios; fp_sample ({n, false_positives, method}, n inteiro de 1 em diante e false_positives de 0 em diante) é opcional. A regra sob a qual se mediu vai no x_measured_under."
+
+#: tools/kg_validate.py
+msgid "Two closed decisions of this graph share the same x_decision.theme, and no SUPERSEDES edge links one to the other."
+msgstr "Duas decisões fechadas deste grafo têm o mesmo x_decision.theme, e nenhuma aresta SUPERSEDES liga uma à outra."
+
+#: tools/kg_validate.py
+msgid "If the newer decision replaces the older one, add the edge newer SUPERSEDES older and set the older one to superseded. If both stand, give them different themes: the theme names one rule that changes over time."
+msgstr "Se a decisão nova substitui a antiga, acrescente a aresta nova SUPERSEDES antiga e passe a antiga a superseded. Se as duas valem, dê a elas temas diferentes: o tema nomeia uma regra que muda com o tempo."
+
+#: tools/kg_validate.py
+msgid "x_decision goes on a decision node (v4.32): it records who decided, where it came from, what was rejected and the theme of a decision."
+msgstr "x_decision vai num nó decision (v4.32): registra quem decidiu, de onde veio, o que foi descartado e o tema de uma decisão."
+
+#: tools/kg_validate.py
+msgid "x_decision records a decision of the ledger, on a decision node (v4.32): decided_by (the role or person with the authority to decide), source_url (the thread it came from), rejected (a list of the options left out, one text per item, which can be empty), and theme (a slug, such as auth-token-ttl, the stable name of the rule) are all required. There is no field for what it replaces: that is the edge newer SUPERSEDES older."
+msgstr "x_decision registra uma decisão do ledger, num nó decision (v4.32): decided_by (o papel ou a pessoa com autoridade para decidir), source_url (o fio de onde veio), rejected (a lista das opções descartadas, um texto por item, que pode ser vazia) e theme (um slug, como auth-token-ttl, o nome estável da regra) são todas obrigatórias. Não há campo para o que ela substitui: isso é a aresta nova SUPERSEDES antiga."
+
+#: tools/kg_validate.py
+msgid "The verification does not say what it checked: no SUPPORTS, REFUTES or TRACES_TO edge leaves it."
+msgstr "A verificação não diz o que conferiu: nenhuma aresta SUPPORTS, REFUTES ou TRACES_TO sai dela."
+
+#: tools/kg_validate.py
+msgid "The edge that leaves the verification contradicts its verdict."
+msgstr "A aresta que sai da verificação contradiz o verdict dela."
+
+#: tools/kg_validate.py
+msgid "Add the edge from the verification to the delivery it checked: SUPPORTS when the verdict is confirmed, REFUTES when it is diverged, TRACES_TO when it is unverifiable."
+msgstr "Acrescente a aresta da verificação para a entrega que ela conferiu: SUPPORTS quando o verdict é confirmed, REFUTES quando é diverged, TRACES_TO quando é unverifiable."
+
+#: tools/kg_validate.py
+msgid "Make the edge match the verdict: SUPPORTS for confirmed, REFUTES for diverged, TRACES_TO for unverifiable. When the delivery was wrong, the correction is a new delivery that SUPERSEDES it."
+msgstr "Faça a aresta casar com o verdict: SUPPORTS para confirmed, REFUTES para diverged, TRACES_TO para unverifiable. Quando a entrega estava errada, a correção é uma entrega nova que a SUPERSEDES."
+
+#: tools/kg_validate.py
+msgid "x_verification goes on an evidence node (v4.33): the verification is a fact observed by an independent path. The delivery it checks is another node, linked by an edge from the verification."
+msgstr "x_verification vai num nó evidence (v4.33): a verificação é um fato observado por um caminho independente. A entrega que ela confere é outro nó, ligado por uma aresta que sai da verificação."
+
+#: tools/kg_validate.py
+msgid "Drop external_truth or change the verdict (v4.33): with an external truth at hand the check is confirmed or diverged; say in narrative what kept the comparison from being made."
+msgstr "Tire o external_truth ou mude o verdict (v4.33): com uma verdade externa à mão, a conferência dá confirmed ou diverged; diga na narrative o que impediu a comparação."
+
+#: tools/kg_validate.py
+msgid "x_verification records a check of a delivery by an independent path, on an evidence node (v4.33): method (how it was checked), independent_path (the other query, source or clean-context verifier) and verdict (confirmed, diverged or unverifiable) are required; external_truth (what it was reconciled against) is optional, and divergence (the gap found) is required when the verdict is diverged. All are non-empty text."
+msgstr "x_verification registra a conferência de uma entrega por um caminho independente, num nó evidence (v4.33): method (como foi conferida), independent_path (a outra consulta, a outra fonte ou o verificador de contexto limpo) e verdict (confirmed, diverged ou unverifiable) são obrigatórias; external_truth (contra o que se reconciliou) é opcional, e divergence (a diferença achada) é obrigatória quando o verdict é diverged. Todas são texto não vazio."
+
+#: tools/kg_vocab.py
+msgid "when {conditions}"
+msgstr "quando {conditions}"
+
+#: tools/kg_vocab.py
+msgid "when unreadable"
+msgstr "condição ilegível"
+
+#: tools/kg_vocab.py
+msgid "FIELD=VALUE"
+msgstr "CAMPO=VALOR"
+
+#: tools/kg_vocab.py
+msgid "lookup: one fact of the context (repeatable); a conditional label counts only when all its conditions hold"
+msgstr "lookup: um fato do contexto (repetível); um sinônimo condicional só vale quando todas as condições dele valem"
+
+#: tools/kg_vocab.py
+msgid "--when belongs to lookup"
+msgstr "--when é do lookup"
+
+#: tools/kg_vocab.py
+msgid "--when {spec}: write FIELD=VALUE, with the field in the form of a key"
+msgstr "--when {spec}: escreva CAMPO=VALOR, com o campo na forma de uma chave"
+
+#: tools/kg_vocab.py
+msgid "--when {field} given twice: a field has one value in the context"
+msgstr "--when {field} dado duas vezes: um campo tem um valor só no contexto"
+
+msgid "the strict profiles map does not read: {path} ({error})"
+msgstr "o mapa dos perfis estritos não se lê: {path} ({error})"
+
+msgid "unknown strict profile: {name} (the map has: {known})"
+msgstr "perfil estrito desconhecido: {name} (o mapa tem: {known})"
+
+msgid "· --touched: strict profile {profile} applied ({count} codes: {codes})"
+msgstr "· --touched: perfil estrito {profile} aplicado ({count} códigos: {codes})"
+
+msgid "GATE BROKEN  --profile only goes with --touched (a strict profile charges only the touched nodes)"
+msgstr "GATE QUEBRADO  --profile só vale com --touched (um perfil estrito cobra só os nós tocados)"
+
+msgid "only with --touched: also charge, on the touched nodes, the SHOULD codes of an opt-in strict profile from spec/kg-strict-profiles.json (for example strict-1); an unknown profile is rc 2"
+msgstr "só com --touched: cobra também, nos nós tocados, os códigos SHOULD de um perfil estrito opcional de spec/kg-strict-profiles.json (por exemplo strict-1); perfil desconhecido dá rc 2"
+
+#: tools/kg_conformance.py
+msgid "{rel}: unknown strict profile {name} in {file}"
+msgstr "{rel}: perfil estrito desconhecido {name} em {file}"
+
+#: tools/kg_gate.py
+msgid "another mode, which never fails: lists, per graph and per code, the debt of an opt-in strict profile on every node of the corpus (for example strict-1); rc 2 for an unknown profile, an unreadable map, a --repo that is not git, or an option other than --repo, --exclude and --no-default-excludes"
+msgstr "outro modo, que nunca reprova: lista, por grafo e por código, a dívida de um perfil estrito opcional em todos os nós do corpus (por exemplo strict-1); rc 2 para perfil desconhecido, mapa ilegível, --repo que não é git, ou opção que não seja --repo, --exclude e --no-default-excludes"
+
+#: tools/kg_gate.py
+msgid "GATE BROKEN  --profile-report goes alone, with --repo, --exclude and --no-default-excludes only (it reports and does not judge)"
+msgstr "GATE QUEBRADO  --profile-report vai sozinho, só com --repo, --exclude e --no-default-excludes (ele reporta e não julga)"
+
+#: tools/kg_gate.py
+msgid "· profile report {profile} ({count} codes: {codes}): {graphs} graphs measured, {debtors} with debt, {total} occurrences on nodes"
+msgstr "· relatório do perfil {profile} ({count} códigos: {codes}): {graphs} grafos medidos, {debtors} com dívida, {total} ocorrências em nós"
+
+#: tools/kg_gate.py
+msgid "  {code}: {count} occurrence(s) in {graphs} graph(s)"
+msgstr "  {code}: {count} ocorrência(s) em {graphs} grafo(s)"
+
+#: tools/kg_gate.py
+msgid "· not read (does not parse): {graph}"
+msgstr "· não lido (não parseia): {graph}"
+
+#: tools/kg_gate.py
+msgid "· which graphs turned the profile on is not measured: the profile is turned on in the adopter's CI, not in the graph (an open design decision)"
+msgstr "· quais grafos ligaram o perfil não é medido: o perfil é ligado no CI de quem adota, não no grafo (decisão de desenho em aberto)"
+
+#: tools/kg_gate.py
+msgid "· the report never fails (rc 0); an unquoted date outside a node (meta, an edge) is not counted, as in --profile"
+msgstr "· o relatório nunca reprova (rc 0); a data sem aspas fora de um nó (meta, aresta) não é contada, como no --profile"
+
+#: tools/kg_gate.py
+msgid "  {graph}: {codes}"
+msgstr "  {graph}: {codes}"
+
+#: tools/kg_validate.py
+msgid ", or "
+msgstr ", ou "
+
+#: tools/kg_validate.py
+msgid "Add the field \"{field}\"."
+msgstr "Adicione o campo «{field}»."
+
+#: tools/kg_validate.py
+msgid "Add the field \"{field}\": {expected}."
+msgstr "Adicione o campo «{field}»: {expected}."
+
+#: tools/kg_validate.py
+msgid "Fix the path or the id of the external end (<path>#<id>, the path relative to the repository root), or remove the edge if the target node is gone."
+msgstr "Corrija o caminho ou o id da ponta externa (<caminho>#<id>, o caminho relativo à raiz do repositório), ou remova a aresta se o nó de destino não existe mais."
+
+#: tools/kg_validate.py
+msgid "Fix the syntax at the line shown. In YAML, indent with spaces (never tabs), put a space after each colon, and quote text that has : or #. In JSON, drop comments, trailing commas, and single quotes."
+msgstr "Corrija a sintaxe na linha indicada. No YAML, indente com espaços (nunca tab), ponha um espaço depois de cada dois-pontos e ponha entre aspas o texto que tem : ou #. No JSON, tire comentários, vírgulas sobrando e aspas simples."
+
+#: tools/kg_validate.py
+msgid "Keep one graph per file: remove the extra --- separator, or move each document to a file of its own."
+msgstr "Mantenha um grafo por arquivo: remova o separador --- a mais, ou mova cada documento para um arquivo próprio."
+
+#: tools/kg_validate.py
+msgid "Keep the key once in that map: merge the two values, or rename one of them (an extension takes the x_ prefix)."
+msgstr "Deixe a chave uma vez só naquele mapa: junte os dois valores, ou renomeie um deles (uma extensão leva o prefixo x_)."
+
+#: tools/kg_validate.py
+msgid "Make the root a map with the keys meta, nodes, and edges, starting at column 0, not a list or a text."
+msgstr "Faça da raiz um mapa com as chaves meta, nodes e edges, começando na coluna 0, e não uma lista ou um texto."
+
+#: tools/kg_validate.py
+msgid "Point from to the id of a node in this file (ids are case-sensitive) or add that node; if the node lives in another graph, move the edge to external_edges, with from: <path>#<id>."
+msgstr "Aponte from para o id de um nó deste arquivo (o id diferencia maiúsculas de minúsculas) ou acrescente esse nó; se o nó vive em outro grafo, mova a aresta para external_edges, com from: <caminho>#<id>."
+
+#: tools/kg_validate.py
+msgid "Point the local end (the one without #) to the id of a node in this file, or add that node; the other end is the external one, <path>#<id>."
+msgstr "Aponte a ponta local (a que não tem #) para o id de um nó deste arquivo, ou acrescente esse nó; a outra ponta é a externa, <caminho>#<id>."
+
+#: tools/kg_validate.py
+msgid "Point to to the id of a node in this file (ids are case-sensitive) or add that node; if the node lives in another graph, move the edge to external_edges, with to: <path>#<id>."
+msgstr "Aponte to para o id de um nó deste arquivo (o id diferencia maiúsculas de minúsculas) ou acrescente esse nó; se o nó vive em outro grafo, mova a aresta para external_edges, com to: <caminho>#<id>."
+
+#: tools/kg_validate.py
+msgid "Point trigger to the id of the event node in this file that fires the transition, add that node, or remove trigger."
+msgstr "Aponte trigger para o id do nó de evento deste arquivo que dispara a transição, acrescente esse nó, ou remova o trigger."
+
+#: tools/kg_validate.py
+msgid "Rename the key so that its name matches {pattern}, or remove it."
+msgstr "Renomeie a chave para que o nome case com {pattern}, ou remova-a."
+
+#: tools/kg_validate.py
+msgid "The edge fields are in the kg-ssot manual, Format chapter, section Edge (docs/manual/03-format.md in the full release)."
+msgstr "Os campos da aresta estão no manual do kg-ssot, capítulo Formato, seção Aresta (docs/manual/pt-BR/03-formato.md na release completa)."
+
+#: tools/kg_validate.py
+msgid "The external edge fields are in the kg-ssot manual, Format chapter, section External edge (docs/manual/03-format.md in the full release)."
+msgstr "Os campos da aresta externa estão no manual do kg-ssot, capítulo Formato, seção Aresta externa (docs/manual/pt-BR/03-formato.md na release completa)."
+
+#: tools/kg_validate.py
+msgid "The meta fields are in the kg-ssot manual, Format chapter, section meta (docs/manual/03-format.md in the full release)."
+msgstr "Os campos do meta estão no manual do kg-ssot, capítulo Formato, seção meta (docs/manual/pt-BR/03-formato.md na release completa)."
+
+#: tools/kg_validate.py
+msgid "The node fields are in the kg-ssot manual, Format chapter, section Node (docs/manual/03-format.md in the full release)."
+msgstr "Os campos do nó estão no manual do kg-ssot, capítulo Formato, seção Nó (docs/manual/pt-BR/03-formato.md na release completa)."
+
+#: tools/kg_validate.py
+msgid "The top-level keys are in the kg-ssot manual, Format chapter, section Top level (docs/manual/03-format.md in the full release)."
+msgstr "As chaves do topo estão no manual do kg-ssot, capítulo Formato, seção Topo (docs/manual/pt-BR/03-formato.md na release completa)."
+
+#: tools/kg_validate.py
+msgid "Use one of: {values}."
+msgstr "Use um de: {values}."
+
+#: tools/kg_validate.py
+msgid "Write \"{field}\" as a finite number within ±9007199254740991, or as text in quotes: JSON has no .nan or .inf, and a JS reader loses a larger integer."
+msgstr "Escreva «{field}» como número finito dentro de ±9007199254740991, ou como texto entre aspas: o JSON não tem .nan nem .inf, e um leitor JS perde um inteiro maior."
+
+#: tools/kg_validate.py
+msgid "Write \"{field}\" as {expected}."
+msgstr "Escreva «{field}» como {expected}."
+
+#: tools/kg_validate.py
+msgid "Write each item of \"{list}\" as {expected}."
+msgstr "Escreva cada item de «{list}» como {expected}."
+
+#: tools/kg_validate.py
+msgid "Write the graph: a map with meta (schema_version: \"1\" and id), nodes, and edges. The shape is in the kg-ssot manual, Format chapter (docs/manual/03-format.md in the full release)."
+msgstr "Escreva o grafo: um mapa com meta (schema_version: \"1\" e id), nodes e edges. A forma está no manual do kg-ssot, capítulo Formato (docs/manual/pt-BR/03-formato.md na release completa)."
+
+#: tools/kg_validate.py
+msgid "Write {field}: {value}."
+msgstr "Escreva {field}: {value}."
+
+#: tools/kg_validate.py
+msgid "a real calendar date YYYY-MM-DD in quotes, such as \"2026-12-08\""
+msgstr "uma data real do calendário AAAA-MM-DD entre aspas, como \"2026-12-08\""
+
+#: tools/kg_validate.py
+msgid "a date in quotes: YYYY, YYYY-MM, or a real calendar date YYYY-MM-DD"
+msgstr "uma data entre aspas: AAAA, AAAA-MM ou uma data real do calendário AAAA-MM-DD"
+
+#: tools/kg_validate.py
+msgid "a finite number"
+msgstr "um número finito"
+
+#: tools/kg_validate.py
+msgid "a list"
+msgstr "uma lista"
+
+#: tools/kg_validate.py
+msgid "a list with at least {min} item(s)"
+msgstr "uma lista com pelo menos {min} item(ns)"
+
+#: tools/kg_validate.py
+msgid "a map (key: value)"
+msgstr "um mapa (chave: valor)"
+
+#: tools/kg_validate.py
+msgid "a node id: a letter, then letters, digits, or _ (such as C_LOGIN_OK)"
+msgstr "um id de nó: uma letra, depois letras, dígitos ou _ (como C_LOGIN_OK)"
+
+#: tools/kg_validate.py
+msgid "a number from {min} to {max}"
+msgstr "um número de {min} a {max}"
+
+#: tools/kg_validate.py
+msgid "a reference to a node of another graph, <path>.kg.yaml#<id> (or .kg.json), with the path relative to the repository root"
+msgstr "uma referência a um nó de outro grafo, <caminho>.kg.yaml#<id> (ou .kg.json), com o caminho relativo à raiz do repositório"
+
+#: tools/kg_validate.py
+msgid "a whole number"
+msgstr "um número inteiro"
+
+#: tools/kg_validate.py
+msgid "a whole number from {min} to {max}"
+msgstr "um número inteiro de {min} a {max}"
+
+#: tools/kg_validate.py
+msgid "null"
+msgstr "null"
+
+#: tools/kg_validate.py
+msgid "one of: {values}"
+msgstr "um de: {values}"
+
+#: tools/kg_validate.py
+msgid "text"
+msgstr "texto"
+
+#: tools/kg_validate.py
+msgid "text of up to {max} characters"
+msgstr "texto de até {max} caracteres"
+
+#: tools/kg_validate.py
+msgid "text that is not empty"
+msgstr "texto que não seja vazio"
+
+#: tools/kg_validate.py
+msgid "text that matches the pattern {pattern}"
+msgstr "texto que case com o padrão {pattern}"
+
+#: tools/kg_validate.py
+msgid "true or false"
+msgstr "true ou false"
+
+#: tools/kg_validate.py
+msgid "A minimal valid {type} node is in spec/examples/{type}.kg.yaml in the full kg-ssot release."
+msgstr "Um nó {type} mínimo e válido está em spec/examples/{type}.kg.yaml na release completa do kg-ssot."
+
+#: tools/kg_validate.py
+msgid "If it already is one, a value inside it is outside the JSON model: write each number finite and within ±9007199254740991, or as text in quotes."
+msgstr "Se já é, um valor dentro dele está fora do modelo JSON: escreva cada número finito e dentro de ±9007199254740991, ou como texto entre aspas."
+
+#: tools/kg_validate.py
+msgid "A provenance with node_sha256 cites a node of another graph: write scheme: kg-node, or drop node_sha256."
+msgstr "Uma provenance com node_sha256 cita um nó de outro grafo: escreva scheme: kg-node, ou tire o node_sha256."
+
+#: tools/kg_validate.py
+msgid "Add to. On an external edge, exactly one end is <path>#<id> of another graph and the other is an id of this file; without from, to is the external end."
+msgstr "Acrescente o to. Numa aresta externa, exatamente uma ponta é <caminho>#<id> de outro grafo e a outra é um id deste arquivo; sem from, o to é a ponta externa."
+
+#: tools/kg_validate.py
+msgid "An external edge has exactly one end in this graph: when from is present, one of from and to is an id of this file and the other is <path>#<id> of another graph (the path from the repository root, ending in .kg.yaml or .kg.json). Without from, to is the external end, <path>#<id>, and the edge stands for the whole graph."
+msgstr "Uma aresta externa tem exatamente uma ponta neste grafo: com from, um entre from e to é um id deste arquivo e o outro é <caminho>#<id> de outro grafo (o caminho a partir da raiz do repositório, terminado em .kg.yaml ou .kg.json). Sem from, o to é a ponta externa, <caminho>#<id>, e a aresta vale pelo grafo inteiro."
+
+#: tools/kg_validate.py
+msgid "The form of the locator depends on provenance.scheme: json-pointer /a/b; text line=10 or char=5,9; csv row=4, col=2 or cell=4,2; pdf page=3; media t=10,20; quote the exact text; html #id; kg-node #ID; receipt receipt:<repo>/<session>/<file>. Fix the locator or the scheme. The table is in the kg-ssot manual, Contract chapter, «Where in the source» (docs/manual/04-contract.md in the full release)."
+msgstr "A forma do locator depende do provenance.scheme: json-pointer /a/b; text line=10 ou char=5,9; csv row=4, col=2 ou cell=4,2; pdf page=3; media t=10,20; quote o texto exato; html #id; kg-node #ID; receipt receipt:<repo>/<sessão>/<arquivo>. Corrija o locator ou o scheme. A tabela está no manual do kg-ssot, capítulo Contrato, «Onde na fonte» (docs/manual/pt-BR/04-contrato.md na release completa)."
+
+#: tools/kg_validate.py
+msgid "Write retain_for as an ISO 8601 duration greater than zero, in quotes, such as \"P90D\" or \"P5Y\"; a zero duration such as P0D keeps nothing."
+msgstr "Escreva retain_for como uma duração ISO 8601 maior que zero, entre aspas, como \"P90D\" ou \"P5Y\"; uma duração zero como P0D não guarda nada."
+
+#: tools/kg_validate.py
+msgid "Write reverify_every as an ISO 8601 duration greater than zero, in quotes, such as \"P30D\", \"P1W\" or \"P1Y\"; a zero duration such as P0D is no cadence."
+msgstr "Escreva reverify_every como uma duração ISO 8601 maior que zero, entre aspas, como \"P30D\", \"P1W\" ou \"P1Y\"; uma duração zero como P0D não é cadência."
+
+#: tools/kg_query.py
+msgid "{flag} {value}: the edge type is written {canonical}; read as {canonical}"
+msgstr "{flag} {value}: o tipo de aresta se escreve {canonical}; lido como {canonical}"
+
+#: tools/kg_query.py
+msgid "{flag} {value}: not an edge type; the valid ones are {valid}"
+msgstr "{flag} {value}: não é tipo de aresta; os válidos são {valid}"
+
+#: tools/kg_query.py
+msgid "--edge-type goes with --around, --chain or --edges"
+msgstr "--edge-type vai com --around, --chain ou --edges"
+
+#: tools/kg_query.py
+msgid "--where edge_type={value}: one type per condition; for more than one, use --edge-type A,B"
+msgstr "--where edge_type={value}: um tipo por condição; para mais de um, use --edge-type A,B"
+
+#: tools/kg_query.py
+msgid "--decision and --revisit follow their own edges: they do not take --edge-type"
+msgstr "--decision e --revisit seguem as arestas deles: não aceitam --edge-type"
+
+#: tools/kg_query.py
+msgid "TYPE"
+msgstr "TIPO"
+
+#: tools/kg_query.py
+msgid "with --around, --chain or --edges, only the edges of this type (repeatable, or A,B): a type of the contract or of the corpus; lower case is read as the type, with a warning, and an unknown type is broken input (rc 2)"
+msgstr "com --around, --chain ou --edges, só as arestas deste tipo (repetível, ou A,B): um tipo do contrato ou do corpus; a minúscula é lida como o tipo, com aviso, e o tipo que não existe é entrada quebrada (rc 2)"
+
+#: tools/kg_query.py
+msgid "the recipe table {path} cannot be read: {error}"
+msgstr "a tabela de receitas {path} não pode ser lida: {error}"
+
+#: tools/kg_query.py
+msgid "the recipe table {path} is not {version}"
+msgstr "a tabela de receitas {path} não é {version}"
+
+#: tools/kg_query.py
+msgid "--recipe {name}: no such recipe; the recipes are {names} (--recipe list)"
+msgstr "--recipe {name}: essa receita não existe; as receitas são {names} (--recipe list)"
+
+#: tools/kg_query.py
+msgid "--recipe {name}: {item} is not PARAM=VALUE"
+msgstr "--recipe {name}: {item} não é PARAM=VALOR"
+
+#: tools/kg_query.py
+msgid "--recipe {name}: the recipe has no parameter {param}; it has {params}"
+msgstr "--recipe {name}: a receita não tem o parâmetro {param}; ela tem {params}"
+
+#: tools/kg_query.py
+msgid "none"
+msgstr "nenhum"
+
+#: tools/kg_query.py
+msgid "--recipe {name}: give {params} (PARAM=VALUE): {about}"
+msgstr "--recipe {name}: dê {params} (PARAM=VALOR): {about}"
+
+#: tools/kg_query.py
+msgid "· {n} recipe(s); run one with --recipe NAME PARAM=VALUE ..."
+msgstr "· {n} receita(s); rode uma com --recipe NOME PARAM=VALOR ..."
+
+#: tools/kg_query.py
+msgid "--recipe takes a name, or list"
+msgstr "--recipe pede um nome, ou list"
+
+#: tools/kg_query.py
+msgid "--recipe list takes no PARAM=VALUE"
+msgstr "--recipe list não aceita PARAM=VALOR"
+
+#: tools/kg_query.py
+msgid "--recipe takes one recipe at a time"
+msgstr "--recipe roda uma receita por vez"
+
+#: tools/kg_query.py
+msgid "run a named recipe of spec/kg-query-recipes.json, followed by its PARAM=VALUE; --recipe list lists them, each with the question it answers; a kg_diff recipe prints the command"
+msgstr "roda uma receita com nome de spec/kg-query-recipes.json, seguida dos PARAM=VALOR dela; --recipe list lista as receitas, cada uma com a pergunta que responde; a receita de kg_diff imprime o comando"
+
+#: tools/kg_query.py
+msgid "{flag} {path}: the file cannot be read: {error}"
+msgstr "{flag} {path}: o arquivo não se lê: {error}"
+
+#: tools/kg_query.py
+msgid "{flag} {path}:{line}: one id per line"
+msgstr "{flag} {path}:{line}: um id por linha"
+
+#: tools/kg_query.py
+msgid "--ids-file {path}: the file has no id"
+msgstr "--ids-file {path}: o arquivo não tem nenhum id"
+
+#: tools/kg_query.py
+msgid "only the ids listed in the file, one per line (# starts a comment); repeatable; with --edges, only the edges whose two ends are in the list"
+msgstr "só os ids listados no arquivo, um por linha (# abre um comentário); repetível; com --edges, só as arestas com as duas pontas na lista"
+
+#: tools/kg_query.py
+msgid "leave out the ids listed in the file, one per line (# starts a comment); repeatable; with --edges, the edges with either end in the list"
+msgstr "deixa de fora os ids listados no arquivo, um por linha (# abre um comentário); repetível; com --edges, as arestas com qualquer ponta na lista"
+
+#: tools/kg_query.py
+msgid "--ids-file and --exclude-ids-file filter the node queries and --edges, not --decision, --chain or --revisit"
+msgstr "--ids-file e --exclude-ids-file filtram as consultas de nós e o --edges, não o --decision, o --chain ou o --revisit"
+
+#: tools/kg_query.py
+msgid "--where {item}: {key} is a number: use =, >, >=, < or <= and a number"
+msgstr "--where {item}: {key} é um número: use =, >, >=, < ou <= e um número"
+
+#: tools/kg_query.py
+msgid "--where {item}: ={op} is not an operator: write {key}{op}={number} or {key}{op}{number}"
+msgstr "--where {item}: ={op} não é um operador: escreva {key}{op}={number} ou {key}{op}{number}"
+
+#: tools/kg_query.py
+msgid "--where {item}: {key} is text: use =, ^= or *="
+msgstr "--where {item}: {key} é texto: use =, ^= ou *="
+
+#: tools/kg_query.py
+msgid "--where {item}: {op} compares numbers, and {value} is not a number"
+msgstr "--where {item}: {op} compara números, e {value} não é número"
+
+#: tools/kg_query.py
+msgid "… {n} more"
+msgstr "… {n} mais"
+
+#: tools/kg_query.py
+msgid "human (the default), json, or brief: one line per result, the id and the --fields, and a last line with how many were left out"
+msgstr "human (o padrão), json, ou brief: uma linha por resultado, o id e os --fields, e uma última linha com quantos ficaram de fora"
+
+#: tools/kg_query.py
+msgid "--format brief lists nodes, edges or groups: use human or json with --chain, --decision or --revisit"
+msgstr "--format brief lista nós, arestas ou grupos: use human ou json com --chain, --decision ou --revisit"
+
+#: tools/kg_validate.py
+msgid "CODE"
+msgstr "CÓDIGO"
+
+#: tools/kg_validate.py
+msgid "explains a code (severity, fix, example, manual) without reading any file; with --format json, the object kg-ssot.explain/1"
+msgstr "explica um código (severidade, conserto, exemplo, manual) sem ler arquivo; com --format json, o objeto kg-ssot.explain/1"
+
+#: tools/kg_validate.py
+msgid "--explain takes only a code (and --format): it does not combine with files or with another mode"
+msgstr "--explain recebe só um código (e o --format): não se combina com arquivos nem com outro modo"
+
+#: tools/kg_validate.py
+msgid "--explain {code}: unknown code (the codes are in the kg-ssot manual, Troubleshooting chapter)"
+msgstr "--explain {code}: código desconhecido (os códigos estão no manual do kg-ssot, capítulo Problemas comuns)"
+
+#: tools/kg_validate.py
+msgid "severity: {severity}"
+msgstr "severidade: {severity}"
+
+#: tools/kg_validate.py
+msgid "(the same form fails in one case and warns in another: the --where output says which)"
+msgstr "(a mesma forma reprova num caso e avisa noutro: a saída do --where diz qual)"
+
+#: tools/kg_validate.py
+msgid "emitted by: {tool}"
+msgstr "emitido por: {tool}"
+
+#: tools/kg_validate.py
+msgid "what it means: {message}"
+msgstr "o que significa: {message}"
+
+#: tools/kg_validate.py
+msgid "how to fix: {hint}"
+msgstr "como consertar: {hint}"
+
+#: tools/kg_validate.py
+msgid "example: {path}"
+msgstr "exemplo: {path}"
+
+#: tools/kg_validate.py
+msgid "manual: {path}"
+msgstr "manual: {path}"
+
+#: tools/kg_migrate.py
+msgid "a date used as a key: quote it by hand"
+msgstr "uma data usada como chave: ponha as aspas à mão"
+
+#: tools/kg_migrate.py
+msgid "the date is a block scalar (| or >): edit it by hand"
+msgstr "a data é um escalar de bloco (| ou >): edite à mão"
+
+#: tools/kg_migrate.py
+msgid "the value of a date key is not a date"
+msgstr "o valor da chave de data não é data"
+
+#: tools/kg_migrate.py
+msgid "the date is in flow style ({...} or [...]): edit it by hand"
+msgstr "a data está em estilo de fluxo ({...} ou [...]): edite à mão"
+
+#: tools/kg_migrate.py
+msgid "the date has an anchor (&) or an alias (*)"
+msgstr "a data tem âncora (&) ou alias (*)"
+
+#: tools/kg_migrate.py
+msgid "the date is written in a form the migrator does not edit"
+msgstr "a data está escrita numa forma que o migrador não edita"
+
+#: tools/kg_migrate.py
+msgid "the reread document differs from the old one beyond the quoted dates"
+msgstr "o documento relido difere do antigo além das datas postas entre aspas"
+
+#: tools/kg_migrate.py
+msgid "the text diff touched a line without a quoted date"
+msgstr "o diff do texto tocou uma linha sem data posta entre aspas"
+
+#: tools/kg_migrate.py
+msgid "QUOTE"
+msgstr "ASPAS"
+
+#: tools/kg_migrate.py
+msgid "· by key:"
+msgstr "· por chave:"
+
+#: tools/kg_migrate.py
+msgid "· {quotes} date(s) to quote in {files} file(s), {review} for the reviewer; yaml.unquoted-date in {before} file(s) before{after}{written}"
+msgstr "· {quotes} data(s) a pôr entre aspas em {files} arquivo(s), {review} para o revisor; yaml.unquoted-date em {before} arquivo(s) antes{after}{written}"
+
+#: tools/kg_migrate.py
+msgid ", {n} after"
+msgstr ", {n} depois"
+
+#: tools/kg_migrate.py
+msgid "quotes the unquoted ISO dates of the date keys (4.69)"
+msgstr "põe aspas nas datas ISO sem aspas das chaves de data (4.69)"
+
+#: tools/kg_migrate.py
+msgid "lists the dates to quote and those for the reviewer without writing anything"
+msgstr "lista as datas a pôr entre aspas e as do revisor sem gravar nada"
+
+#: tools/kg_migrate.py
+msgid "writes the quotes, with invariance and gate per file"
+msgstr "grava as aspas, com invariância e gate por arquivo"
+
+#: tools/kg_validate.py
+msgid "--json {path}: the output of --json is a report file, never a graph (.kg.yaml or .kg.json); it takes the path to write, not a switch"
+msgstr "--json {path}: a saída do --json é um arquivo de relatório, nunca um grafo (.kg.yaml ou .kg.json); ele recebe o caminho a gravar, não é uma chave"
+
+#: tools/kg_validate.py
+msgid "--json {path}: the output is one of the files read"
+msgstr "--json {path}: a saída é um dos arquivos lidos"
+
+#: tools/kg_migrate.py
+msgid "an unquoted date outside a date place of the contract (an x_ field of the adopter, an edge, another key): edit it by hand"
+msgstr "uma data sem aspas fora de um lugar de data do contrato (um campo x_ do adotante, uma aresta, outra chave): edite à mão"
+
+#: tools/kg_migrate.py
+msgid "a year or a year and month under a key named like a date of the contract, outside the place where the contract defines it: not edited"
+msgstr "um ano ou ano-mês sob uma chave com nome de data do contrato, fora do lugar em que o contrato a define: não é editado"
+
+#: tools/kg_migrate.py
+msgid "this date place takes a full date (YYYY-MM-DD), not a year or a year and month"
+msgstr "este lugar de data pede a data inteira (AAAA-MM-DD), não o ano nem o ano-mês"
+
+#: tools/kg_validate.py
+msgid "The edge starts at an id (from) that is not a node of this file."
+msgstr "A aresta parte de um id (from) que não é nó deste arquivo."
+
+#: tools/kg_validate.py
+msgid "The edge ends at an id (to) that is not a node of this file."
+msgstr "A aresta chega a um id (to) que não é nó deste arquivo."
+
+#: tools/kg_validate.py
+msgid "The trigger of the TRANSITIONS edge is an id that is not a node of this file."
+msgstr "O trigger da aresta TRANSITIONS é um id que não é nó deste arquivo."
+
+#: tools/kg_validate.py
+msgid "The legacy on key of the edge is an id that is not a node of this file."
+msgstr "A chave legada on da aresta é um id que não é nó deste arquivo."
+
+#: tools/kg_validate.py
+msgid "--json {path}: cannot write: {error}"
+msgstr "--json {path}: não dá para gravar: {error}"

@@ -96,10 +96,33 @@ segredos. Ela é a 1ª camada e o hook é a 2ª: nenhuma substitui a outra, e ne
 - **O que fica fora de propósito:** o que a casa faz todo dia (`reset --hard`, `branch -D`, `worktree remove
   --force`, `--force-with-lease`, `rm -rf` de pasta de trabalho) e o que já tem veto por hook com caminho verificado
   (merge e push na main: num repo sem o script verificado o hook avisa em vez de vetar, e o deny tiraria essa saída).
+- **O deny não segura toda forma em `bypassPermissions` (medido em 2.1.330–2.1.332, SAC-551):** por isso todo ato
+  irreversível do deny tem também veto por hook, e o hook não depende do deny. O `pretooluse-deny-mirror.sh` veta
+  `filter-branch`/`filter-repo`, `rm` recursivo da raiz, da home e do `.git` do projeto, `gh repo delete`,
+  `gh release delete` e `--visibility`. O `protect-main` veta a força dura e o `clean -x`. Os dois veem também o
+  `eval` literal. Regra nova no deny pede o veto irmão no hook, no mesmo PR. Grafo:
+  `docs/evolution/research/guard-deny-mirror-2026-11/deny-mirror-2026-11.kg.yaml`.
 - **Medido em 2.1.319:** a regra `Read` alcança comando conhecido no Bash **quando o arquivo é nomeado** (`cat`,
   `grep`, `rg`, `sed`, `base64`), e também inspeção (`ls` e `stat` do arquivo: use `test -f`). Vale em
   `bypassPermissions`. Script chamado pela linha **não** é visto, e é assim que o merge verificado e a publicação de
   porta seguem andando.
+- **PR de guarda e a catraca do repo próprio (2026-11-18, `D_SESSIONS_MERGE_OWN_PRS_INCL_GUARD_1118`):** o
+  O merge verificado do core deixa a sessão mergear o PR que toca guarda sem `--maestro` quando o resíduo declara
+  refutador independente (`elenxo_isolado: true`, verdict aceito, diff carimbado), e recusa qualquer merge da sessão fora
+  do repo próprio listado (core ou `owner_session:` no `members.yaml` de origin/main, dono da família); o veto `exit 2`
+  dos atos do maestro NÃO vira `ask`: a doc não garante que o `ask` do hook sobreviva ao `bypassPermissions`, que é o
+  modo desta casa.
+  Depois da revisão separada (REJECTED do cf2729c53): `--maestro` e `ONION_PR_MERGE_VERIFIED_TEST` só valem na sessão
+  do core, cujo hook os veta; sem `--repo` o gh recebe `GH_REPO` do alvo julgado e alvo ambíguo recusa; e o PR que toca
+  o registro de membros, o script do merge verificado, a tabela de atos do MOAT ou o veto de que a catraca depende (o
+  `pretooluse-moat-gate.sh`, o `lib/moat-judge.py`, o `lib/invocation-lines.sh` e os `settings*.json`) segue do maestro. **Tetos
+  declarados:** host GitHub Enterprise (o slug não carrega o host), chave do `members.yaml` entre aspas, processo
+  desligado da árvore (`setsid`/`nohup` com o pai morto perde o ancestral Claude), Claude instalado por npm (o
+  executável não casa `*/claude/versions/*` nem `*/bin/claude`) e sessão que reaponta o próprio origin para o core.
+  **Lista privada (2026-11-19, `D_PRIVATE_OWNER_SESSIONS_1119`):** o membro de consultoria (id neutro, `remote: n/a`)
+  entra pela lista fora do repo (`~/.config/onion/private-owner-sessions.tsv`, modo 600), só quando o alvo não casa
+  remote público, com membro `kind: adopter` e `remote: n/a` em origin/main e o mesmo dono do core; a recusa da catraca nomeia o member_id, nunca
+  o slug, e no CI a lista não é lida.
 - **`Read(...)` de caminho do home vira bloqueio do sistema sob sandbox.** O Claude Code a aplica como negação de leitura
   do sandbox: o processo do Bash não lê aquele caminho, inclusive quando o leitor é a maquinaria. Com a regra do
   `hosts.yml` do `gh`, `gh auth status` e o credential helper do git quebram (medido). A exceção
@@ -113,7 +136,7 @@ segredos. Ela é a 1ª camada e o hook é a 2ª: nenhuma substitui a outra, e ne
   do maestro (2026-11-08, revogável): criar ou editar `.env` com segredo não é trabalho de agente. `.env.example` segue
   livre, e o `cp .env.example .env` do setup e o `>> .env` passam pelo Bash.
 - **O que ela NÃO cobre, medido:** busca recursiva sem nomear o arquivo (`grep -rn X pasta` devolve o `.env` de
-  dentro), `bash -c '…'`, `eval`, refspec `+`, `rm -Rf`, `find -delete`, interpretador (`python3 -c`), `tar`, `xxd`,
+  dentro), `bash -c '…'`, `eval`, `rm -Rf`, `find -delete`, interpretador (`python3 -c`), `tar`, `xxd`,
   glob (`cat .e*`), sufixo fora da lista (`.env.foo`), script que faz por dentro, `git -C . push origin x -uf` (flag
   combinada no fim, com `-C`), `git push -uvf`, `-vuf`, `-quf`, `-uqf` e o `-q` no meio do grupo do clean (`-qfdx`,
   `-fqdx`, `-qdfx`, `-fdqx`, `-qfdX`). Lista de formas não fecha contra variação; o que fecha
@@ -125,7 +148,31 @@ segredos. Ela é a 1ª camada e o hook é a 2ª: nenhuma substitui a outra, e ne
   grava no home: o efeito isolado do deny sobre ela **não foi medido**.
 - **Custo:** o curinga atravessa espaços, então a menção dentro de `git -C . …` cai junto: `git -C . commit -m "… git
   push --force …"`, `-m "… git clean -x …"`, `git -C . log --grep 'x push -f y'` (no `git commit` sem `-C` não cai).
-  E `rm -f my-report /`, porque `-*r*` lê o `r` do nome, e `git -C clean status -x`, com pasta chamada `clean`. Saída: o maestro roda fora da sessão (`!`).
+  E `rm -f my-report /`, porque `-*r*` lê o `r` do nome. Saída: o maestro roda fora da sessão (`!`).
+- **Refspec `+` e simulação do clean (2026-11-20, `fix/deny-force-refspec-1120`, medido em 2.1.329):** `git push origin
+  +main` força sem flag e passava; caem agora `git push* +*`, `git -* push +*` e `git -* push * +*` (aspas não salvam:
+  o motor as tira). Custo: `+` no começo de argumento do push que não é refspec (`-o "ci +skip"`), a menção dentro de
+  `git -C . commit -m "… push … +x"` e o pipe, que o motor julga inteiro (`git push origin x | tail -n +2` cai; use
+  `| tail -n 2` ou `| sed 1d`). As regras `git clean* -x*`, com o curinga no MEIO, barravam `git clean -n -x`, que só
+  lista: o glob não sabe dizer "exceto `-n`". Foram aposentadas em `deny-retired.tsv` e trocadas pelo grupo destrutivo como
+  1º argumento (`git clean -fdx*`); a ordem livre (`git clean -f -d -x`, `-e keep -fdx`) é julgada por token no hook
+  `pretooluse-protect-main.sh`, que deixa passar `-n` e `--dry-run` (e veta `--exc -n`, porque o git toma o `-n` como
+  padrão do `--exclude` abreviado). Teto: o `-n` DEPOIS do grupo (`git clean -fdx -n`, `git clean -x -n`) ou grudado no
+  fim dele (`-xn`, `-fdxn`) segue barrado pelo deny; ponha o `-n` antes. `eval` segue fora dos dois. Saiu de brinde o custo `git -C clean status -x`.
+- **Notas de campo da messaging (2026-11-24, `fix/deny-field-notes-1124`, medido em 2.1.331):** com `$(…)` ou crase,
+  o motor também julga o comando INTEIRO. Por isso `git push … && gh pr create --title "a +b" --body "$(…)"` caía em
+  `git push* +*`. As três regras do `+` foram aposentadas e trocadas por `git push origin +*` e `git -* push origin +*`.
+  O `+` de refspec em outra posição (`push -u origin +x`, `push upstream +x`) passou ao hook `pretooluse-protect-main.sh`,
+  que agora veta a força DURA (`-f`, `--force`, `+ref`, `--mirror`) em qualquer branch. A lease segue vetada só na
+  produção. O hook julga o push depois de tirar `FOO=1`, `env` e `command`, e o `+` conta só quando abre um refspec do
+  push. Assim, `-o "ci +skip"`, `| tail -n +2` e `v1+build` deixam de cair. No clean, o `*` do fim (`git clean
+  -fdx*`) barrava o `-n` depois do grupo. O deny ficou com o grupo EXATO e com cada ordem de {f, d, x|X} (`-xfd`,
+  `-dxf`…); o grupo seguido de outra coisa (`-fdx sub/`, `-fdxq`) é do hook, e `git clean -fdx -n`, `-xn` e
+  `-x --dry-run` passam. O teto acima caiu. O custo que sobra é a menção ` push origin +` dentro de `git -C . commit -m`. A revisão isolada
+  achou o buraco desta troca: a lib isentava OUTRO projeto, e o `+ref` e o clean destrutivo nele passavam nas duas
+  camadas. Agora a força dura e o `git clean` são julgados antes da isenção por projeto. O alias por `-c` se expande, e a
+  flag do clean vinda de `$X` ou de `$(…)` conta como destrutiva (saída: `git clean -fd -- "$X"`). O `--update` avisa
+  quando a retirada depende de um hook que não vale no alvo.
 
 ## O que esta doutrina NÃO promete
 

@@ -77,9 +77,9 @@ Rules that make a graph pass:
 2. **Every edge** has `from`, `to` and `edge_type`, and both ends exist. **No node is left without an edge.**
 3. **A `confirmed` node, or one in `plane: PROD`, has `provenance`** with `source` (what was read: a URL, a path, a
    command), `locator` (where in it) and `method` in the form `<class>: <detail>`. The class is one of `measurement`,
-   `reading`, `judges`, `derived` or `testimony`. The Portuguese words `medição`, `leitura`, `juízes`, `derivado` and
-   `testemunho` are accepted aliases (since contract v4.16), with no warning. If you cannot name a real
-   source, do not invent one: make the node `open` or `unverifiable`.
+   `reading`, `judges`, `derived` or `testimony`, in English. The Portuguese words (`medição`, `leitura`, ...) still
+   pass but warn, and the `strict-1` profile fails them. If you cannot name a real source, do not invent one: make
+   the node `open` or `unverifiable`.
 4. **Dates go in quotes** (`"2026-10-26"`). A bare date is read as a date object by some readers.
 5. **The label is the claim, short** (up to 280 characters). Put the why and the context in `narrative`.
 6. **A node that receives a `REFUTES` edge cannot stay `confirmed`.** Change its status to `refuted` or `superseded`.
@@ -87,6 +87,18 @@ Rules that make a graph pass:
 
 The full list of node types, statuses, edge types and optional fields is in
 [references/contract.md](references/contract.md).
+
+## Examples by node type, strict-1, and versions
+
+- **One minimal valid graph per node type** is in `spec/examples/<node_type>.kg.yaml` (`entity`, `claim`, `decision`,
+  `question`, `evidence`, `artifact`, `state`, `event`, `rule`, `invariant`, `policy`), in the full release and
+  the repository (not in the vendor's `gate` profile). Each passes the MUST with no SHOULD warning. Copy the one for your type.
+  Over MCP, `kg_schema_help` with `node_type` (for example `{"node_type": "decision"}`) returns that type's example, the
+  fields its node requires, and the fixes that apply to it.
+- **`strict-1`** is an opt-in profile for CI: `kg-gate --touched origin/main --profile strict-1` fails a node changed
+  in the branch that carries one of its five codes (the Portuguese method class, an unquoted date, a closed decision
+  with no reason, a decision with no origin, a superseded node with no successor). Untouched nodes keep their debt.
+- **There is no v5.** The contract stays v4; a new rule comes as a SHOULD warning or in a new `strict-N` profile.
 
 ## Validating and fixing
 
@@ -99,7 +111,9 @@ kg-validate --format json team.kg.yaml
   fail the file.
 - `FAIL` lists codes such as `form.required.node.provenance ×2`. Run `kg-validate --where team.kg.yaml` to get the
   line of each occurrence.
-- Fix by code, not by guess. The fix for each common code is in [references/fixes.md](references/fixes.md).
+- Fix by code, not by guess. The fix for each common code is in [references/fixes.md](references/fixes.md). For a
+  code you do not know, `kg-validate --explain <code>` gives its severity (MUST, SHOULD, both, or CHECK for a corpus
+  tool), the fix, the example in `spec/examples/` and the manual section, without reading any file.
 - Validate again after every fix, until the result is `PASS`. Do not delete nodes to make a file pass, unless the task
   asks for it.
 
@@ -115,7 +129,16 @@ kg-query --root . --around E_OLD --edge-type SUPPORTS --direction out   # what t
 kg-query --root . --open --sort impact             # the open work, most important first
 kg-query --root . --chain E_RELAY                  # who passed a claim to whom, the weakest link and the origin
 kg-query --format json ...                         # the same, as JSON for a program
+kg-query --root . --open --format brief --limit 5  # one line per node, and how many were left out
 ```
+
+Before writing a long command, look for a named recipe: `kg-query --recipe list` lists them, each with the question
+it answers, and `kg-query --root . --recipe NAME PARAM=VALUE` runs one (`my-open-queue OWNER=core`,
+`edges-into-decision ID=D_RELEASE`, `long-labels`). More filters that a recipe may need:
+
+- `--edge-type SUPPORTS,REFUTES` takes types of the contract; an unknown type is rc 2, never an empty answer.
+- `--where impact>=4`, `--where label.length>280`, `--where trace^=docs/` compare numbers and read the core fields.
+- `--ids-file FILE` and `--exclude-ids-file FILE` take a list of ids, one per line.
 
 To answer "which decisions rest on evidence that is now superseded", query the `superseded` evidence, then follow
 its outgoing `SUPPORTS` edges with `--around ... --direction out`, and keep the targets whose `node_type` is

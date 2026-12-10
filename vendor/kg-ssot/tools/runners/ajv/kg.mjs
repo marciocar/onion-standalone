@@ -488,7 +488,10 @@ export function formCodes(err, doc) {
   let kind = FORM_TYPE[err.keyword] || err.keyword;
   if (err.keyword === 'not' && isObj(err.schema) && 'pattern' in err.schema) kind = 'pattern';
   if (err.keyword === 'not' && isObj(err.schema) && 'required' in err.schema) kind = 'exclusive'; // v4.12: ref e text
-  // v4.20: a chave fora do lugar (x_classification no nó), por not com o schema vazio, que nada satisfaz
+  // v4.20: a chave fora do lugar (x_classification no nó; desde o v4.23, também x_dispose_by, x_dispose_basis e
+  // x_hold; desde o v4.24, x_downgrade; desde o v4.25, x_ritual fora de rule e policy; desde o v4.26,
+  // x_processing_purpose), por not com o schema vazio,
+  // que nada satisfaz
   if (err.keyword === 'not' && isObj(err.schema) && Object.keys(err.schema).length === 0) kind = 'misplaced';
   // v4.21: a forma aceita e em retirada (o apelido em português do method), por not com deprecated: true
   if (err.keyword === 'not' && isObj(err.schema) && err.schema.deprecated === true) kind = 'deprecated';
@@ -671,6 +674,58 @@ const TESTIMONY_METHOD = /^(?:testimony|testemunho): /;  // a canônica e o alia
 // Só espaço no sentido do str.isspace do Python (o strip da referência): o trim() do JS tira o U+FEFF, que o Python
 // não tira, e não tira \x1c a \x1f nem o \x85, que o Python tira
 const PY_BLANK = /^[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$/;
+// v4.29, o trace_is_anchor da referência: a classe de espaço do \s e do strip() do Python, explícita
+const PY_WS = '\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000';
+const TRACE_SHELL_MARK = /[|`]|\$\(/;
+const TRACE_SHELL_WORD = new RegExp(`(?:^|[${PY_WS}])(?:grep|rg|bash|python3?|curl|jq|sed|awk|WebFetch|WebSearch)[${PY_WS}]`, 'u');
+const TRACE_SEPARATOR = new RegExp(`[${PY_WS}]*\\u00b7[${PY_WS}]*|[${PY_WS}]+`, 'u');
+const TRACE_SUBLIST = /[,;]/;
+// o str.isalnum do Python: letra (L*) ou número (N*) de qualquer escrita, mais a pontuação de caminho
+const TRACE_PATH_CHARS = /^[\p{L}\p{N}_./@+-]+$/u;
+const TRACE_URL = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
+const PY_SPACE_CHAR = new RegExp(`^[${PY_WS}]$`, 'u');
+const pyStrip = (s, chars = null) => {
+  const inSet = chars === null ? (c) => PY_SPACE_CHAR.test(c) : (c) => chars.includes(c);
+  const a = [...s];
+  let i = 0;
+  let j = a.length;
+  while (i < j && inSet(a[i])) i += 1;
+  while (j > i && inSet(a[j - 1])) j -= 1;
+  return a.slice(i, j).join('');
+};
+function traceUnwrap(piece) {
+  let p = pyStrip(pyStrip(pyStrip(piece), '"\'<>'));
+  if (p.slice(0, 10).toLowerCase() === 'kg-node://') p = p.slice(10).replace(/^\/+/, '');
+  return p;
+}
+// só a URL http(s) fica isenta da marca de comando (o caminho absoluto e o private-cite: não), sem a flag i
+const TRACE_HTTP = /^[Hh][Tt][Tt][Pp][Ss]?:\/\//;
+function traceIsUrl(piece) {
+  return TRACE_HTTP.test(traceUnwrap(piece));
+}
+function tracePathOk(p) {
+  if (!p) return false;
+  if (p.startsWith('private-cite:') || p.startsWith('/') || TRACE_URL.test(p)) return true;
+  const path = pyStrip(pyStrip(pyStrip(p.split(/[#:?]/, 1)[0]), '"\'<>'));
+  if (!path || !TRACE_PATH_CHARS.test(path)) return false;
+  return path.includes('/') || path.includes('.');
+}
+function tracePieceIsAnchor(piece) {
+  if (tracePathOk(traceUnwrap(piece))) return true;
+  const subs = piece.split(TRACE_SUBLIST).filter((s) => !PY_BLANK.test(s));
+  if (subs.length > 1) return subs.every((s) => tracePathOk(traceUnwrap(s)));
+  return subs.length === 1 && /[,;]$/.test(pyStrip(piece)) && tracePathOk(traceUnwrap(subs[0]));
+}
+/** O trace é âncora (v4.29), como o trace_is_anchor da referência: caminho (a parte antes de #, : ou ?, então
+ * caminho:257,330 entra inteiro), URL, nó (kg-node://) ou lista deles; não é âncora o trace com comando (a marca fora
+ * dos pedaços que são URL) nem com prosa. Só o próprio trace é lido. */
+export function traceIsAnchor(trace) {
+  const text = pyStrip(trace);
+  const pieces = text.split(TRACE_SEPARATOR).filter((x) => x && !/^[,;]+$/.test(x));
+  if (TRACE_SHELL_WORD.test(` ${text} `)) return false;
+  if (pieces.some((x) => !traceIsUrl(x) && TRACE_SHELL_MARK.test(x.split('#', 1)[0]))) return false;
+  return pieces.length > 0 && pieces.every(tracePieceIsAnchor);
+}
 
 /** Algum VALOR sob value (ele incluído; as chaves não) satisfaz hit? Sem recursão (_contains da referência). */
 function containsValue(value, hit) {
@@ -687,8 +742,18 @@ function containsValue(value, hit) {
 /** Os avisos de coerência, que cruzam campos ou arestas (coherence_located da referência), um por ocorrência:
  * integrity.testimony-in-prod, integrity.verified-before-fact, integrity.untraced-decision e
  * integrity.refutes-unreconciled; desde o v4.12, os do critério pré-registrado (criterionCodes); desde o v4.14, a
- * notation repetida no mesmo esquema (termCodes); desde o v4.19, integrity.bare-decision e
- * integrity.superseded-without-successor, com a aresta declarada neste grafo (local ou external_edges com from externo). */
+ * notation repetida no mesmo esquema (termCodes); desde o v4.27, o field repetido no scope.when (termConditionCodes);
+ * desde o v4.28, a data do fato (validFromCodes);
+ * desde o v4.19, integrity.bare-decision e integrity.superseded-without-successor, com a aresta declarada neste grafo
+ * (local ou external_edges com from externo); desde o v4.29, integrity.answered-question-open (question pendente que
+ * um nó deste grafo já respondeu: SUPERSEDES de um nó assentado, a forma do radar, ou SUPPORTS ou TRACES_TO de uma
+ * decision done, só na lista edges) e integrity.trace-not-a-path (traceIsAnchor); desde o v4.30,
+ * integrity.inverted-supports (SUPPORTS da lista edges de uma afirmação, INVERTED_SUPPORTS_FROM, para uma evidence deste
+ * grafo, uma vez por aresta; a aresta entre grafos não é julgada); desde o v4.31, os do nó de medição
+ * (measurementCodes); desde o v4.32, o tema do ledger de decisões sem SUPERSEDES (decisionThemeCodes); desde o
+ * v4.33, os do perfil de verificação (verificationCodes). */
+// v4.30, o candidato 7 da decisão da v5: os tipos de afirmação que não apoiam uma evidence (o INVERTED_SUPPORTS_FROM)
+const INVERTED_SUPPORTS_FROM = ['claim', 'decision', 'rule', 'policy'];
 export function coherenceCodes(doc, corpus = null) {
   const out = [];
   const edges = Array.isArray(doc.edges) ? doc.edges : [];
@@ -708,6 +773,16 @@ export function coherenceCodes(doc, corpus = null) {
   };
   const supported = incoming('SUPPORTS');
   const supersededIn = incoming('SUPERSEDES');
+  const byId = new Map();
+  for (const n of located(doc, 'nodes')) if (typeof get(n, 'id') === 'string' && !byId.has(n.id)) byId.set(n.id, n);
+  const answers = (e) => { // v4.29: a aresta deste grafo pela qual um nó já respondeu a pergunta
+    const a = typeof get(e, 'from') === 'string' ? byId.get(e.from) : undefined;
+    if (a === undefined || typeof get(e, 'to') !== 'string') return false;
+    if (get(e, 'edge_type') === 'SUPERSEDES') return !['open', 'refuted', 'superseded'].includes(get(a, 'status'));
+    return ['SUPPORTS', 'TRACES_TO'].includes(get(e, 'edge_type')) && get(a, 'node_type') === 'decision'
+      && get(a, 'status') === 'done';
+  };
+  const answered = new Set(edges.filter((e) => isObj(e) && answers(e)).map((e) => e.to));
   if (corpus !== null && corpus !== undefined) { // v4.5: a REFUTES que chega de outro grafo, só com o corpus (a ponta externa conferida)
     const ext = Array.isArray(doc.external_edges) ? doc.external_edges : [];
     for (const e of ext) {
@@ -746,8 +821,44 @@ export function coherenceCodes(doc, corpus = null) {
       out.push('integrity.bare-decision');
     }
     if (status === 'superseded' && !supersededIn.has(nid)) out.push('integrity.superseded-without-successor');
+    if (get(n, 'node_type') === 'question' && !['done', 'superseded', 'refuted'].includes(status) && answered.has(nid)) {
+      out.push('integrity.answered-question-open');
+    }
+    if (typeof trace === 'string' && !PY_BLANK.test(trace) && !traceIsAnchor(trace)) out.push('integrity.trace-not-a-path');
   }
-  return out.concat(criterionCodes(doc), termCodes(doc));
+  for (const e of edges) { // v4.30: a seta invertida, só entre nós deste grafo
+    if (!isObj(e) || get(e, 'edge_type') !== 'SUPPORTS') continue;
+    const a = typeof get(e, 'from') === 'string' ? byId.get(e.from) : undefined;
+    const b = typeof get(e, 'to') === 'string' ? byId.get(e.to) : undefined;
+    if (a !== undefined && b !== undefined && INVERTED_SUPPORTS_FROM.includes(get(a, 'node_type'))
+        && get(b, 'node_type') === 'evidence') out.push('integrity.inverted-supports');
+  }
+  return out.concat(criterionCodes(doc), termCodes(doc), termConditionCodes(doc), validFromCodes(doc),
+    measurementCodes(doc), decisionThemeCodes(doc), verificationCodes(doc));
+}
+
+/** A data do fato (v4.28), a valid_from_located da referência: integrity.web-evidence-without-valid-from (evidence com
+ * impact 4 ou mais e provenance.locality web, sem valid_from e sem x_valid_from_status em unknown ou none),
+ * integrity.valid-from-status-conflict (o status declarado junto com valid_from) e
+ * integrity.valid-from-status-none-on-evidence (none numa evidence). valid_from null conta como ausente; o impact que
+ * não é número não conta como 4 ou mais. */
+export function validFromCodes(doc) {
+  const out = [];
+  for (const n of located(doc, 'nodes')) {
+    const status = get(n, 'x_valid_from_status');
+    const declared = status === 'unknown' || status === 'none';
+    const vf = get(n, 'valid_from');
+    const hasDate = vf !== undefined && vf !== null;
+    const prov = isObj(get(n, 'provenance')) ? get(n, 'provenance') : {};
+    const impact = get(n, 'impact');
+    const high = typeof impact === 'number' && impact >= 4;
+    if (get(n, 'node_type') === 'evidence' && get(prov, 'locality') === 'web' && high && !hasDate && !declared) {
+      out.push('integrity.web-evidence-without-valid-from');
+    }
+    if (declared && hasDate) out.push('integrity.valid-from-status-conflict');
+    if (status === 'none' && get(n, 'node_type') === 'evidence') out.push('integrity.valid-from-status-none-on-evidence');
+  }
+  return out;
 }
 
 const TEXT_LOCATOR = new RegExp('^(line|char)=(?:([0-9]+)(?:,([0-9]*))?|,([0-9]+))'
@@ -839,6 +950,29 @@ export function termCodes(doc) {
     const key = JSON.stringify([typeof scheme === 'string' && scheme ? scheme : graph, notation]);
     if (seen.has(key)) out.push('integrity.term-notation-duplicate');
     seen.add(key);
+  }
+  return out;
+}
+
+/** integrity.term-condition-field-duplicate (v4.27), a term_condition_located da referência: o mesmo field duas vezes no
+ * scope.when de um sinônimo do x_term, em qualquer nó e em qualquer level; o aviso cai a cada repetição depois da
+ * primeira. Só conta o field em texto. */
+export function termConditionCodes(doc) {
+  const out = [];
+  for (const n of located(doc, 'nodes')) {
+    const term = get(n, 'x_term');
+    const labels = isObj(term) ? get(term, 'labels') : undefined;
+    for (const lab of Array.isArray(labels) ? labels : []) {
+      const scope = isObj(lab) ? get(lab, 'scope') : undefined;
+      const when = isObj(scope) ? get(scope, 'when') : undefined;
+      const seen = new Set();
+      for (const cond of Array.isArray(when) ? when : []) {
+        const field = isObj(cond) ? get(cond, 'field') : undefined;
+        if (typeof field !== 'string') continue;
+        if (seen.has(field)) out.push('integrity.term-condition-field-duplicate');
+        seen.add(field);
+      }
+    }
   }
   return out;
 }
@@ -944,6 +1078,120 @@ export function criterionCodes(doc) {
       const order = measuredOrder(get(under, 'measured_at'), get(target, 'registered_at'));
       if (sameRound || order === 'post-hoc') out.push('integrity.measured-post-hoc');
       else if (order === 'unknown') out.push('integrity.measured-order-unknown');
+    }
+  }
+  return out;
+}
+
+/** O nó de medição (v4.31), a measurement_located da referência, em qualquer nó com x_measurement em mapa:
+ * integrity.measurement-without-rule (sem x_measured_under com ao menos um critério),
+ * integrity.measurement-window-inverted (window.from depois de window.to, só quando a ordem é certa, pela regra do
+ * measuredOrder: o to no lugar do measured_at e o from no do registered_at) e integrity.measurement-fp-exceeds-sample
+ * (fp_sample.false_positives maior que fp_sample.n, os dois inteiros). Valor de tipo errado já alerta no perfil. */
+export function measurementCodes(doc) {
+  const out = [];
+  for (const n of located(doc, 'nodes')) {
+    const meas = get(n, 'x_measurement');
+    if (!isObj(meas)) continue;
+    const under = get(n, 'x_measured_under');
+    const crit = isObj(under) ? get(under, 'criteria') : undefined;
+    if (!(Array.isArray(crit) && crit.length)) out.push('integrity.measurement-without-rule');
+    const win = get(meas, 'window');
+    if (isObj(win) && measuredOrder(get(win, 'to'), get(win, 'from')) === 'post-hoc') {
+      out.push('integrity.measurement-window-inverted');
+    }
+    const sample = get(meas, 'fp_sample');
+    if (isObj(sample)) {
+      const size = get(sample, 'n');
+      const fps = get(sample, 'false_positives');
+      if (Number.isInteger(size) && Number.isInteger(fps) && fps > size) out.push('integrity.measurement-fp-exceeds-sample');
+    }
+  }
+  return out;
+}
+
+// v4.32: o tema do x_decision, na forma de slug do meta.slug (sem a flag m, o $ não aceita a quebra de linha no fim)
+const DECISION_THEME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/** O ledger de decisões (v4.32), a decision_theme_located da referência: integrity.decision-theme-without-supersedes,
+ * um por par de decisions done com o mesmo x_decision.theme (na forma de slug, comparado exato) e id em texto, sem
+ * caminho de SUPERSEDES entre elas em nenhum sentido, contado só na lista edges e transitivo (A -> B -> C cobre A e C;
+ * A -> B <- C não cobre). O aviso vai ao nó mais novo (o de verified_at certamente posterior pelo measuredOrder, ou o
+ * declarado depois); aqui só o código conta. */
+export function decisionThemeCodes(doc) {
+  const cands = [];
+  for (const n of located(doc, 'nodes')) {
+    const dec = get(n, 'x_decision');
+    const nid = get(n, 'id');
+    const theme = isObj(dec) ? get(dec, 'theme') : null;
+    if (get(n, 'node_type') === 'decision' && get(n, 'status') === 'done' && typeof nid === 'string' && nid
+        && typeof theme === 'string' && DECISION_THEME.test(theme)) cands.push([nid, theme]);
+  }
+  if (cands.length < 2) return [];
+  const succ = new Map();
+  for (const e of located(doc, 'edges')) {
+    const a = get(e, 'from');
+    const b = get(e, 'to');
+    if (get(e, 'edge_type') === 'SUPERSEDES' && typeof a === 'string' && typeof b === 'string') {
+      if (!succ.has(a)) succ.set(a, new Set());
+      succ.get(a).add(b);
+    }
+  }
+  const reaches = (src, dst) => {
+    const seen = new Set([src]);
+    const stack = [src];
+    while (stack.length) {
+      for (const nxt of succ.get(stack.pop()) || []) {
+        if (nxt === dst) return true;
+        if (!seen.has(nxt)) { seen.add(nxt); stack.push(nxt); }
+      }
+    }
+    return false;
+  };
+  const out = [];
+  for (let i = 0; i < cands.length; i++) {
+    for (let j = i + 1; j < cands.length; j++) {
+      const [ida, ta] = cands[i];
+      const [idb, tb] = cands[j];
+      if (ta !== tb || ida === idb || reaches(ida, idb) || reaches(idb, ida)) continue;
+      out.push('integrity.decision-theme-without-supersedes');
+    }
+  }
+  return out;
+}
+
+// v4.33: a aresta da verificação para a entrega (o VERIFICATION_DELIVERY da referência)
+const VERIFICATION_DELIVERY = ['SUPPORTS', 'REFUTES', 'TRACES_TO'];
+
+/** O perfil de verificação (v4.33), a verification_located da referência, num nó evidence vivo (nem superseded nem
+ * refuted) com x_verification em mapa e id em texto, pelas arestas que saem dele na lista edges e nas external_edges:
+ * integrity.verification-without-delivery (nenhuma SUPPORTS, REFUTES ou TRACES_TO sai dele) ou, com alguma,
+ * integrity.verification-verdict-edge-mismatch (confirmed com REFUTES; diverged sem REFUTES ou com SUPPORTS;
+ * unverifiable com SUPPORTS ou REFUTES). Um por nó; o verdict fora do enum não é comparado. */
+export function verificationCodes(doc) {
+  const nodes = located(doc, 'nodes').filter((n) => get(n, 'node_type') === 'evidence' && isObj(get(n, 'x_verification'))
+    && !['superseded', 'refuted'].includes(get(n, 'status')) && typeof get(n, 'id') === 'string' && get(n, 'id'));
+  if (!nodes.length) return [];
+  const leaving = new Map();
+  for (const key of ['edges', 'external_edges']) {
+    for (const e of located(doc, key)) {
+      const a = get(e, 'from');
+      const kind = get(e, 'edge_type');
+      if (typeof a === 'string' && VERIFICATION_DELIVERY.includes(kind)) {
+        if (!leaving.has(a)) leaving.set(a, new Set());
+        leaving.get(a).add(kind);
+      }
+    }
+  }
+  const out = [];
+  for (const n of nodes) {
+    const kinds = leaving.get(n.id) || new Set();
+    const verdict = get(n.x_verification, 'verdict');
+    if (!kinds.size) out.push('integrity.verification-without-delivery');
+    else if ((verdict === 'confirmed' && kinds.has('REFUTES'))
+             || (verdict === 'diverged' && (!kinds.has('REFUTES') || kinds.has('SUPPORTS')))
+             || (verdict === 'unverifiable' && (kinds.has('SUPPORTS') || kinds.has('REFUTES')))) {
+      out.push('integrity.verification-verdict-edge-mismatch');
     }
   }
   return out;

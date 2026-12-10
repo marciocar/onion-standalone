@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+# =============================================================================
+# stop-baton-dispatch-guard.sh — hook Stop: a batida do /meta:baton não encerra o turno sem fazer o que exigiu
+#
+# POR QUÊ : noite de 2026-11-29 (SAC-584). O /loop do /meta:baton disparava a cada ~30 min e a sessão do core
+#           trocava o medidor por consultas avulsas de `gh`: o baton-pulse.sh nunca rodou, a oferta nem
+#           apareceu, e o core ficou 5 h ocioso com carga abaixo de 3 e backlog cheio. Palavra do maestro,
+#           verbatim: «mais que memoria tem que virar maquinaria, o proprio loop estava rodando e voce nao fez
+#           nada». Regra escrita na página do comando não bastou; este hook é a cura de mecanismo.
+#
+# BARRA (exit 2) o fim do turno em dois casos:
+#   (1) o turno veio de um disparo do /loop do /meta:baton (`<command-name>/loop</command-name>` com
+#       `meta:baton` nos argumentos) e NÃO rodou o medidor: nenhum carimbo do pulso desta sessão com hora neste turno;
+#   (2) o último pulso desta sessão, gravado NESTE turno, emitiu «DESPACHAR: <card>» (o carimbo
+#       <estado>/last-pulse-<sessão>.tsv, escrito pelo baton-pulse.sh) e o turno não abriu nenhum Agent nem
+#       comentou ou transicionou o card pelo tm.sh (`tm.sh comment.add|status.transition <card>`).
+#
+# COMO    : Stop recebe JSON com session_id, transcript_path e stop_hook_active. O turno é tudo depois da
+#           ÚLTIMA linha de usuário que é prompt (nem isMeta, nem tool_result, nem «Stop hook feedback»); a
+#           cauda do transcript vem de lib/transcript-tail.py (teto e fail-safe dele). O estado é
+#           BATON_STATE_DIR (padrão ~/.local/state/onion/baton, o mesmo do pulso).
+#           ANTI-LAÇO COM TETO: com stop_hook_active, segue julgando, mas barra no máximo 3 vezes o MESMO
+#           turno (contador em <estado>/stop-guard-<sessão>.count); na 4ª deixa sair e DIZ no stderr.
+#           Contador que não grava (disco cheio, estado só leitura) = sai 0 e diz: sem ele o teto não segura.
+#           FALHA ABERTA e dita: sem python3, transcript ilegível ou entrada torta, sai 0 (um Stop que falha
+#           fechado prende a sessão). ONION_BATON_STOP_GUARD=off desliga (escape declarado).
+#
+# USO     : registrado em .claude/settings.json → hooks.Stop. Bancada: lint-selftest.sh
+#           (run_baton_stop_guard_selftests), com caso e mutante para cada barra.
+# =============================================================================
+set -u
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+[ "${ONION_BATON_STOP_GUARD:-on}" = "off" ] && exit 0
+command -v python3 >/dev/null 2>&1 || exit 0
+input="$(cat)"
+tf="$(mktemp)" || exit 0
+trap 'rm -f "${tf}"' EXIT
+printf '%s' "${input}" > "${tf}"
+python3 -I - "${tf}" "${HERE}/lib/transcript-tail.py" <<'PY'
+import json, os, re, sys, time, datetime
+inp, lib = sys.argv[1], sys.argv[2]
+try:
+    d = json.load(open(inp, encoding='utf-8'))
+except Exception:
+    sys.exit(0)
+tp = d.get('transcript_path') or ''
+sid = str(d.get('session_id') or '')
+active = bool(d.get('stop_hook_active'))
+if not tp or not os.path.isfile(tp):
+    sys.exit(0)
+
+def text_of(r):
+    c = (r.get('message') or {}).get('content')
+    if isinstance(c, str): return c
+    if isinstance(c, list):
+        return '\n'.join(x.get('text', '') for x in c if isinstance(x, dict) and x.get('type') == 'text')
+    return ''
+
+def is_prompt(r):
+    if r.get('type') != 'user' or r.get('isMeta'): return False
+    c = (r.get('message') or {}).get('content')
+    if isinstance(c, list) and any(isinstance(x, dict) and x.get('type') == 'tool_result' for x in c): return False
+    return not text_of(r).lstrip().startswith('Stop hook feedback')
+
+try:
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('transcript_tail', lib)
+    tt = importlib.util.module_from_spec(spec); spec.loader.exec_module(tt)
+    rows = tt.tail_until(tp, is_prompt)
+except Exception:
+    rows = []
+    try:
+        for line in open(tp, encoding='utf-8', errors='replace'):
+            try: rows.append(json.loads(line))
+            except Exception: continue
+    except OSError:
+        sys.exit(0)
+    idx = max([i for i, r in enumerate(rows) if is_prompt(r)], default=0)
+    rows = rows[idx:]
+if not rows or not is_prompt(rows[0]):
+    sys.exit(0)
+start = rows[0]
+prompt = text_of(start)
+
+def ts_epoch(r):
+    t = r.get('timestamp')
+    if not t: return None
+    try: return datetime.datetime.fromisoformat(str(t).replace('Z', '+00:00')).timestamp()
+    except ValueError: return None
+t0 = ts_epoch(start)
+
+tools, failed = [], set()   # (nome, comando-ou-destinatário, id) · ids cujo resultado veio com is_error
+for r in rows[1:]:
+    if r.get('type') == 'user':
+        for c in (r.get('message') or {}).get('content') or []:
+            if isinstance(c, dict) and c.get('type') == 'tool_result' and c.get('is_error'): failed.add(c.get('tool_use_id'))
+        continue
+    if r.get('type') != 'assistant': continue
+    for c in (r.get('message') or {}).get('content') or []:
+        if isinstance(c, dict) and c.get('type') == 'tool_use':
+            inp_ = c.get('input') or {}
+            # Bash → o comando; SendMessage → o destinatário (o repasse da escada de escalada se cumpre por ele)
+            tools.append((c.get('name') or '', str(inp_.get('command') or inp_.get('to') or '') if isinstance(inp_, dict) else '', c.get('id')))
+
+reasons = []
+# O SINAL DE «RODOU O MEDIDOR» é o CARIMBO que o próprio pulso grava (<estado>/last-pulse-<sessão>.tsv), com hora no
+# turno de agora. Ler o comando de shell não converge: a substring, a regex e o parser por tokens erraram em passadas
+# seguidas do refutador isolado (29/11), contando `git diff`, comentário e heredoc como batida e deixando de ver `if …;
+# then bash …`, `sudo bash …` e `source …`. O carimbo é dado de máquina, escrito por quem rodou. Vale qualquer caminho
+# que rodou o pulso nesta sessão neste turno: o Bash, a injeção `!` da página e um subagente da sessão (que herda o id).
+# Carimbo que não grava (lacuna dita pelo pulso) deixa o /loop barrado até o teto anti-laço.
+state = os.environ.get('BATON_STATE_DIR') or os.path.join(os.environ.get('XDG_STATE_HOME') or os.path.expanduser('~/.local/state'), 'onion/baton')
+cards, esc, stamp_in_turn = [], [], False
+if sid and re.fullmatch(r'[A-Za-z0-9_-]{1,128}', sid) and t0 is not None:
+    sp = os.path.join(state, f'last-pulse-{sid}.tsv')
+    try:
+        lines = open(sp, encoding='utf-8').read().splitlines()
+        head = lines[0].split('\t') if lines else []
+        pe = int(head[1]) if len(head) >= 2 and head[0] == 'pulse' and head[1].isdigit() else None
+        if pe is not None and pe >= int(t0):
+            stamp_in_turn = True
+            cards = [l.split('\t')[1] for l in lines[1:] if l.startswith('dispatch\t') and len(l.split('\t')) >= 2]
+            esc = [tuple(l.split('\t')[1:4]) for l in lines[1:] if l.startswith('escalate\t') and len(l.split('\t')) >= 4]
+    except (OSError, ValueError):
+        pass
+ran_pulse = stamp_in_turn
+
+# (1) disparo do /loop do /meta:baton sem o medidor
+loop_baton = (re.search(r'<command-name>/?loop</command-name>', prompt) is not None
+              and re.search(r'<command-args>[^<]*meta:baton', prompt) is not None)
+if loop_baton and not ran_pulse:
+    reasons.append('este turno veio do /loop do /meta:baton e NÃO rodou o medidor (nenhum carimbo do pulso desta sessão '
+                   'neste turno). Rode `bash .claude/validation/baton-pulse.sh --quiet --last-sha <sha> --self '
+                   '"$CLAUDE_CODE_SESSION_ID"` (consulta avulsa de gh não substitui a batida)')
+
+# (2) o carimbo deste turno exigiu DESPACHAR e nada foi despachado nem registrado no card
+if cards:
+    opened = any(n in ('Agent', 'Task') for n, _, _i in tools)
+    noted = any(n == 'Bash' and 'tm.sh' in cmd and re.search(r'\b(comment\.add|status\.transition)\b', cmd)
+                and any(re.search(r'(?<![A-Za-z0-9_-])' + re.escape(c) + r'(?![A-Za-z0-9_-])', cmd) for c in cards)
+                for n, cmd, _i in tools)
+    if not (opened or noted):
+        reasons.append('o pulso deste turno exigiu DESPACHAR (' + ', '.join(cards) + ') e o turno não abriu agente nem '
+                       'registrou no card. Despache agora (Agent nomeado) ou diga no card por que não: '
+                       '`bash .claude/utils/task-manager/tm.sh comment.add <card> "não despacho porque …"`')
+# (3) a ESCADA DE ESCALADA (SAC-599): o degrau 2 (ESCALATE_PEER) se cumpre mandando a mensagem à par (SendMessage com
+# aquele destinatário) ou registrando no card por que não; o 3 (ESCALATE_NEW_SESSION), abrindo a sessão pelo abridor ou
+# registrando no card. Abrir Agent NÃO cumpre: as vagas de agente estavam cheias, e é por isso que a escada subiu.
+def _session_exists(name):
+    import subprocess
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', name or ''): return False
+    tm = os.environ.get('ONION_STOP_GUARD_TMUX') or 'tmux'
+    try: return subprocess.run([tm, '-L', name, 'has-session', '-t', name], capture_output=True, timeout=5).returncode == 0
+    except (OSError, subprocess.SubprocessError): return False
+def _noted(card):
+    return any(n == 'Bash' and 'tm.sh' in cmd and re.search(r'\b(comment\.add|status\.transition)\b', cmd)
+               and re.search(r'(?<![A-Za-z0-9_-])' + re.escape(card) + r'(?![A-Za-z0-9_-])', cmd) for n, cmd, _i in tools)
+for cls_, card, target in esc:
+    if cls_ == 'ESCALATE_PEER':
+        # o destinatário EXATO, ou o nome com o [ref] que a ferramenta pede quando dois nomes colidem
+        done = _noted(card) or any(n == 'SendMessage' and _i not in failed and (cmd.strip() == target or cmd.strip().startswith(target + ' ['))
+                                   for n, cmd, _i in tools)
+        how = f'mande a mensagem pronta do pulso à sessão «{target}» (SendMessage)'
+    elif cls_ == 'ESCALATE_NEW_SESSION':
+        # a sessão temporária EXISTE, medida no tmux (o abridor cria `tmux -L <nome>`): ler o comando, ou confiar no rc dele,
+        # deixava o ensaio (--dry-run, rc 0) e um `echo` cumprirem sem sessão nenhuma (2ª passada do refutador, 30/11)
+        done = _noted(card) or _session_exists(target)
+        how = f'abra a sessão temporária «{target}» pelo comando do pulso (o hook confere a sessão no tmux)'
+    else:
+        continue
+    if not done:
+        reasons.append(f'o pulso deste turno subiu o card {card} na escada ({cls_}) e o turno não agiu: {how}, ou diga no card '
+                       f'por que não (`bash .claude/utils/task-manager/tm.sh comment.add {card} "não escalo porque …"`)')
+if not reasons:
+    sys.exit(0)
+
+# anti-laço com teto: o mesmo turno barra no máximo 3 vezes
+key = f'{start.get("uuid") or start.get("timestamp") or "?"}'
+cp = os.path.join(state, f'stop-guard-{sid or "nosid"}.count')
+n = 0
+try:
+    k0, n0 = open(cp, encoding='utf-8').read().split('\t')[:2]
+    n = int(n0) if k0 == key else 0
+except (OSError, ValueError):
+    n = 0
+if active and n >= 3:
+    print('🥁 stop-baton-dispatch-guard: o mesmo turno já foi barrado 3 vezes; deixo sair (teto anti-laço). '
+          'A exigência segue aberta: ' + ' | '.join(reasons), file=sys.stderr)
+    sys.exit(0)
+try:
+    os.makedirs(state, exist_ok=True)
+    fd = os.open(cp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as fh: fh.write(f'{key}\t{n + 1}\n')
+except OSError as e:
+    # sem contador o teto anti-laço não segura e a sessão ficaria presa: falha ABERTA e dita (refutador isolado, 29/11)
+    print(f'🥁 stop-baton-dispatch-guard: não gravei o contador anti-laço ({e}); deixo sair. A exigência segue aberta: '
+          + ' | '.join(reasons), file=sys.stderr)
+    sys.exit(0)
+print('🥁 A batida não encerra o turno assim (SAC-584; o pulso mede e exige, a sessão despacha):', file=sys.stderr)
+for r in reasons: print(f'  · {r}', file=sys.stderr)
+sys.exit(2)
+PY

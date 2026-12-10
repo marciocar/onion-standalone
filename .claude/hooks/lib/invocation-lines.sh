@@ -44,7 +44,7 @@
 #     por `-c` cancelam; `cd` não seguido = diretório DESCONHECIDO. `gh`: só fora do nosso diretório, e
 #     todo repo nomeado (`-R`, `GH_REPO`, URL, `o/r#N`, `repos/o/r`) estrangeiro; API sem slug e GraphQL
 #     nunca; `gh` que nomeia o NOSSO repo (`set-default`, `checkout <URL>`) cancela as isenções seguintes;
-#  9. `git push` CANÔNICO: `+ref` e `--force*` → `--force`; destino normalizado (`refs/heads/`,
+#  9. `git push` CANÔNICO: `+ref`, `-f` e `--force` → `--force`; só lease → `--force-with-lease`; destino normalizado (`refs/heads/`,
 #     `heads/` saem); `HEAD`, `@` e push SEM refspec viram a branch ATUAL — ou o que a CONFIG manda
 #     (`remote.<r>.push/mirror`, `push.default=upstream|matching`, também via `-c` e `git config` na
 #     string); `--mirror/--all` e `:` → `main`; `send-pack` e `subtree push` são push; `gh` perde
@@ -191,6 +191,14 @@ GH_SETDEFAULT = [False]          # `gh repo set-default` na string: o repositór
 DEFAULT_RE = re.compile(r"symbolic-ref|origin/HEAD|defaultBranchRef|default_branch|init\.defaultBranch")
 CWD = [None]                     # pilha do diretório julgado; None = a raiz do projeto
 MOAT = False                     # juiz do MOAT por alvo (moat-judge.py), ligado só pelo pretooluse-moat-gate.sh
+# ESPELHO DO DENY (SAC-551, 2026-11-25): o pretooluse-deny-mirror.sh liga ONION_DENY_MIRROR=1 e a lib passa a emitir também
+# as linhas `rm` (as outras guardas não as pedem, e a saída delas segue idêntica sem a variável)
+MIRROR = os.environ.get("ONION_DENY_MIRROR") == "1"
+# DIRETÓRIO DE CADA GIT (SAC-666, 2026-12-03): o pretooluse-destructive-git-guard.sh liga ONION_GIT_DIRS=1 e a lib emite, para
+# TODA invocação de git, `__ONION_GITDIR__ <dir> :: <palavras>` com o repositório que ela opera (`-C`, `cd` seguido,
+# `--git-dir`/`GIT_DIR`); `cd` não seguido (falhou, dinâmico, condicional) dá `__ONION_UNKNOWN_DIR__`. No fim da análise
+# completa sai `__ONION_GITDIR_OK__`: sem ele o hook julga o texto cru. Sem a variável as outras guardas veem o mesmo de sempre.
+GITDIRS = os.environ.get("ONION_GIT_DIRS") == "1"
 # FUNÇÃO DEFINIDA NA PRÓPRIA STRING (SAC-148, 2026-10-15): `run(){ bash -c "$1"; }; run "<comando>"` passava os
 # vetos com rc 0 — o corpo era julgado na DEFINIÇÃO, com `$1` dinâmico, e a CHAMADA era um comando desconhecido
 # com texto inerte como argumento. Agora o corpo é guardado e, a cada chamada, re-julgado com os parâmetros
@@ -800,7 +808,16 @@ def git_target(words, env):
         m = re.match(r"^--git-dir=(.+)$", w)
         if m:
             gitdir = m.group(1); i += 1; continue
+        if w == "--git-dir" and i + 1 < len(words):        # a forma com espaço (refutador isolado do SAC-666, F6)
+            gitdir = words[i + 1]; i += 2; continue
         if re.match(r"^--work-tree=", w):
+            i += 1; continue
+        if w == "--work-tree" and i + 1 < len(words):
+            i += 2; continue
+        # as outras opções globais (`--no-pager`, `--attr-source <árvore>` …) não mudam o lugar e não param a leitura
+        if w in ("--namespace", "--exec-path", "--config-env", "--attr-source", "--super-prefix") and i + 1 < len(words):
+            i += 2; continue
+        if w.startswith("-"):
             i += 1; continue
         break
     v = env.get("GIT_DIR", ASSIGN.get("GIT_DIR"))
@@ -891,12 +908,21 @@ def dst_of(s, force):
 
 def canonical_git(words, where, env=None):
     """-> (linha canônica, remoto, é-push?); a config de `-c` fica em LAST_CFG para a isenção."""
-    i, cfg, dyn_cfg = 1, {}, False
+    i, cfg, dyn_cfg, alias = 1, {}, False, {}
     LAST_CFG[0] = cfg
     while i < len(words):
         w = words[i]
         if w == "-c" and i + 1 < len(words):
             kv = words[i + 1]
+            # `git -c alias.c=clean c -fdx` é `git clean -fdx` (fix/deny-field-notes-1124, revisão isolada): o alias
+            # por `-c` se expande aqui. Alias de shell (`=!cmd`) não se prova e segue como estava (limite declarado).
+            # A seção e o nome não têm caixa (`Alias.C` é `alias.c`); o valor se parte como o git o parte (shlex).
+            am = re.match(r"^alias\.([^=]+)=(.*)$", kv, re.S | re.I)
+            if am and not am.group(2).lstrip().startswith("!"):
+                try:
+                    alias[am.group(1).lower()] = shlex.split(am.group(2))
+                except ValueError:
+                    alias[am.group(1).lower()] = am.group(2).split()
             if PUSH_CFG.match(kv):
                 if DYNAMIC.search(kv):
                     dyn_cfg = True
@@ -905,13 +931,23 @@ def canonical_git(words, where, env=None):
             i += 2; continue
         if w == "-C" and i + 1 < len(words):
             i += 2; continue
-        if re.match(r"^--(git-dir|work-tree|namespace|exec-path|config-env)=", w) or \
+        # a forma com espaço das globais com valor (`--git-dir .git push -f`): sem isto o valor vira o verbo
+        if w in ("--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source", "--super-prefix") and i + 1 < len(words):
+            if w == "--config-env":
+                dyn_cfg = True
+            i += 2; continue
+        if re.match(r"^--(git-dir|work-tree|namespace|exec-path|config-env|attr-source)=", w) or \
            w in ("--no-pager", "--bare", "-P", "-p", "--paginate", "--no-replace-objects", "--literal-pathspecs"):
             if w.startswith("--config-env="):
                 dyn_cfg = True
             i += 1; continue
         break
     rest = words[i:]
+    # alias de alias (`-c alias.d=c -c alias.c=clean d`) se expande também; o teto corta o laço (`alias.a=a`)
+    for _ in range(8):
+        if not (rest and rest[0].lower() in alias and alias[rest[0].lower()]):
+            break
+        rest = alias[rest[0].lower()] + rest[1:]
     if not rest:
         return None, None, False
     if env and any(k.startswith("GIT_CONFIG") for k in env):
@@ -935,13 +971,18 @@ def canonical_git(words, where, env=None):
     send_pack = rest[0] == "send-pack"
     if rest[0] != "push" and not send_pack:
         return "git " + " ".join(rest), None, False
-    force, flags, pos, j = False, [], [], 1
+    # `force` = força DURA (`-f`, `--force`, `+ref`, `--mirror`); `lease` = só `--force-with-lease`/`--force-if-includes`,
+    # que o git recusa se o remoto andou. A linha canônica as distingue (`--force` x `--force-with-lease`): o
+    # protect-main veta a dura em qualquer branch e a com lease só na produção (fix/deny-field-notes-1124).
+    force, lease, flags, pos, j = False, False, [], [], 1
     while j < len(rest):
         a = push_long_opt(rest[j])
         if a == "--":
             pos += rest[j + 1:]; break
         if a.startswith("--"):
-            if a.startswith("--force") or a == "--mirror":
+            if a.startswith(("--force-with-lease", "--force-if-includes")):
+                lease = True
+            elif a.startswith("--force") or a == "--mirror":
                 force = True
             if a in ("--mirror", "--all", "--branches"):
                 pos.append("__ALL__")
@@ -1006,7 +1047,7 @@ def canonical_git(words, where, env=None):
     # destino runtime: fechado com FORCE ou quando a substituição calcula a branch padrão. SEM force e
     # sem essa marca passa — sentar na main não basta: `for br in fix/a; do git push origin "$br"` era
     # o 2º falso positivo de produção (2026-09-01), reaberto pela 1ª reescrita (Elenxo, 2ª passada).
-    if "__DYNAMIC__" in dsts and force:
+    if "__DYNAMIC__" in dsts and (force or lease):
         dsts = ["main" if d == "__DYNAMIC__" else d for d in dsts]
     # o ramo de PRODUÇÃO resolvido (`master` num gitflow clássico) vira o token `main` que os hooks julgam;
     # vale também para o destino que veio da config/branch atual (push nu), que não passou pelo laço acima
@@ -1014,7 +1055,7 @@ def canonical_git(words, where, env=None):
     dsts = ["main" if d.lower() in prot else d for d in dsts]
     if "--dry-run" in flags or "-n" in flags:
         return "git push --dry-run (inerte)", remote, True
-    return "git push" + (" --force" if force else "") + "".join(" " + f for f in flags) + \
+    return "git push" + (" --force" if force else " --force-with-lease" if lease else "") + "".join(" " + f for f in flags) + \
            (" " + remote if remote else "") + "".join(" " + d for d in dsts), remote, True
 
 
@@ -1132,6 +1173,17 @@ def relevant(words):
     """Texto INTEIRO inanalisável só importa se tem a FORMA do que os vetos guardam."""
     t = " ".join(words) if isinstance(words, (list, tuple)) else str(words)
     return bool(re.search(r"mergePullRequest|enablePullRequestAutoMerge|\bgh\b[^;&|\n]*\b(merge|api)\b|\bgit\b[^;&|\n]*\bpush\b", t))
+
+
+def relevant_mirror(text):
+    """Forma do que só o deny cobria (espelho, SAC-551): reescrever a história, apagar a raiz/home/.git, apagar repo ou
+    release, mudar a visibilidade. Só conta com ONION_DENY_MIRROR=1; sem ela as outras guardas veem o mesmo de sempre."""
+    if not MIRROR:
+        return False
+    t = " ".join(text) if isinstance(text, (list, tuple)) else str(text)
+    return bool(re.search(r"\bgit\b[^;&|\n]*\bfilter-(branch|repo)\b"
+                          r"|\brm\b[^;&|\n]*\s-(-recursive\b|[A-Za-z]*[rR])"
+                          r"|\bgh\b[^;&|\n]*\b(repo\s+delete|release\s+delete|repo\s+edit\b[^;&|\n]*--visibility)", t))
 
 
 def relevant_loose(words):
@@ -1539,7 +1591,14 @@ def command(seg, depth, cond=False, piped=False, stdin_from=None):
             return
         return                                          # `bash x.sh`: script em ARQUIVO, fronteira
     if base == "eval":
-        if relevant_tokens(words) or relevant([" ".join(words)]):
+        # `eval "<texto>"` executa o texto como código. LITERAL (sem `$`, crase nem substituição) ele se analisa como
+        # `sh -c`: a 1ª forma só marcava inanalisável o que citava push ou merge, e `eval "git push --force origin x"`
+        # (alvo fora da main) e `eval "git clean -fdx"` passavam todos os vetos com rc 0 (SAC-551, medido 2026-11-25)
+        txt = " ".join(words[1:])
+        if txt and not DYNAMIC.search(txt):
+            scoped(txt, depth + 1)
+            return
+        if relevant_tokens(words) or relevant([" ".join(words)]) or relevant_mirror(words):
             emit_unanalyzable(words, CWD[-1])
         return
     if base == "xargs":
@@ -1561,7 +1620,7 @@ def command(seg, depth, cond=False, piped=False, stdin_from=None):
                 rep_str = w[2:]
         def opaque(x):
             return x is None or (rep_str is not None and rep_str in x)
-        if known is not None and tb in ("git", "gh"):
+        if known is not None and (tb in ("git", "gh") or (MIRROR and tb == "rm")):
             # stdin CONHECIDO (`echo main | xargs git push origin`): monta o comando concreto e julga
             if rep_str is not None:
                 for item in known or [""]:
@@ -1585,15 +1644,25 @@ def command(seg, depth, cond=False, piped=False, stdin_from=None):
         return
     if base == "git":
         where = git_target(words, env)
+        if GITDIRS:
+            OUT.append("__ONION_GITDIR__ %s :: %s" % (shlex.quote(where or UNKNOWN), shlex.join(words)))
         line, remote, is_push = canonical_git(words, where, env)
         if is_push:
             # isenção pelo DESTINO do push, nunca pelo `origin` do diretório (Elenxo, 2ª passada, B1)
-            if where is not None and not push_dest_ours(where, remote, LAST_CFG[0]):
+            # ...MENOS a força DURA: reescrever a história de um remoto é irreversível em qualquer projeto, e o deny
+            # deixou de barrar o `+ref` fora de `origin +` (fix/deny-field-notes-1124, revisão isolada, bloqueio 1)
+            if where is not None and not push_dest_ours(where, remote, LAST_CFG[0]) \
+                    and not re.match(r"^git push --force( |$)", line or ""):
                 return
-        elif where and other_project(where):
+        elif where and other_project(where) and not (line or "").startswith("git clean"):
+            # o `git clean` de outro projeto segue para o juiz: apagar o ignorado é perda em qualquer pasta (bloqueio 2)
             return
         if line:
             OUT.append(line)
+    elif base == "rm" and MIRROR:
+        # o juiz do espelho decide (recursivo + alvo da raiz/home/.git); leva o diretório julgado, porque `cd <fixture> &&
+        # rm -rf .git` apaga o .git de uma cópia de trabalho, não o do projeto (falso positivo medido no corpus de transcripts)
+        OUT.append("rm " + shlex.join(words[1:]) + " #ONION_DIR=" + shlex.quote(CWD[-1] or JCWD or ""))
     elif base == "gh":
         if ("repo" in words and "set-default" in words) or \
                 any(not slug_is_foreign(x) for x in gh_explicit_slugs(words, env)):
@@ -1623,10 +1692,13 @@ except Exception as e:
     # QUALQUER exceção — inclusive bug deste analisador — passa pelo MESMO critério de forma
     OUT[:] = [l for l in OUT if not l.startswith("__ONION_UNANALYZABLE__")] + \
              [l for l in OUT if l.startswith("__ONION_UNANALYZABLE__")]
-    if relevant([raw]):
+    if relevant([raw]) or relevant_mirror(raw):
         emit_unanalyzable(raw)
     if MOAT:
         moat_unanalyzable(raw, "comando que o analisador não conseguiu ler")
+else:
+    if GITDIRS:
+        OUT.append("__ONION_GITDIR_OK__")       # só a análise que chegou ao fim (o except acima não o emite)
 if MOAT:
     OUT.append("__ONION_MOAT_OK__")                 # o hook só confia na análise que chegou ao fim
 print("\n".join(OUT))

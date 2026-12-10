@@ -92,11 +92,12 @@ Useful options:
 | `--limit N` | With `--format json`, how many occurrences per file (default 50); the summary counts all of them |
 | `-` in place of the file | Reads the graph from stdin, with no temporary file; `--stdin-format json` reads a `.kg.json` graph (default `yaml`) |
 | `--should-schema F` | With `--schema`, the SHOULD schema that goes with it (in place of the one next to it) |
-| `--due YYYY-MM-DD` | Instead of the verdict, the due report on that date (since 4.15.0): each node with `reverify_every` whose `verified_at` plus the cadence falls on or before the date, each node that has a cadence but no stamp, and each node that has only `reverify_on`. Since 4.19.0 it also lists the canonical profiles with a cadence: each synonym of an `x_term` that is not retired, `x_mirror` (`synced_at` plus `resync_every`), and `x_doc_cycle` (`checked_at` plus `recheck_every`), with `subject` and `detail` in the JSON. The rc is 0 (or 2 on broken input): being due never fails, and the report does not judge the graph (the gate is still `kg_gate.py`). A file that does not parse shows up as `UNREADABLE`; in a scheduled job, check that list, because the rc does not flag it. A malformed or zero cadence stays out of the report (the SHOULD warning flags it), and so does a due date after the year 9999. With `--format json`, the output uses the `kg-ssot.due/1` format (`spec/due.schema.json`) |
+| `--due YYYY-MM-DD` | Instead of the verdict, the due report on that date (since 4.15.0): each node with `reverify_every` whose `verified_at` plus the cadence falls on or before the date, each node that has a cadence but no stamp, and each node that has only `reverify_on`. Since 4.19.0 it also lists the canonical profiles with a cadence: each synonym of an `x_term` that is not retired, `x_mirror` (`synced_at` plus `resync_every`), and `x_doc_cycle` (`checked_at` plus `recheck_every`), with `subject` and `detail` in the JSON. The rc is 0 (or 2 on broken input): being due never fails, and the report does not judge the graph (the gate is still `kg_gate.py`). A file that does not parse shows up as `UNREADABLE`; in a scheduled job, check that list, because the rc does not flag it. A malformed or zero cadence stays out of the report (the SHOULD warning flags it), and so does a due date after the year 9999. With `--format json`, the output uses the `kg-ssot.due/1` format (`spec/due.schema.json`). Since 4.52.0 (contract v4.23) it also lists the disposal deadline of the whole graph (`meta.x_dispose_by`, chapter 3): the graph whose date falls on or before the date (`DISPOSAL DUE`, `dispose` in the JSON), the same graph held by an `x_hold` whose `until` has not passed (`DISPOSAL HELD`, `dispose_held`), and, in a graph with `x_dispose_by`, every node with `retain_for` as a conflict for the owner (`CONFLICT`, `dispose_conflict`), without computing which one prevails. A graph whose `x_dispose_by` is not a `YYYY-MM-DD` date shows up as `DISPOSAL UNREADABLE` (`dispose_malformed`), on any date, and an `x_hold` whose `until` cannot be read is named on the entry (`hold_unreadable`) and does not suspend. The lists show up only when they have something, so the report of a graph without the profile is the same as before and stays valid in the earlier schema: the `schema_version` does not change. A report that carries the new lists does not validate against the earlier schema, which closes the top level with `additionalProperties: false`: if you validate the report, bring the new `spec/due.schema.json`. A `days_late` of 0 is printed as `(on the date)`, the date given to `--due`. The date opens the disposal procedure; nothing is deleted |
 
 The `--json OUT`, `--spike`, `--git`, `--rev`, and `--list` options belong to the measurement instrument that gave
 rise to the contract (the "spike"). They write and replay a frozen legacy format and are not part of the stable
-interface. For tools, use `--format json`.
+interface. For tools, use `--format json`. `OUT` is the file to write, not a switch: since 4.69 a path that ends in
+`.kg.yaml` or `.kg.json`, or that is one of the files read, is refused with rc 2 before anything is written.
 
 With `external_edges` and no `--corpus`, the reader warns that it did not check the external end:
 
@@ -105,6 +106,33 @@ PASS docs/decision.kg.yaml
 · 1 files; 1 pass the MUST; 0 with a SHOULD warning (kg-contract-v4.schema.json + kg-contract-v4.should.schema.json)
 · 1 file(s) with external_edges: the external end was NOT verified (run with --corpus <repository root>)
 ```
+
+### One code, without a file: `--explain` (4.69)
+
+```bash
+python3 -I -B vendor/kg-ssot/tools/kg_validate.py --explain form.required.node.provenance
+```
+
+```text
+form.required.node.provenance
+  severity: MUST or SHOULD
+  (the same form fails in one case and warns in another: the --where output says which)
+  emitted by: kg_validate.py
+  what it means: Missing required field "provenance" in the node.
+  how to fix: Add provenance with source, locator, and method; with no recoverable source, change the status to unverifiable (on a decision, cite who decided, as testimony).
+  example: spec/examples/evidence.kg.yaml
+  manual: docs/manual/09-troubleshooting.md#common-must-codes
+```
+
+`--explain CODE` answers before reading any file, so it works for a code someone pasted from a CI log. The severity
+comes from the layer that emits the code, the same split the output uses: parse, structural integrity and the `on` key
+fail (MUST); coherence and the YAML profile points warn (SHOULD); a `form.*` code follows the schema that holds its rule.
+A code whose form fails in one case and warns in another says `MUST or SHOULD`, and a code that only a corpus tool
+emits (`kg_trace.py`, `kg_criterion.py`) says `CHECK` and names the tool. The example comes from an explicit map of
+codes to `spec/examples/`; a code with no example of its own points to `spec/examples/minimal.kg.yaml`. The manual entry
+is a section of [chapter 9](09-troubleshooting.md). `--format json` gives the same as one object
+(`kg-ssot.explain/1`: `code`, `severity`, `emitted_by`, `message`, `hint`, `example_path`, `manual`). An unknown code,
+or `--explain` mixed with files or another mode, is broken input (rc 2), with no traceback.
 
 ### The structured verdict (`--format json`)
 
@@ -166,6 +194,76 @@ python3 -I -B vendor/kg-ssot/tools/kg_validate.py --format json \
   1.2 profile. It falls back to the slower pure parser only for the rare texts where the two can differ (a tab,
   `%YAML`, a surrogate or `\U` escape, a BOM past the start).
 
+### The rhythm report (`--rituals`, 4.55.0)
+
+`--rituals WHEN` replaces the verdict with the rhythm report of the rituals, the nodes with `x_ritual` (chapter 3).
+Each one is listed under its `owner`, in one state:
+
+| State | When |
+|---|---|
+| `OPEN FAILURE` (`failing`) | the most recent run that the report sees ended in `fail` or `error`, and no run passed after it |
+| `NEVER RUN` (`never_run`) | no `verified_at`, no `evidence` with `TRACES_TO` to the ritual, and no event in the run log |
+| `LATE` (`late`) | by the calendar, when it is expanded (an occurrence of the RRULE after the last run that passed, or after `dtstart` when none passed, and before `WHEN` minus the slack); without it, by the cadence (`verified_at` plus `reverify_every` falls before the day of `WHEN`) |
+| `BY EVENT` (`event_only`) | only `reverify_on`, with no cadence and no calendar: there is no deadline to measure |
+| `ON TIME` (`on_time`) | the rest, with the last run and the next one by the calendar |
+
+`WHEN` is a date `YYYY-MM-DD`, read as the end of the day in the time zone of each ritual, or an RFC 3339 date-time
+with an offset. A ritual whose cadence falls due on that day is not late yet; it is late the day after. With the
+calendar expanded, the calendar decides: the cadence counts calendar days, and the calendar knows the weekend, so a
+ritual from Monday to Friday is not late on Sunday. The late states add up: a ritual whose first run failed, or that
+never ran, also carries `late_by` when occurrences went by, and that is what the gate counts.
+
+**Two sources.** The graph, always: the `verified_at` of the ritual, which has the precision of a day, and the
+promoted runs, `evidence` nodes with `TRACES_TO` to the ritual, `x_outcome`, and `x_event.time`. And the run log of the
+executor, with `--runs FILE` (repeatable): the CloudEvents it emits, one per run, as JSON Lines, an object, or an
+array. The log gives the hour, so an hourly ritual is measured only with it:
+
+```json
+{"specversion":"1.0","id":"run-2026-11-17-1400","source":"urn:example:agent:rituals","type":"com.example.ritual.watch.completed","subject":"rituals#R_WATCH","time":"2026-11-17T17:00:40Z","kgssotstarted":"2026-11-17T17:00:02Z","kgssotoutcome":"pass"}
+```
+
+`type` is the `emits` of the ritual and `subject` is `<meta.id>#<node id>`. `time` is when the run ended. CloudEvents
+has no attribute for the result, so the report reads two extension attributes of KG-SSOT: `kgssotoutcome` (`pass`,
+`fail`, or `error`; without it, the run passed) and `kgssotstarted` (when the run started: a run covers the occurrence it started in, so a run from 09:00 to 10:10 does not cover the 10:00 one).
+`dataref` points to what the run produced; a run that produced nothing leaves it out, because for CloudEvents `none`
+would be a reference to a resource named `none`. The report does not read it. A
+conditional ritual that had nothing to say still writes its line, with `pass`: running with nothing to report is not
+the same as not running. A line that cannot be read (not JSON, not CloudEvents 1.0, no `type`, `subject`, or `time`,
+an unknown outcome) is skipped and counted with its reason, never guessed. A run after `WHEN` does not count, and neither does a day
+stamp after the day of `WHEN`. A promoted run without `x_outcome` counts as a run, not as a pass. The day of a
+`verified_at` (and of an `evidence` without `x_event.time`) is read in the time zone of the ritual, and it is shown as a
+date. When the
+log has a run that passed, with its time, on the day of the `verified_at` or later (in the time zone of the ritual or in UTC, for an executor that stamps the UTC date), the day stamp leaves the count, so
+the end of the day does not hide the run that was missed at 17:00. Against a failure, the day stamp counts as the start
+of its day: a failure at 17:31 is not cleared by a `verified_at` of the same day.
+
+**The calendar.** It is expanded only with the `rituals` extra, `python-dateutil` (`pip install "kg-ssot[rituals]"`,
+or `tools/requirements-rituals.txt` with `--require-hashes`; on Windows, the extra also brings `tzdata`, the time zone database the system lacks), and only after the calendar passes the form of the
+SHOULD: the expander is lenient and is not the judge. Without the extra, the report measures lateness by the cadence
+only, per day, and says so. A time zone that the machine does not know is not expanded either, and the line says why;
+the JSON carries the version of the machine's time zone database (`tzdata`). `--grace PT30M` (an ISO 8601 duration
+with time only) gives the executor its slack, so the 10:00 occurrence is not late at 10:00:30. The count of missed
+occurrences stops at 1000, and the next run is searched up to about two years ahead. A calendar whose `COUNT` or
+`UNTIL` was reached says so: what was missed before the end still counts, and nothing after it does. A rule that never occurs (`BYMONTH=2;BYMONTHDAY=30` passes the form) takes
+the expander a few seconds per ritual to rule out.
+
+```bash
+kg-validate --rituals 2026-11-17T21:10:00Z --runs runs.jsonl --grace PT30M docs/rituals.kg.yaml
+```
+
+```text
+owner hub-brain
+  OPEN FAILURE docs/rituals.kg.yaml  R_REPORT_1730: failed at 2026-11-17T17:31:00-03:00 (evidence:E_RUN_1730_FAIL), no run passed after it; calendar: 1 run(s) missed since 2026-11-17T17:30:00-03:00; last pass 2026-11-16; next 2026-11-18T17:30:00-03:00
+  LATE         docs/rituals.kg.yaml  R_WATCH: calendar: 1 run(s) missed since 2026-11-17T17:00:00-03:00; last pass 2026-11-17T16:00:30-03:00; next 2026-11-17T19:00:00-03:00
+  ON TIME      docs/rituals.kg.yaml  R_REPORT_1200: last pass 2026-11-17; next 2026-11-18T12:00:00-03:00
+· on 2026-11-17T21:10:00Z: 1 with an open failure, 0 never run, 1 late, 0 by event, 1 on time; the report does not change the verdict
+· run log: 9 event(s) read, 0 ignored
+```
+
+It never changes the verdict: rc is 0, or 2 on broken input (an unreadable log, `WHEN` out of form). With
+`--format json`, the output uses the `kg-ssot.rituals/1` format (`spec/rituals.schema.json`); `kg-ssot.due/1` does not
+change. To fail a CI on an overdue ritual, see `--rituals-overdue` in `kg_gate.py` below.
+
 ## `kg_conformance.py`: the suite
 
 Runs the conformance suite against the reference reader. First the metaschema tests itself, then each manifest is
@@ -179,7 +277,7 @@ The last lines:
 
 ```text
 —
-latest: 555/555 (gates the rc)
+latest: 1052/1052 (gates the rc)
 optional: 10/24 (report only)
 ```
 
@@ -190,9 +288,12 @@ outside any manifest, an unknown folder.
 
 ## `kg_gate.py`: the per-graph ratchet
 
-The gate is for the CI of a repository that keeps graphs. It measures every `.kg.yaml` file **that git tracks** and
-compares the result with a baseline (the `.kg-ssot/gate/` folder). The rule: **nothing gets worse**. A graph that
-already failed is recorded as inherited debt; a new graph has to pass.
+The gate is for the CI of a repository that keeps graphs. It measures every `.kg.yaml` and `.kg.json` file **that git
+tracks** and compares the result with a baseline (the `.kg-ssot/gate/` folder). The rule: **nothing gets worse**. A
+graph that already failed is recorded as inherited debt; a new graph has to pass. A `.kg.json` is read by the same
+reader as `kg_validate.py`, under the contract's JSON profile, and goes everywhere a `.kg.yaml` goes: the corpus and
+its excludes, the baseline, `--touched`, the output, and the optional checks. Up to 4.56.0 the gate measured only
+`.kg.yaml`, and a new graph in `.kg.json` got in with no gate looking at it.
 
 Without a baseline, the gate refuses to run:
 
@@ -248,9 +349,358 @@ rc 0, with a request to lock in the gain. Run `--update` in the same PR so the d
 | `--exclude GLOB` | Removes paths from the corpus (repeatable). `*/fixtures/*`, `docs/materials/*`, and the KG-SSOT vendor (any folder with the `.kg-ssot-version` stamp, since 4.19.1) are excluded by default; `--no-default-excludes` brings them back |
 | `--granularity node` | With `--update`: counts the SHOULD debt per occurrence, not per graph |
 | `--touched BASE` | Since 4.47, another mode, with no baseline: fails only when a node touched since the common ancestor of `BASE` and `HEAD` carries `integrity.bare-decision` or `integrity.superseded-without-successor`. The freshness stamp (`verified_at`, `verified_against`) and, since 4.50, the `provenance.method` class swapped between a Portuguese alias and its canonical English class with the detail after `: ` byte for byte the same (the `kg_migrate.py methods` swap) do not touch a node; any other change does, the method's included. `--touched` does not look at the MUST level; with two nodes of the same id, which the MUST level already fails, the last one counts |
-| `--sources` | Off by default. Also checks each cited source of the measured graphs, as `kg_trace.py check --strict-sources` does: a `sha256` or `node_sha256` that does not match, a locator read by its `scheme` that is not found, or a cited file that is gone from git fails (rc 1). With `--touched`, only the changed graphs and the nodes whose cited source changed. Only tracked files are read, from the index blob (a local edit counts after `git add`); a source outside the index is missing, and a submodule not checked out, a `.git`, `.` or `..` segment, and a URL are counted as not checked. `.kg.json` is not checked here. Not with `--update` |
+| `--sources` | Off by default. Also checks each cited source of the measured graphs, as `kg_trace.py check --strict-sources` does: a `sha256` or `node_sha256` that does not match, a locator read by its `scheme` that is not found, or a cited file that is gone from git fails (rc 1). With `--touched`, only the changed graphs and the nodes whose cited source changed. Only tracked files are read, from the index blob (a local edit counts after `git add`); a source outside the index is missing, and a submodule not checked out, a `.git`, `.` or `..` segment, and a URL are counted as not checked. The sources of a `.kg.json` are checked too, since 4.56.1. Not with `--update` |
+| `--private-repos FILE` | Since 4.51. Off by default. Fails (rc 1) when a private repository is cited without the `private-cite:<id>` marker (contract v4.22); see *A private repository cited without the marker* below. Not with `--update` |
+| `--classification-floor LEVEL --area-policy FILE` | Since 4.52. Off by default. Fails (rc 1) when a tracked `.kg.yaml` or `.kg.json` (with `--touched`, a changed one; the default excludes do not apply, only `--exclude`) has its `meta.x_classification` at `LEVEL` or above, in the order of the policy's `levels` (contract v4.23); see *A classification floor* below. Not with `--update` |
+| `--classification-cites --area-policy FILE` | Since 4.54.0. Off by default, with or without the floor. Fails (rc 1) when a graph cites, in a structured field, a tracked graph of a higher level than its own, in the order of the policy's `levels`; see *Citations between levels* below. Not with `--update` |
+| `--classification-downgrade --area-policy FILE` | Since 4.54.0 (contract v4.24). Off by default, with or without the other two. Fails (rc 1) when the level of a graph dropped against the base (the one of `--touched`, or `--base REF` in the ratchet mode) without the entry of the drop in `meta.x_downgrade`, or with an approver who changed the level; see *A downgrade asks for a trail* below. Not with `--update` |
+| `--base REF` | Since 4.54.0. Only with `--classification-downgrade`, in the ratchet mode: the base is the common ancestor of `REF` and `HEAD`. Not with `--touched`, which has its own base |
+| `--area-policy-digest sha256:HEX\|@FILE` | Only with `--area-policy`. The digest the policy must have, as printed by `kg_policy.py digest FILE`, given as the value or as `@FILE`, a committed file that holds it on one line. A policy with another digest, a malformed value, and the option without `--area-policy` are broken input (rc 2); see *Pin the policy* below |
 | `--no-default-excludes` | Turns off the default excludes (and then the vendor fixtures enter the corpus) |
 | `--repo DIR` · `--baseline FILE` | Another repository, another baseline |
+
+### A private repository cited without the marker: `--private-repos` (4.51.0)
+
+The contract (v4.22, chapter 4) gives a public graph the `private-cite:<id>` marker for a node in a private repository,
+but the graph cannot know which repositories are private. Their owner does. `--private-repos FILE` takes that knowledge
+from a private file and fails (rc 1) each text value that cites one of them without the marker. The rule, for any tool
+that ports it:
+
+1. **The file.** UTF-8, one pattern per line: a URL prefix (`https://git.example.com/acme/`), `owner/repo`
+   (`acme/plans`), or `repo@` (`plans@`, the form `repo@commit`). The spaces at the ends of a line are trimmed; a blank
+   line and a line that starts with `#` are skipped. `#` starts a comment only at the beginning of a line: a pattern
+   with a space or a `#` inside (a comment at the end of the line, say) is broken input (rc 2), reported with its line
+   number and never its content, because it would otherwise become part of the pattern and the gate would pass in
+   silence. A file that cannot be read, or that has no pattern, is broken input (rc 2) too: an empty list checks
+   nothing.
+2. **Where it looks.** Every text value and every mapping key of every measured graph: `meta`, every field of every node
+   (`provenance.source`, `provenance.locator`, `provenance.method`, `trace`, `verified_against`, `narrative`, `label`,
+   and `x_` keys at any depth, list items included), and the edges. A graph that does not parse is read as text, line by
+   line, so it never escapes. A YAML comment in a graph that parses is not read.
+3. **How it matches.** The pattern as literal text, case-insensitive, after decoding `%xx` and normalizing Unicode to
+   NFC, in the text and in the pattern (`acme%2Fplans` and a decomposed accent match). An end of the pattern that is a
+   letter, digit, `_` or `-` must not touch another one of those in the value: `acme/plans` does not match
+   `acme/plans-public` or `xacme/plans`, and does match `acme/plans.git`, `github.com/acme/plans#C_X@3f2a9c1`, and
+   `ACME/Plans`. Not covered: fullwidth characters, zero-width spaces, a backslash instead of the slash, a name
+   broken across the lines of a folded block, double percent-encoding (`%xx` is decoded once: `%252F` stays `%2F`), and
+   look-alike characters (homoglyphs, such as a Cyrillic `а` for a Latin `a`). A pattern with an invisible format
+   character (Unicode category Cf, such as a zero-width space) is broken input (rc 2), by line number.
+4. **What it prints.** One line per field or key that cites a pattern: graph, node id (`meta`, `edge #i`, or `#i` for a
+   node without an id), the field as a dotted path (`provenance.source`, `x_ref.deep[1]`, with ` (key)` when the hit is
+   the key itself), and the line numbers of the patterns in the file. Never the pattern and never the value: the pattern
+   file is private, and so is what matched it. A key, a node id, or a graph path that contains a pattern is masked
+   (`<key #i>`, the position in the field path; `<node #i>`, the index of the node; `<graph #i>`), because next to the
+   line number it would tie the line to the name. A summary line counts patterns, graphs, and fields.
+5. **What it does not read.** It reads only the graphs the gate measures, `.kg.yaml` and `.kg.json` (the `.kg.json`
+   since 4.56.1): never, by default, the fixtures, `docs/materials/`, and the vendor, nor what
+   `--exclude` leaves out.
+
+Off by default, nothing changes without it. It works in both modes: in the ratchet, and with `--touched` (where it reads
+every measured graph, not only the touched ones). It does not go with `--update`: the check is not part of the baseline.
+
+```bash
+cat > "$PRIVATE_REPOS_FILE" <<'EOF'
+# private repositories of the house; this file lives outside any public repository
+https://git.example.com/acme/
+acme/plans
+plans@
+EOF
+python3 -I vendor/kg-ssot/tools/kg_gate.py --private-repos "$PRIVATE_REPOS_FILE"
+```
+
+```text
+✗ private repository cited without the private-cite: marker: docs/a.kg.yaml#EV_A provenance.source (pattern on line 3 of --private-repos)
+· --private-repos: 3 pattern(s) in 12 graph(s): 1 field(s) cite a private repository without the marker
+```
+
+The fix is the marker: `python3 -I tools/kg_trace.py private-cite-id` prints a new one (`private-cite:` and 22
+base64url characters, `secrets.token_urlsafe(16)`), one per citation. The form does not prove randomness or
+uniqueness; the id comes from `private-cite-id`. Write it where the repository was, record the
+id, the repository, the commit, and the path in the resolution table of the private repository, and leave
+`provenance.node_sha256` out. In prose, swap only the repository name for the marker.
+
+### A classification floor: `--classification-floor` (4.52.0)
+
+`x_classification` (contract v4.20, chapter 3) marks how sensitive a graph is, and the `kg-mcp` enforces it when it
+serves. `--classification-floor LEVEL --area-policy FILE` enforces it where the graph enters a repository: it fails
+(rc 1) each graph whose `meta.x_classification` is at `LEVEL` or above. A public repository, say, runs it with
+the first level it must never hold.
+
+1. **What it reads.** Every `.kg.yaml` and `.kg.json` that git tracks, wherever it is. The ratchet's default excludes
+   do not apply: the fixtures (`*/fixtures/*`), `docs/materials/`, and the vendor are read too, because they hold data
+   as well, and `--no-default-excludes` changes nothing here. Only an explicit `--exclude GLOB` leaves a path out. The
+   vendor of the full release carries the suite's fixtures, with levels such as `confidential` and levels your
+   policy does not know: exclude it explicitly (`--exclude 'vendor/kg-ssot/*'`), or vendor the `gate` profile, which
+   brings no fixture.
+2. **The order comes from the policy.** `FILE` is the area policy of the `kg-mcp` (`levels`, `ceilings`,
+   `default_level`), read by the same strict reader. The order of `levels`, from the least to the most sensitive, says
+   what is above what: the gate never guesses an order from the names.
+3. **It fails closed.** A graph without the key has the policy's `default_level`. A graph that does not parse, is not
+   UTF-8, whose `meta` is not a map, or whose level is not in `levels` fails, because its level is unknown. A missing,
+   unreadable, or invalid policy (one that leaves a shared area out of `ceilings` included), a policy without `levels`,
+   and a `LEVEL` that `levels` does not have are broken input (rc 2), and so are one option without the other and an
+   empty value (`--classification-floor ""` would otherwise switch the floor off in silence).
+4. **What it prints.** One line per graph that fails, with its path and its level, and a summary line.
+
+It works in both modes: in the ratchet, every graph it reads; with `--touched`, only those changed since the common
+ancestor (a new path counts as changed, a `.kg.json` included), and those are read from the git index, never from
+the disk, because the index is what the commit takes; the bytes are compared before decoding, so an unchanged file
+that is not UTF-8 does not count, so a graph that was already there does not block an unrelated change. It does not go with `--update`: the
+check is not part of the baseline.
+
+```bash
+python3 -I vendor/kg-ssot/tools/kg_gate.py --classification-floor confidential --area-policy "$KG_AREA_POLICY"
+```
+
+```text
+✗ classification floor: docs/payroll.kg.yaml is at restricted, at or above confidential
+· --classification-floor confidential: 12 graph(s) checked, 1 at or above the floor or with an unknown level
+```
+
+**The limit in CI.** In CI, the gate blocks the merge, not the entry of the data: by the time it runs, the commit with
+the graph already exists on the branch, in the pushed remote, and in every fork of the pull request. To block it before
+the commit, run the same gate with `--touched` in a pre-commit hook:
+
+```sh
+#!/bin/sh
+# .git/hooks/pre-commit: refuses the commit when a changed graph is at the floor or above
+exec python3 -I vendor/kg-ssot/tools/kg_gate.py --touched HEAD \
+  --classification-floor confidential --area-policy "$KG_AREA_POLICY"
+```
+
+The hook has its own limits. It lives in each clone, and each person installs it; `git commit --no-verify` skips it.
+For the floor, `--touched` judges the git index, the bytes the commit will take, not the working tree: a graph staged
+at a level above the floor fails even if the disk now holds another version, and a graph added and then deleted from
+the disk still counts. A graph that is only on disk, never added, is not judged (and is not committed). The other
+checks of `--touched` (the debt on touched nodes) still compare the working tree. In a repository with no commit yet, `HEAD` does not resolve, and the gate stops with
+rc 2. That is why the CI keeps the same check: the hook catches the mistake early, and the CI catches the hook that
+did not run.
+
+#### Pin the policy: `--area-policy-digest`
+
+The floor and the `kg-mcp` each read the policy file they are given, usually from different places (a CI secret, a
+file on the server). Two copies that drift apart judge the same graph in two ways: with another `default_level`, a
+graph without the key fails the floor with one and is served with the other. To make both ends read the same policy,
+pin its digest, as a lockfile pins a dependency:
+
+```bash
+mkdir -p .kg-ssot
+python3 -I vendor/kg-ssot/tools/kg_policy.py digest "$KG_AREA_POLICY" > .kg-ssot/area-policy.digest
+python3 -I vendor/kg-ssot/tools/kg_gate.py --classification-floor confidential --area-policy "$KG_AREA_POLICY" \
+  --area-policy-digest @.kg-ssot/area-policy.digest
+```
+
+`kg_policy.py digest FILE` prints `sha256:<hex>` (rc 0), or says why the policy is invalid (rc 2). The digest is the
+SHA-256 of the canonical JSON (sorted keys, no spaces, UTF-8) of the policy as the strict reader sees it. It changes
+whenever what the gate or the server would do can change, and sometimes also when it cannot: a role ceiling equal to
+the area's ceiling and no role ceiling give the same access and different digests, as do a role that no one holds and
+the policy without it. Such a difference fails closed (the pin does not match and the policy is refused), never open.
+
+- the same: the indentation, the order of the keys, the order and repetition of the members of a group, of the `read`
+  of a role and of the roles of a member, the case of an e-mail, `write` left out or `["own"]`, `canonical` left out or
+  `null`, and `roles` or `members` left out or empty;
+- different: the order of `levels` (it is the order of sensitivity), any ceiling, the `default_level`, a member, a
+  group, a role, and `write: []`.
+
+The digest covers the whole policy, the roles and ceilings that the floor does not use included: the point is that
+both ends read one policy, not only the part the gate needs. With `--area-policy-digest`, the policy read must have
+that digest, or the gate stops with `GATE BROKEN` (rc 2), before it judges any graph. The message prints neither the
+digest read nor the one pinned, because a CI log can be public: run `kg_policy.py digest` on your copy to compare.
+`@FILE` reads the value from a file (the spaces and line breaks at the ends do not count, nor a UTF-8 byte order
+mark; a UTF-16 file, which the `>` of Windows PowerShell 5.1 writes, is refused with a hint to save it as UTF-8, and
+the file holds nothing else). Without the option, nothing is checked, as before. The `kg-mcp` takes the same option
+(below). With the package (`pip install kg-ssot`) instead of a vendor, the same command is
+`python3 -m kg_ssot.kg_policy digest FILE`.
+
+**What a public digest gives away.** The digest does not reveal the policy, but it lets anyone test a guess: someone
+who knows the shape of your policy (the levels, the areas, the roles, all fairly predictable) and has a list of your
+staff can try combinations of members offline until one matches, and so confirm who is in a group. If membership is
+itself sensitive, keep the value in a CI variable and the file on the server, not committed in a public repository.
+On the server, pass it as `@FILE`, a local file outside `--root`, and not as a literal on the command line, which
+any user of the machine can read in `ps`.
+
+**Same version at both ends.** The digest is computed by the `kg_policy.py` of the release you run. A release that
+changes the normalization changes the digest of the same file: the gate and the server on different releases then
+disagree and fail closed (rc 2), and the fix is to bring both to the same tag. A release that changes only how the
+reader judges a policy keeps the same digest, so the pin still matches while the verdict on a graph may change: read
+the changelog before you update one end.
+
+#### Citations between levels: `--classification-cites` (since 4.54.0)
+
+The level applies to the whole graph, so a node more sensitive than its graph goes to a graph of its own, with the
+level in that graph's `meta`. The separation holds only if the lower graph does not point at it: an id is often
+descriptive, and an edge from an `internal` graph to `payroll.kg.yaml#SALARY_CUT_2027` already tells what the
+`restricted` graph holds. `--classification-cites --area-policy FILE` fails (rc 1) each graph that cites, in a
+structured field, a tracked graph of a higher level than its own, in the order of the policy's `levels`.
+
+1. **What counts as a citation.** The fields read are both ends of each `external_edges` item, a node's `trace`,
+   `provenance.source`, and `provenance.locator` (as text, a list, or a map, at any depth, and with any `scheme`), and
+   the `criterion` of `x_measured_under.criteria`. A value in any of them that mentions `.kg.yaml`, `.kg.yml`, or
+   `.kg.json`, in any case, is a citation, with or without an id: the whole file is cited too. It is resolved by the
+   same resolver as `kg_trace.py check`, with its rules: the `trace` as a trace, the other fields as a source; quotes,
+   `<>`, the `kg-node://` prefix of the contract's scheme (also with an empty authority, `kg-node:///`), and what follows
+   a `#`, `:`, or `?` are cut; and the target is looked for from the root, the graph's folder, and its parent. One rule
+   is added for the gate: a value that is exactly the path of a graph in the git index resolves to it, even with an
+   accent, a space, `+`, or `@`, or as a bare name next to the graph. The index is the truth; there is no matching by
+   suffix, file name, or case. A citation that resolves in more than one place is judged by the highest level among
+   them.
+2. **The direction.** Lower citing higher fails. Higher citing lower, and the same level, pass: a `restricted` graph
+   may point at the `internal` one it builds on. A graph without the key has the policy's `default_level`.
+3. **It fails closed (deny by default).** A value that has the form of a relative path and does not resolve to a
+   tracked graph fails: a path that does not exist (another case included, on a file system that tells case apart), a
+   `..` that leaves the root, a graph of another area or repository named by a relative path. In `provenance.source`,
+   `provenance.locator`, the ends of `external_edges`, and the `criterion`, which are resolved by the git index, any
+   `.` or `..` segment and a repeated slash (`docs//x`) also fail; a `trace` is resolved on the disk, as
+   `kg_trace.py check` resolves it, so `docs//x` and a `..` that stays inside the root resolve there and are judged by
+   level. So does an unknown level in the citing graph or in any candidate, and a citing graph that does not parse or is
+   not UTF-8, since its citations are unknown.
+4. **The scan of the value.** Besides resolving it, the gate looks in every value it reads, resolved or not, URL or
+   not, for the path of each graph in the git index, the rule of a secret scanner (known values searched in the text),
+   with the index as the truth. Each graph is looked for by its path from the root and, as the resolver does, from the
+   citing graph's folder and its parent. The value is taken in Unicode NFC, without case (folded on both sides), with
+   `\` read as `/` and the `kg-node://` prefix (with any number of slashes) removed, and a path counts only with a path
+   boundary: the character before it is not a letter or digit (ASCII), `_`, `-`, or `/` (a leading `./` is accepted), and
+   the character after it is not a letter or digit (ASCII), `/`, or `-` (a full stop, `!`, `?`, quotes of any kind, `)`,
+   `]`, `*`, `_`, `|`, `}`, and a zero-width space are boundaries). So prose (`verified_against of node X in
+   docs/a.kg.yaml.`), Markdown, typographic quotes, a `rev:path` of git, a path after a URL or an absolute path, and a
+   graph hidden after a path that resolves are all found. Each graph found is a citation judged by its level: it fails
+   only when it is of a higher level. A citation of an old revision (`docs/a.kg.yaml@c8e0dcab`, `HEAD~1:docs/a.kg.yaml`)
+   is judged by the level the graph has today. The scan never replaces the fail-closed rule: a value with the form of a
+   path that does not resolve fails, whatever the scan finds in it, with one exception: the whole value, without the
+   boundary punctuation at its ends (quotes of any kind, `.,;:!?)]}*_|`, and a zero-width space), is exactly a graph of
+   the index (`docs/a.kg.yaml.`, with a full stop). Prose that names no graph of the index is counted apart and passes,
+   as `kg_trace.py check` does not judge it either, and so is a value that names only the citing graph itself. Every
+   URL, an absolute path (a Windows one such as `C:\r\docs\a.kg.yaml` included), and a `private-cite:` marker (a node
+   in another repository, contract v4.22) are counted and pass, unless the scan finds a graph of the index in them. What
+   stays out: free text (`label`, `narrative`, `verified_against`, other `x_` fields; chapter 6, "Free text is not cut")
+   and a graph of another repository, which is not in this index.
+5. **What it reads.** Every tracked `.kg.yaml` and `.kg.json`, like the floor: the default excludes do not apply.
+   `--exclude GLOB` leaves out a citing graph, never a cited one, because a graph's level does not change when it is
+   not measured.
+6. **What it prints.** One line per pair of graphs that fails, with both paths, both levels, how many citations, and
+   in which kinds of field, and one line per citing graph with citations that do not resolve; never the cited id or any
+   content, since a CI log can be public. A summary line counts the graphs, the pairs, the failing graphs, and what
+   was not judged: the citations to an absolute path, a URL, or a private-cite, those in prose, and those that name
+   only the citing graph itself.
+
+With `--touched`, only a pair with a changed end counts, read from the git index: a changed graph that cites, and an
+unchanged graph that cites a changed one, whose level may have gone up. A change of the policy alone (a new order of
+`levels`, another `default_level`) changes no graph, so the pre-commit hook does not judge it again; the CI run without
+`--touched` reads every pair and covers it. It goes with `--classification-floor` and `--area-policy-digest`, and not
+with `--update`.
+
+Like the floor, it reads every tracked graph, fixtures and vendor included, and a graph that does not parse fails it.
+A repository with test fixtures that do not parse on purpose (this one has dozens), or with the full vendor, leaves
+them out explicitly:
+
+```bash
+python3 -I vendor/kg-ssot/tools/kg_gate.py --classification-cites --area-policy "$KG_AREA_POLICY" \
+  --exclude 'vendor/kg-ssot/*' --exclude 'tests/fixtures/*'
+```
+
+```text
+✗ classification cites: docs/team.kg.yaml (internal) cites docs/payroll.kg.yaml (restricted), a higher level, in 1 place(s) (external_edges)
+· --classification-cites: 14 graph(s) checked, 3 pair(s) of graphs cited, 1 failing; not judged: 0 citation(s) to an absolute path, a URL or a private-cite, 5 in prose and 2 to the citing graph itself
+```
+
+The gate of one repository sees only that repository: a relative citation of a graph of another area does not
+resolve here and fails, as the contract already fails an external end that is not in the corpus
+(`integrity.dangling-external`); cite another area by a URL or a `private-cite:` marker, which are counted and not
+judged. On the server, the `kg-mcp` cuts an edge to a graph the reader may not see (chapter 6, step 5).
+
+#### A downgrade asks for a trail: `--classification-downgrade` (since 4.54.0)
+
+The floor and the server trust `x_classification`, so lowering the label is the shortest way past both: change
+`restricted` to `internal`, and the floor lets the graph in and the `kg-mcp` serves it to a wider audience.
+`--classification-downgrade --area-policy FILE` makes the drop an act with a record: it compares the level of each
+graph with the base and fails (rc 1) a drop without the entry of `meta.x_downgrade` (chapter 3) that records it.
+
+1. **The base.** With `--touched BASE`, the common ancestor the mode already uses, compared with the git index (what
+   the commit takes). In the ratchet mode, `--base REF` gives it (the common ancestor of `REF` and `HEAD`, usually
+   `--base origin/main` in the CI of a pull request), compared with the tree of the checkout; without `--base`, the
+   option is broken input (rc 2). Fetch the history (`fetch-depth: 0`): a shallow clone has no ancestor.
+2. **The pair.** Each tracked `.kg.yaml` and `.kg.json` that changed (the default excludes do not apply, only
+   `--exclude`) is paired with the graphs of the base that git says can be it: the one at the same path; every one with
+   the same `meta.id` (so a rename does not hide the drop); and the source of the rename that git detects, with rewrites
+   broken (`git diff -B -M`), also for a path that already existed, so a graph moved over another one is paired too. The
+   level at the base is the highest among them. A graph with no pair is new and is not judged here (the floor judges
+   it). What this pairing does not see is listed below the steps.
+3. **The drop.** The level of each end is read as by the floor: a graph without the key has the `default_level`, so
+   removing the key can be a drop. An unknown level now fails; an unknown level at the base counts as the highest of
+   `levels`, and an entry from that level cures it.
+4. **The entry.** On a drop, the last entry of `meta.x_downgrade` must have `from` and `to` equal to the two levels,
+   `reason`, `approved_by`, and `ref` not empty, and `date` a calendar date. The trail of the base must stay as it was,
+   a prefix of the trail now (deleting or editing an earlier entry fails), and the last entry must be appended after it
+   and be none of the entries of the base: an old entry, or an old entry with only its `date` changed, does not serve a
+   new drop. A second drop with the same `from` and `to`, after the level went up again, takes a new entry appended to
+   the trail.
+5. **The approver is another person.** `approved_by` must not name the author or the committer of a commit since the
+   base that changed the level, nor the identity about to commit, as author or committer (`git var GIT_AUTHOR_IDENT` and
+   `GIT_COMMITTER_IDENT`), when the index or the tree differs from `HEAD`. It is compared by e-mail and by name, without
+   case; from `Name <e-mail>`, the e-mail counts. A person who only wrote the entry, in a commit that did not change the
+   level, is not an author of the drop. Whoever rebases the branch becomes the committer of its commits: let the
+   approver approve, not rebase.
+6. **What it prints.** One line per graph that fails, with its path and the two levels, and a summary line. Never the
+   reason, the approver, the reference, or a node id.
+
+```bash
+python3 -I vendor/kg-ssot/tools/kg_gate.py --classification-downgrade --base origin/main \
+  --area-policy "$KG_AREA_POLICY" --exclude 'vendor/kg-ssot/*'
+```
+
+```text
+✗ classification downgrade: docs/payroll.kg.yaml went from restricted to internal without a downgrade record (the last entry of meta.x_downgrade, from restricted to internal, with reason, approved_by, ref and date)
+· --classification-downgrade: 3 changed graph(s) compared with 4f2a9c1e07b3, 1 downgrade(s), 1 failed
+```
+
+**What the pairing does not see.** The pairing is the one git gives (path, `meta.id`, rename and rewrite); four
+cases stay out, declared:
+
+- **Deleted and recreated, diluted.** A graph deleted and recreated under another path and another `meta.id`, with its
+  content diluted below the similarity git asks for, has no pair, and its drop passes. Pairing by the overlap of node
+  ids was tried and removed: on the history of a real repository it matched 125 of the 150 new graphs by their ids
+  alone, because graphs built from one template share their node ids. This is left to the content detector.
+- **Split in three.** A graph split into several, each with a new path and a new `meta.id`, pairs at most the piece git
+  takes for the rename; the other pieces are new graphs.
+- **Merged, or moved over a similar graph.** A graph of the base taken in by another one that stays at its own path is
+  paired only when git breaks the rewrite of that destination (`-B`); below that, git gives no rename, and the drop
+  passes: deleting a `restricted` graph and putting its nodes into a `public` one that changes little, or `git mv -f`
+  over a destination with similar content, gives rc 0. This is left to the content detector. When the pair does come,
+  the graph is judged against the highest level among its pairs, and only the trail of the pair at that level is
+  checked as the prefix to keep.
+- **A drop in several steps.** The base and now are compared, not each commit: lowering from `restricted` to
+  `confidential` and then to `internal` within one branch asks for one entry of the whole jump, from `restricted` to
+  `internal`.
+
+**The gate does not authenticate the approver.** It checks that the entry exists, has its form, and does not name an
+author of the change of the level; it cannot check that the person named did approve, because anyone who writes the
+graph can write another name. The real lock is the review of the pull request with branch protection: require an
+approving review, and add a `CODEOWNERS` entry for the graphs and for the policy, so the person who approves is the one
+the forge authenticates. The gate runs offline and never reads the review from the forge's API. It does not go with
+`--update`. Copying the content to a new graph, or to another repository, is not a drop for this gate (chapter 6,
+*What is not covered yet*).
+
+### Overdue rituals: `--rituals-overdue` (4.55.0)
+
+`--rituals-overdue` fails (rc 1) when a ritual is overdue: any entry with `late_by`, by the calendar or (without it) by
+the cadence, including a ritual never run, or whose last run failed, once occurrences went by. A ritual by event only,
+and a failure with no occurrence missed yet, show up in the rhythm report, not here.
+It is off by default and stays out of the verdict and the baseline, because it reads the clock: the same commit passes
+today and fails tomorrow. `--as-of WHEN` fixes the moment (without it, the machine's clock, in UTC), and `--runs` and
+`--grace` are those of `kg_validate.py --rituals` above. It does not go with `--update` or `--touched`.
+
+```bash
+python3 -I vendor/kg-ssot/tools/kg_gate.py --rituals-overdue --as-of 2026-11-17T21:10:00Z --runs "$RUN_LOG" --grace PT30M
+```
+
+```text
+· rituals at 2026-11-17T21:10:00Z: 2 overdue of 3
+✗ ritual overdue: docs/rituals.kg.yaml R_REPORT_1730 (owner hub-brain)
+✗ ritual overdue: docs/rituals.kg.yaml R_WATCH (owner hub-brain)
+```
+
+Run it in a scheduled job, not on every pull request: a change that does not touch the rituals should not fail because
+an executor stopped.
 
 ## `kg_vendor.py`: bring in and verify the release
 
@@ -292,7 +742,7 @@ python3 -I -B vendor/kg-ssot/tools/kg_vendor.py check --dest vendor/kg-ssot
 |---|---|
 | `--source REPO` | The repository (a path or a URL, such as `https://github.com/marciocar/kg-ssot`) that has the tag. Required when you run it from inside a vendor |
 | `--dest DIR` | Where the vendor lives (default `vendor/kg-ssot`) |
-| `--profile gate` | Brings only the minimum to run the gate and the check (17 files since 4.26.0, without the suite); `--profile full` goes back to the whole release |
+| `--profile gate` | Brings only the minimum to run the gate and the check (19 files since 4.53.0, without the suite); `--profile full` goes back to the whole release |
 | `--force` | Replaces a locally edited vendor |
 | `--index` (on `check`) | Verifies the git index instead of the working tree |
 | `--ref COMMIT` (on `update`) | The bench before a tag (4.24): brings a commit that is not a release yet, from a repository where you can reach it. The stamp says `unreleased` |
@@ -525,8 +975,8 @@ adapter: the product does not depend on it, and it does not depend on any partic
 | `kg_list` | Lists the graphs in the store |
 | `kg_history` | The operations on a graph, newest first |
 | `kg_query` | The `kg_query.py` query and projection over the store: filters, the open queue, the neighborhood, and `fields`, paginated by cursor; since 4.43.0, also `due`, `as_of`, `has`, `missing` and `chain` |
-| `kg_terms` | Since 4.19.0: resolves a domain term by its preferred name or a synonym (the `x_term` profile), with the source, version, and verification date of each synonym and the term that replaces a superseded one; without `text`, lists the terms |
-| `kg_schema_help` | The current contract, for a model: the full MUST and SHOULD schemas, a minimal example that passes, the integrity rules, and the fix for the most common codes |
+| `kg_terms` | Since 4.19.0: resolves a domain term by its preferred name or a synonym (the `x_term` profile), with the source, version, and verification date of each synonym and the term that replaces a superseded one; since contract v4.27, `when` (`{field: value}`) is the context in which a conditional synonym matches; without `text`, lists the terms |
+| `kg_schema_help` | The current contract, for a model: the full MUST and SHOULD schemas, a minimal example that passes, the integrity rules, and the fix for the most common codes. Since 4.69, with `node_type` (one of the 11 types with an example in `spec/examples/`, announced as an enum in the `inputSchema`), only that type: `{node_type, example, required, required_when, hints}`, with the example text, the fields its node requires in the MUST (and the conditional `provenance`, with the schema's own `if`), and the fixes that apply to it. Without the argument, the answer is byte for byte the one from before; a type outside the enum is a tool error |
 
 Since 4.17.2, each tool announces the MCP annotations in `tools/list`: the read tools (`kg_validate`, `kg_get`,
 `kg_list`, `kg_query`, `kg_terms`, `kg_history`, `kg_schema_help`) with `readOnlyHint` and `idempotentHint`, and `kg_write` and
@@ -564,10 +1014,15 @@ A client configuration over stdio, with a versioned store outside the repository
 | `--init` | Creates the root if it does not exist |
 | `--author "Name <email>"` | Who signs the writes |
 | `--read-only` | Removes `kg_write` and `kg_delete` |
-| `--http PORT` · `--host H` · `--allow-remote` | HTTP instead of stdio; off the loopback, only with `--allow-remote`, which requires `--secret-env` |
+| `--http PORT` · `--host H` · `--allow-remote` | HTTP instead of stdio; off the loopback, only with `--allow-remote`, which requires `--secret-env` or `--secret-file` |
 | `--secret-env VAR` · `--secret-header H` | The shared secret, read from the variable `VAR`, that each HTTP request carries in header `H` (default `X-Api-Key`), compared with hmac |
-| `--identity-header H` | The "behind a proxy" profile: each request's identity comes from header `H` (an email address), with its own area and author; requires `--secret-env` |
+| `--secret-file @FILE` | Instead of `--secret-env` (the two are exclusive): the shared secret read from a file, on one line, and read again when the file changes; the value never shows in output or errors (see *The secret from a file* below) |
+| `--identity-header H` | The "behind a proxy" profile: each request's identity comes from header `H` (an email address), with its own area and author; requires `--secret-env` or `--secret-file` |
 | `--area-policy FILE` | JSON file, outside `--root`, naming the shared areas each identity reads; requires `--identity-header` |
+| `--area-policy-digest sha256:HEX\|@FILE` | Only with `--area-policy`: the digest the policy must have (`kg_policy.py digest FILE`), read once at startup; with another digest the server does not start (rc 2), and a policy changed to another digest while it runs closes reading (when the change moves the file's stamp: see the area filter) |
+| `--serve-ref REF` | Only with `--backend git` and `--read-only`: serves exactly the tree of a ref of the clone, `refs/heads/NAME` (or `NAME`), `refs/tags/NAME`, or a pattern such as `refs/tags/hub-v*`, never its working tree (see *The served ref* below) |
+| `--verify-signers @FILE` | Only with `--serve-ref`, and required for a tag: the git `allowed_signers` file; the tag, or the tip commit of the branch, must carry a valid SSH signature, at startup and at every change of the ref |
+| `--serve-state DIR` | Only with a tag pattern of `--serve-ref`, and required with one: a directory outside the clone and outside `--root` that keeps the highest version already served (the version floor); a lower version is never served, also after a restart |
 | `--max-bytes N` | The maximum size of a graph (default 2,000,000) |
 | `--max-graphs N` | Graphs per store, or per area in the profile; past that, a new name is refused |
 | `--max-concurrent N` | HTTP requests at the same time; past that, 503 |
@@ -644,6 +1099,15 @@ write or a name that does not exist comes with `isError: true`, so the model can
     read by its members. The file is read again when it changes, so removing someone takes effect on the next request.
     After startup, a file that disappears or breaks closes reading: each identity keeps only its own area until the file
     is valid again.
+  - **The pinned policy:** with `--area-policy-digest` (the value of `kg_policy.py digest`, or `@FILE`), the policy
+    must have that digest. With another one the server does not start (rc 2, `--area-policy did not load`), and a
+    file changed to another digest while it runs counts as an invalid policy and closes reading, with
+    `the policy has the digest ..., not the pinned ...` on stderr; the same policy with another formatting keeps
+    serving. The stderr is the operator's, who holds both the policy and the pin, so it names both digests; no client
+    sees it. The server rereads the file only when its stamp (modification time, size, inode) changes: a change that
+    keeps all three, as `cp -p` over a file of the same size or `touch -r` can, is not reread until the next change or
+    a restart. The pin is read once, at startup: to change the policy, change the file and the pin and restart, and
+    reading stays closed in between. The gate checks the same value (*Pin the policy*, above).
   - **What an identity reads:** the union of its own area, with the usual names, and the areas it may read, whose graphs
     appear as `@<area>/<graph>`. Only those areas are opened, so the filter comes before the read. Writing stays in the
     identity's own area, and `kg_write` or `kg_delete` on an `@` name is refused.
@@ -678,28 +1142,34 @@ write or a name that does not exist comes with `isError: true`, so the model can
     name, so a malformed `ref` gets the same refusal for a hidden graph, a missing one, and a visible one, whatever the
     case of the name. Without `ref`, a name that differs from a hidden graph only by case, or a folder in another case
     that holds only hidden graphs, answers like a graph in a folder that does not exist; the refusal by case comes only
-    when the other spelling holds a graph the reader can see. The identity's own area has no ceiling, an area without a ceiling is not judged, and without
-    `ceilings` nothing changes. The policy is parsed strictly: a ceiling outside `levels`, an area that is neither the
-    canonical one nor a group, or a missing `default_level` makes the file invalid, and an invalid file closes reading,
-    as above.
+    when the other spelling holds a graph the reader can see. The identity's own area has no ceiling, and without the
+    three keys nothing changes. With them, **every shared area has a ceiling** (deny by default): the canonical area and
+    each group must be keys of `ceilings`, and a policy that leaves one out is invalid, with
+    `ceilings: with levels, every shared area has a ceiling; without one: AREAS`, the areas in alphabetical order. Up to
+    4.53.0 such an area was not judged and served every level, an unknown one too. For an area that should serve every
+    level you know, give it the last of `levels`. The policy is parsed strictly: a ceiling outside `levels`, an area
+    that is neither the canonical one nor a group, a shared area without a ceiling, or a missing `default_level` makes
+    the file invalid, and an invalid file closes reading, as above.
 
     ```json
     {"schema_version": 1, "canonical": "c-company",
      "groups": {"g-finance": ["ana@x.org"], "g-board": ["bia@x.org"]},
      "levels": ["public", "internal", "confidential", "restricted"],
-     "ceilings": {"c-company": "internal", "g-finance": "confidential"},
+     "ceilings": {"c-company": "internal", "g-finance": "confidential", "g-board": "restricted"},
      "default_level": "internal"}
     ```
 
-    Here `c-company` serves up to `internal`, `g-finance` up to `confidential`, `g-board` has no ceiling, and a graph
-    with no level counts as `internal`. The label is a marking that this policy enforces, not access control node by
-    node: the unit is the graph, so a node more sensitive than its graph goes to a graph of its own (chapter 3). The git
+    Here `c-company` serves up to `internal`, `g-finance` up to `confidential`, `g-board` up to `restricted` (every
+    level of the list, while an unknown one stays hidden), and a graph with no level counts as `internal`. Without the
+    `g-board` entry, the file would be invalid. The label is a marking that this policy enforces, not access control
+    node by node: the unit is the graph, so a node more sensitive than its graph goes to a graph of its own (chapter 3).
+    The git
     history of the area still holds a node that was moved to another file, and `ref` reaches the old version wherever
     its level allows: move it before the graph is shared, or keep the old history out of the shared area. The same limit
     works the other way: `kg_history` of a visible graph lists every old version, those above the ceiling too, with
     their `ref` and commit message, and `kg_get` on such a version answers like a graph that does not exist. The content
     stays out, but the list shows that a more sensitive version once existed.
-  - **Roles, with a ceiling by role (unreleased):** two optional keys. `roles` names each role (a slug: lowercase,
+  - **Roles, with a ceiling by role (4.50.0):** two optional keys. `roles` names each role (a slug: lowercase,
     digits, dot, dash, or underscore) and gives it `read` (the shared areas it reads, at least one, each the canonical
     area or a group of the policy), `write` (optional, and only `[]` or `["own"]`: `own` is the identity's own area, the
     only area where the server writes, so `write` restricts or declares and never widens; without the key, `["own"]`),
@@ -708,9 +1178,9 @@ write or a name that does not exist comes with `isError: true`, so the model can
     `{"aud@x.org": ["auditor"], "g-audit": ["auditor"]}`. A person's access is the union of the grants: the canonical
     area and each group they belong to (each one is the same as a role that reads the area with the area's ceiling),
     and each of their roles. **When two grants give different ceilings to the same area, the higher one wins**, in any
-    order, and it can never pass the ceiling of the area; a grant with no ceiling (an area without a ceiling and no role
-    ceiling) wins over any ceiling. So a role with a lower ceiling only restricts someone who reads the area through
-    that role alone: someone in the group `g-compliance` reads it with the area's ceiling, whatever their roles. Someone
+    order, and it can never pass the ceiling of the area. So a role with a lower ceiling only restricts someone who
+    reads the area through that role alone: someone in the group `g-compliance` reads it with the area's ceiling,
+    whatever their roles. Someone
     with at least one role writes in their own area if any of their roles has `write: ["own"]`; with only `write: []`
     roles, `kg_write` and `kg_delete` leave the tool list, a call to them is refused as an unavailable tool, and the own
     area is not created (an own area written earlier stays readable, and an own folder that does not open, such as one
@@ -731,17 +1201,18 @@ write or a name that does not exist comes with `isError: true`, so the model can
     member, the role, and the area, never a graph. The warning writes the member's e-mail to the server's stderr, which
     is personal data in the operator's log.
   - **Limits of roles:** the ceiling of a role restricts only someone who reads the area only through roles with a
-    ceiling; a group of the area, or another role without a ceiling, gives the higher ceiling, and the kg-mcp does not
-    yet have a ceiling per person that no grant passes (the deny of the market). The response time can tell a hidden
-    graph from a missing one: to judge the ceiling, the server reads and parses the text of the graph before refusing,
-    so a large hidden graph takes longer to refuse than a name that does not exist, and someone who guesses the name can
+    ceiling; a group of the area, or another role without a role ceiling of its own (which uses the area's), gives the
+    higher ceiling, and the kg-mcp does not yet have a ceiling per person that no grant passes (the deny of the market).
+    The response time can tell a hidden graph from a missing one: to judge the ceiling, the server reads and parses the
+    text of the graph before refusing, so a large hidden graph takes longer to refuse than a name that does not exist,
+    and someone who guesses the name can
     infer that the graph exists. The kg-mcp does not equalize that time.
 
     ```json
     {"schema_version": 1, "canonical": "c-company",
      "groups": {"g-compliance": ["dpo@x.org"], "g-audit": ["aud@x.org"]},
      "levels": ["public", "internal", "confidential", "restricted"],
-     "ceilings": {"g-compliance": "restricted"},
+     "ceilings": {"c-company": "internal", "g-compliance": "restricted", "g-audit": "internal"},
      "default_level": "internal",
      "roles": {"auditor": {"read": ["g-compliance"], "write": [], "ceilings": {"g-compliance": "confidential"}},
                "officer": {"read": ["g-compliance"]}},
@@ -751,6 +1222,111 @@ write or a name that does not exist comes with `isError: true`, so the model can
     Here `aud@x.org` reads `g-compliance` up to `confidential`, does not see its `restricted` graph and does not write;
     `off@x.org` and `dpo@x.org` read it up to `restricted`. Giving `aud@x.org` the `officer` role too would show the
     `restricted` graph and allow writing, because the higher grant wins.
+- **The served ref (`--serve-ref`):** a read-only server for readers who are not developers serves what was published,
+  not what sits in the clone. Without the option, the git store reads the tracked files (`git ls-files`) with their text
+  from the working tree, so a change that was never committed is served. With `--serve-ref REF`, it reads the tree of
+  the commit that the ref names (`git ls-tree` and `git cat-file`): a changed or untracked file in the working tree does
+  not count, and a symbolic link or a submodule never enters. The server writes nothing in the clone, not even
+  `.git/info/exclude`, so it can run without write access to it. The option needs `--backend git` and `--read-only`,
+  and it does not go with `--init`.
+  - **A branch** (`refs/heads/NAME`, or just `NAME`): the tree of its tip commit, and only while the `HEAD` of the clone
+    descends from it (`git merge-base --is-ancestor`); a branch rewritten, or on a line the clone does not have, does
+    not start (rc 2). With `--verify-signers`, the tip commit must carry a valid SSH signature (`git verify-commit`). A
+    branch has no version floor: moved back, by whoever can write to the clone, to an older commit that is validly
+    signed and that `HEAD` still contains, it is served. For readers who must never see a withdrawn version, serve a
+    tag pattern with `--serve-state`.
+  - **A tag** (`refs/tags/NAME`): the exact tree of `NAME^{commit}`, only with `--verify-signers`. The tag must be
+    annotated and signed with SSH, and `git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=FILE verify-tag` must pass
+    with the file given. The `tag` header of the signed object must be `NAME` itself, so a signed tag of one version,
+    copied under the name of a higher one, is refused. A lightweight tag, an unsigned one, and one signed by a key that
+    is not in the file do not start (rc 2).
+  - **A tag pattern** (`refs/tags/hub-v*`): one `*`, where a semver 2.0.0 version without a pre-release goes. The
+    highest version by the semver precedence wins: numbers compare as numbers (`1.10.0` beats `1.2.0`), and the build
+    metadata (`+...`) does not count. This is the semver order, not the one of `git tag --sort=v:refname`, which puts
+    `1.0.0-rc1` after `1.0.0`. A pre-release (`hub-v2.0.0-rc.1`) does not count, so a candidate tag never reaches the
+    readers; a tag outside semver (`hub-vlatest`, `hub-v01.2.0`, a digit that is not ASCII) does not count either, no
+    matching tag gives rc 2, and two tags of the same precedence are refused.
+  - **The version floor (`--serve-state DIR`, required with a pattern):** the highest version already served is kept in
+    a file of that directory, one per area and pattern, written atomically. A version below it is never served: it
+    closes reading, with the reason on stderr, also after a restart. Without the floor, whoever can delete the highest
+    tag on the remote (and a fetch with `--prune-tags` deletes it here) would make the server serve the previous,
+    validly signed one, a rollback to content that was withdrawn. The directory stays outside the clone and outside
+    `--root`, so neither a push nor the served content can lower it. The floor is written under a lock of the directory
+    (`flock`), reading the file again first, so two servers on the same directory keep the highest of the two. On the
+    same precedence as the floor, only the same tag is served, by name and by object: a tag cut again with the version
+    already served, or the same version with another build (`+...`), closes reading. A state file out of form, or a
+    directory or file that the group or others can write (`g+w`, `o+w`), is refused.
+  - **Trust on first use:** the floor protects from the first version served on. A first start without a state file
+    accepts the highest valid tag the clone has, whatever it is, and deleting the state file resets the floor, so the
+    directory is the operator's and backed up like a configuration file.
+  - **Read again, and it fails closed:** the server checks the stamp (modification time, size, inode) of `HEAD` (and
+    its content), `packed-refs`, `reftable/tables.list`, `config`, `config.worktree`, `commondir`, `info/grafts`,
+    `shallow`, `objects/info/alternates`, each loose ref under `refs/heads`, `refs/tags`, and `refs/replace`, and the
+    signers file, once per request, and resolves the ref again when one of them changed. A file that the configuration
+    includes (`include.path`, `includeIf`) is not in the stamp; the check for a partial clone, below, runs at every
+    request instead. A ref that no longer verifies (a branch moved off the history of `HEAD`, a new highest tag that is not
+    validly signed, a version below the floor, a signers file changed or removed) closes reading, as an invalid policy
+    does: `kg_list` is empty, a graph answers like one that does not exist, and the reason goes once to stderr. It
+    reopens when the ref verifies again. When the highest tag of a pattern fails, the server does not fall back to the
+    previous one: it serves the version the pattern names, or nothing.
+  - **One snapshot per request:** each request reads one resolution of the ref, from its first read to its last, so a
+    `kg_query` or a `kg_validate` never mixes two tags, and a ref that closes in the middle closes the whole answer.
+  - **A failure to run is not a verdict:** every git the server runs in this mode (and the `ssh-keygen` it calls) has
+    30 seconds, in a process group of its own that is killed whole when the time runs out. A git that does not run,
+    dies by a signal, or runs out of time closes that answer but is not recorded against the ref: the next request
+    tries again, with no change to the ref needed.
+  - **What the clone cannot change:** the server runs `git` and `ssh-keygen` by the absolute paths found at startup
+    in the absolute folders of `PATH` (never the current folder nor a relative entry), with no system or global
+    configuration, and fixes on the command line a list of keys. A key fixed there wins over the same key in the
+    `.git/config` of the clone and in what it includes; a key it does not name still comes from the clone, so each key
+    that matters is named: what verifies (`gpg.format=ssh`, `gpg.ssh.program` with that `ssh-keygen`,
+    `gpg.minTrustLevel=fully`, GPG and X.509 programs that never run), what could run code (`core.fsmonitor`,
+    `core.hooksPath`, `core.pager`, `diff.external`, `core.sshCommand`, `core.gitProxy`, `core.askPass`,
+    `credential.helper`, `log.showSignature`), and no transport: `protocol.allow=never` and, because
+    `protocol.<name>.allow` is more specific and would win over it, `never` for each protocol by name (`ext`, `fd`,
+    `file`, `git`, `http`, `https`, `ftp`, `ftps`, `ssh`, `git+ssh`, `ssh+git`, `rsync`). It runs with
+    `GIT_NO_LAZY_FETCH`, `GIT_PROTOCOL_FROM_USER=0`, `GIT_NO_REPLACE_OBJECTS`, and an empty graft file. The signature
+    git checks is the block of the last `-----BEGIN` line of the tag, and it must be the SSH one: an SSH marker in the
+    message with a GPG block after it is refused.
+  - **The minimum git:** `GIT_NO_LAZY_FETCH` came with the fix of May 2024: git 2.45.1, or 2.39.4, 2.40.2, 2.41.1,
+    2.42.2, 2.43.4, 2.44.1 (and the builds of distributions that carry the fix). At startup the server proves that the
+    git it found honors it, in a temporary repository with a promisor remote and a missing object, and does not start
+    (rc 2) with a git that does not, naming the version and the minimum.
+  - **What the clone cannot be:** the server does not start, with the reason on stderr, if the clone is one of these:
+    a partial clone (`extensions.partialClone`, or any `remote.*.promisor`), where a missing object would be fetched by
+    running a command of the clone's own configuration; a clone with `.git/info/grafts`; a shallow clone
+    (`.git/shallow`); a clone that borrows objects from outside it (`objects/info/alternates`); a linked worktree
+    (`.git/commondir`); and a clone with a symbolic link in `.git` (`HEAD`, `config`, `packed-refs`, or under `objects`
+    or `refs`). With the server running, the partial clone is checked at every request, in the configuration git reads
+    (`config`, `config.worktree`, and what `include.path` and `includeIf` include), and closes that answer; the others
+    close reading when the stamp sees them. Three layers keep a missing object from being fetched, and each holds on its
+    own: `GIT_NO_LAZY_FETCH`, the protocols fixed by name, and the refusal of the partial clone. The server fetches
+    nothing and runs no command of the clone.
+  - **History up to the ref:** `kg_history` lists the commits up to the served one, and `kg_get` with `ref` reads only
+    a commit in that history; a commit ahead of it, such as the tip of the clone past the tag, answers like a name that
+    does not exist at that `ref`.
+  - **In the "behind a proxy" profile:** it holds for every area the server opens. At startup, each shared area of the
+    policy that exists as a directory must serve the ref, or the server does not start (rc 2); with the server running,
+    an area whose ref stops verifying closes on its own, and the other areas keep serving. An identity's own area that
+    does not serve the ref is left out, and the shared areas are still read.
+  - **The date that the key validity is judged at:** git passes `ssh-keygen` the date written in the tag (the tagger
+    date) or in the commit (`-Overify-time`), and the signer writes that date. So `valid-after` and `valid-before` in
+    the `allowed_signers` file are judged against a date the signer chose, not against the clock: a key that left keeps
+    validating the tags it dated before its `valid-before`. To retire a key, remove its line from the file; every tag
+    it signed then stops verifying, and an area whose highest tag it signed closes until a tag signed by another key is
+    cut.
+  - **Out of this version:** a GPG or X.509 signature (refused before git checks it), the revocation file of SSH keys,
+    pre-releases in a pattern, an expiry by the clock, and a floor for a branch. The server fetches nothing (see what
+    the clone cannot be, above): bringing new commits and tags into the clone is the operator's (chapter 6, step 5).
+- **The secret from a file (`--secret-file @FILE`):** instead of `--secret-env`, and never with it. The file follows the
+  rules of the `@FILE` of `--area-policy-digest`: one line, with the blanks at both ends ignored and the UTF-8 BOM
+  accepted, up to 4,096 bytes; a file in UTF-16 is refused with the hint to save it as UTF-8, and an empty file, a second
+  line, or a control character is refused. A file that does not pass gives rc 2 at startup. The server reads it again
+  when its stamp changes, so a rotation takes effect on the next request without a restart; a file that breaks or
+  disappears while it runs closes the server, and every request gets 401 until the file is valid again, with the reason
+  once on stderr. The value never shows in output, in an error, or in the log: the messages name the path and the
+  reason only. Unlike a variable, the file does not show in `/proc/<pid>/environ` and is not inherited by a child
+  process.
 - **The content screen (4.47.0):** in any profile, every text that `kg_get`, `kg_list`, `kg_history`, `kg_query`, and
   `kg_terms` return is screened before it reaches the model (`tools/kg_screen.py`, standard library only, a pure
   function of the text). Three verdicts: `pass` (nothing found); `quarantine` (one signal alone: an invisible
@@ -1169,10 +1745,12 @@ The `--where` of nodes has these forms, and every condition must hold:
 | `KEY=VALUE` | The text of the value: `x_n=12` matches the number 12, `x_b=true` the boolean. A list matches when one of its items does. A missing key does not match |
 | `KEY^=VALUE` | Text that starts with the value |
 | `KEY*=VALUE` | Text that contains the value |
-| `degree.in=N`, `degree.out=N`, `degree.total=N` | The count of the node's internal edges, a whole number |
+| `KEY>N`, `KEY>=N`, `KEY<N`, `KEY<=N` | A number compared with N (4.68.0); text, booleans and `null` do not match |
+| `degree.in=N`, `degree.out=N`, `degree.total=N` | The count of the node's internal edges, a whole number (also with `>`, `>=`, `<`, `<=`) |
 | `degree.in.TYPE=N` (also `out` and `total`) | The same count, for one edge type |
+| `label.length>N` (and the other comparisons) | The length of the label, in code points (4.68.0) |
 
-The key is `owner`, an `x_*` field (a dot for a nested key), `provenance.<key>` or a degree; `label^=` is refused (rc 2),
+The key is `owner`, `trace`, `impact`, `confidence`, `label.length`, an `x_*` field (a dot for a nested key), `provenance.<key>` or a degree; `label^=` is refused (rc 2),
 since `--text` and `--id-prefix` answer that. The `--where` of `--edges` takes `^=` and `*=` on the edge fields, as
 `from.id^=D_`, and there the degree does not exist. A key that still ends in `^ * $ ! < > ~ |` after the operator is read
 is refused (rc 2), for nodes and edges: `x_n!=12` is not "different from", and there is no such operator.
@@ -1219,6 +1797,70 @@ kg-query --root . --edges --where from.id^=D_ --group-by edge_type             #
 
 The MCP `kg_query` tool takes the same forms in `where` and `group_by`, plus `due`, `as_of`, `has` and `missing`, with the
 same refusals in the same words.
+
+### Recipes, lists of ids, numbers and the short form (4.68.0)
+
+Six sessions were asked which questions they put to their graphs. Of 30 questions, 17 already had an answer in
+`kg_query`, but behind a command nobody found. Those commands are now **named recipes**, in the data table
+`spec/kg-query-recipes.json` (`kg-ssot.query-recipes/1`), which travels with the release. A recipe expands to options
+that already exist; it has no query logic of its own.
+
+```bash
+kg-query --recipe list                                       # every recipe, with the question it answers
+kg-query --root . --recipe my-open-queue OWNER=core          # the five open nodes of an owner, by attention, one line each
+kg-query --root . --recipe edges-into-decision ID=D_RELEASE  # what supports, constrains or refutes a decision
+kg-query --root . --recipe long-labels                       # the labels longer than the contract recommends (280)
+kg-query --recipe changed-since FROM=HEAD~5                  # prints the kg_diff command; it does not run it
+```
+
+Each recipe has a name, the question, the tool (`kg_query` or `kg_diff`), the argv with `{PARAM}` slots, and the
+parameters, each with a description and, when it has one, a default. `--recipe NAME PARAM=VALUE ...` fills the slots and
+reads the result like any other command line, and whatever comes after it also counts: an option that repeats
+(`--where`, `--edge-type`, `--id`, `--has`, `--missing`, `--fields`, `--group-by`) adds to the recipe's, and an option
+that takes a single value (`--root`, `--format`, `--limit`, `--direction`, `--sort`) replaces it. A missing parameter, one the recipe does not have, or a recipe that does not exist is rc 2. A
+`kg_diff` recipe prints the `kg_diff.py` command and exits with rc 0. The MCP `kg_query` tool takes `recipe: {name,
+params}`, expanded by the same parser and under the same rule: a list given beside it (`where`, `edge_types`, `ids`, `has`,
+`missing`) adds to the recipe's, without repeating an item, and a single value replaces it; `name: list` lists the
+recipes.
+
+**Two trigger fields, two recipes (4.69).** `parked-triggers` reads only `x_park_trigger`, and `dissect-triggers` reads
+`x_dissect_trigger`, the field a dissected node carries. They are separate because `--has` repeated means AND: one
+recipe with both fields would find only a node that has both. There are 19 recipes.
+
+**The edge type is checked (4.68.0).** `--edge-type` takes a type of the contract (the `edge_type` enum, internal and
+external) or one that the edges of the corpus use, in `--around`, `--chain` and `--edges`; `--where edge_type=VALUE` of
+`--edges` is checked the same way. `A,B` is the same as repeating the option. Lower case (`supports`) is read as the
+type, with a warning on stderr. An unknown type was rc 0 with only the center node; now it is rc 2, with the value and
+the list of valid types. Where no edge is walked (a node query without `--around`, `--decision`, `--revisit`), the
+option is refused (rc 2), instead of being ignored.
+
+**Lists of ids.** `--ids-file FILE` keeps only the ids of the file and `--exclude-ids-file FILE` leaves them out: one id
+per line, a line that starts with `#` is a comment, and a `#` after a space starts a comment at the end of the line.
+Both repeat and add to `--id`. With `--edges`, `--ids-file` keeps the edges whose two ends are in the list, and
+`--exclude-ids-file` drops the edges with either end in it. An `--ids-file` with no id is rc 2: an empty list must not
+pass for "all".
+
+**Numbers and the core fields.** `--where` compares numbers with `>`, `>=`, `<` and `<=`, and only numbers match
+(text, booleans and `null` do not). The keys now include `trace` (text: `=`, `^=` and `*=`), `impact`, `confidence`,
+and `label.length`, the length of the label in code points, the same count as the contract's `maxLength`. So
+`--where label.length>280` counts what `kg_validate` reports as `form.range.node.label`, `--where impact>=4` the
+high-impact nodes, and `--where trace^=_material/` the nodes that cite material under a root outside the repository.
+`impact`, `confidence` and `label.length` are numbers with `=` too: the value must be a finite number and the comparison
+is numeric (`impact=4.0` matches 4, `confidence=.9` matches 0.9); text, `^=` and `*=` are rc 2, and so is an operator
+written backwards, such as `impact=>4`, with a message that names the right one (`impact>=4`). The degree takes the
+comparisons too (`degree.in>=2`).
+
+**The short form.** `--format brief` prints one line per result and nothing else: the id and the `--fields` as
+`KEY=VALUE` for nodes, `FROM -TYPE-> TO` for edges, the count and the key for groups. It keeps to `--limit`, and a last
+line, `… N more`, says how many were left out. A `hint` goes to stderr. `--chain`, `--decision` and `--revisit` do not
+take it (rc 2).
+
+```text
+$ kg-query --root . --open --fields owner --format brief --limit 2
+D_RELEASE_TRAIN  owner=core
+Q_RETRY_BUDGET  owner=core
+… 5 more
+```
 
 ## `kg_diff.py`: diff by id between revisions
 
@@ -1277,6 +1919,7 @@ lists them, resolves a text or a code to its term, exports them, and checks the 
 python3 -I -B vendor/kg-ssot/tools/kg_vocab.py terms --root . --as-of 2027-05-01      # terms, synonyms, what is due
 python3 -I -B vendor/kg-ssot/tools/kg_vocab.py lookup "codigo de barras" --root .     # the term behind a text
 python3 -I -B vendor/kg-ssot/tools/kg_vocab.py lookup "cod barras" --case "edital 12" --root .
+python3 -I -B vendor/kg-ssot/tools/kg_vocab.py lookup "desp." --when tipo_doc=despacho --when issuer=conselho --root .
 python3 -I -B vendor/kg-ssot/tools/kg_vocab.py export --to skos --root . > vocab.ttl
 python3 -I -B vendor/kg-ssot/tools/kg_vocab.py export --to ossie --root . > vocab.ossie.json
 python3 -I -B vendor/kg-ssot/tools/kg_vocab.py lookup rodada:O1 --root .              # a code, qualified by scheme
@@ -1284,7 +1927,10 @@ python3 -I -B vendor/kg-ssot/tools/kg_vocab.py lint --root . --baseline .kg-ssot
 ```
 
 - **`lookup` compares without case, accents, or repeated spaces.** It matches the preferred term or a synonym. A
-  synonym scoped to a case only matches with `--case` set to that case. A retired synonym still matches, marked as
+  synonym scoped to a case only matches with `--case` set to that case. A conditional synonym (contract v4.27) only
+  matches when every condition of its `when` holds in the context given by `--when field=value` (repeatable, one value
+  per field, compared exactly); without the context, or with a `when` that cannot be read, it does not match, and the
+  JSON output carries the context as `when`. A retired synonym still matches, marked as
   retired, and a superseded term comes with the terms that replace it. rc 1 when nothing matches.
 - **`terms` shows when each synonym is due** (`verified_at` plus `reverify_every`, on the `--as-of` date, today by
   default). A retired synonym is never due.
@@ -1293,13 +1939,15 @@ python3 -I -B vendor/kg-ssot/tools/kg_vocab.py lint --root . --baseline .kg-ssot
   sees them. Each label becomes an `skosxl:Label` with its literal form and its provenance (`dc:source`, `kg:locator`,
   `kg:sourceVersion`, `kg:verifiedAt`, `kg:reverifyEvery`). A case-scoped synonym is linked by `kg:caseLabel`, with
   `kg:scope` and `kg:case`, and not by `skosxl:altLabel`, which would imply an `skos:altLabel` valid for the whole
-  concept. A scope that cannot be read counts as a case that never matches. A retired one goes as `isothes:status "retired"`
+  concept. A conditional synonym goes, for the same reason, by `kg:conditionLabel`, with `kg:scope "condition"` and
+  one `kg:when [ kg:field ... ; kg:equals ... ]` per condition. A scope that cannot be read counts as a case that never matches. A retired one goes as `isothes:status "retired"`
   and an `skos:historyNote`. A synonym that repeats a literal already said in the concept goes by `kg:repeatedLabel`, so the concept
   never has the same label twice. A superseded term gets `dct:isReplacedBy`. The concept IRI is `<base><meta.id>#<id>`, the
   same one `kg_prov_export.py` gives the node (`--base`, `urn:kg-ssot:graph:` by default); without `meta.id`, the
   relative path given, or the file name, never an absolute path.
 - **`export --to ossie`** writes one item per live term for [Apache Ossie](https://github.com/open-semantic-interchange/OSI):
-  `name` (the preferred term), `description`, `ai_context.synonyms` (the current domain synonyms), and a
+  `name` (the preferred term), `description`, `ai_context.synonyms` (the current domain synonyms; a case-scoped or
+  conditional one stays out, because Ossie synonyms carry no context), and a
   `custom_extensions` entry from `KG_SSOT` with the provenance of each synonym, because Ossie has no field for it. You
   merge each item into the entity of your semantic model (dataset, field, or metric) by name.
 - **The scheme and the code (4.23, contract v4.14).** `terms` gives each term its effective `scheme` (the declared
@@ -1387,7 +2035,8 @@ python3 -I -B vendor/kg-ssot/tools/kg_criterion.py check --root .
 
 An auditor asks for the package by question: the answer, the claims, the dated evidence, the gap, and the owner, in a
 spreadsheet. The graph already holds all of it; this tool lays it out, one row per questionnaire item, in CSV, XLSX, or
-JSON. It does not judge the form (that is `kg_validate.py`) and writes nothing to the graph.
+JSON. It does not judge the form (that is `kg_validate.py`), but it does not read a graph outside it either, and it
+writes nothing to the graph.
 
 ```bash
 python3 -I -B vendor/kg-ssot/tools/kg_audit.py --root . --questionnaire "Q-2026" --as-of 2026-10-23
@@ -1416,7 +2065,8 @@ python3 -I -B vendor/kg-ssot/tools/kg_audit.py --root . --format csv --view evid
   - `contradicted`: a `REFUTES` from a node that is neither `refuted` nor `superseded`;
   - `no-confirmed-evidence`: no evidence with `status: confirmed` (evidence that is not confirmed is listed, but does
     not close a gap);
-  - `evidence-unstamped`: confirmed evidence without a valid `verified_at`;
+  - `evidence-unstamped`: confirmed evidence without a `verified_at` (a `verified_at` that is not a date fails the MUST,
+    so it stops the package before it gets here);
   - `evidence-cadence-invalid`: confirmed evidence whose `reverify_every` is not a duration, so it would never be due;
   - `evidence-due`: confirmed evidence whose `verified_at` plus `reverify_every` falls on or before `--as-of` (today by
     default);
@@ -1436,8 +2086,20 @@ python3 -I -B vendor/kg-ssot/tools/kg_audit.py --root . --format csv --view evid
     frozen, and a cell cut at Excel's limit of 32,767 UTF-16 units. The same package gives the same bytes.
   - `json`: `kg-ssot.audit/1` (`spec/audit.schema.json`), with everything nested.
   - `human`: a short listing for the terminal.
+- **It fails closed on a graph outside the contract.** Before it builds the package, it checks the graphs the package
+  reads against the MUST of the current contract with the reference reader (`kg_validate.py`): the graphs with a node
+  that carries `x_questionnaire` (within `--questionnaire`, when given), the graphs of the answers that `DEPENDS_ON`
+  pulls, and the graphs that declare an edge, local or in `external_edges`, touching one of those nodes. A graph with no
+  relation to the package does not block it, even with MUST debt that the adopter tolerates by baseline. An external end
+  is checked against the graphs loaded: one that points to a missing node in a loaded graph fails, and one that points
+  outside what was loaded, such as the vendor or a fixture that `--root` leaves out, is not checked. A graph that parses but fails the MUST is broken input: rc 2, no package on the output, and one line per graph
+  on standard error, with its codes (`BROKEN INPUT  <file> does not pass the contract MUST (form.enum.edge.edge_type)
+  ...`). Without this, an edge whose `edge_type` is outside the enum (`ANSWERS`, or a truncated `SUPPORT`) would make the
+  evidence vanish and show a false `no-confirmed-evidence` with rc 0. Fix the graph with `kg_validate.py <file>`, which
+  lists each occurrence, and run the package again.
 - **Output and rc.** rc 0 when it exported, 1 when a graph does not read (the package would be incomplete in silence)
-  or, with `--fail-on-gap`, when an item has a gap or something was skipped, and 2 on broken input. `xlsx` needs `--output`. Give the corpus with
+  or, with `--fail-on-gap`, when an item has a gap or something was skipped, and 2 on broken input, which includes a
+  graph that fails the MUST. `xlsx` needs `--output`. Give the corpus with
   `--root`: an edge to another graph resolves by its path from the root.
 
 ## `kg_trace.py`: the trace that does not resolve (4.25.0)
@@ -1458,8 +2120,10 @@ python3 -I -B vendor/kg-ssot/tools/kg_trace.py check --root . --external-root me
   is counted as `not_text`; a node with a repeated or non-text id, which the gate already fails on MUST, is not read
   here. If your graphs anchor in a folder outside the repository (a session's memory), the check stays red until you
   declare it with `--external-root`. With no graph read, it says so.
-- **What is judged.** The text of the trace up to its first `:` or `#` (`file:line`, `file#section`), and only when it
-  looks like a path of the repository. Not judged, and counted apart, never in silence:
+- **What is judged.** The text of the trace up to its first `:`, `#`, or `?` (`file:line`, `file#section`, a query),
+  without the quotes and `<>` around it and without the `kg-node://` prefix of the contract's scheme (since 4.54.0), and
+  only when it looks like a path of the repository. A target that resolves only after normalizing (`docs//x`,
+  `docs/./x`) is not read. Not judged, and counted apart, never in silence:
   - `absolute`: an absolute path or a URL (another machine or network);
   - `external_root`: a prefix you declare with `--external-root` (a folder that lives outside the repository);
   - `not_path`: a character outside `[A-Za-z0-9_./-]` (a command, prose), a name without a slash (a loose word, a
@@ -1524,7 +2188,7 @@ checks them.
   `quote` (the exact text appears, with runs of spaces counted as one), `kg-node` (the node exists in the graph) and
   `json-pointer` (it resolves in a `.json` source, in both forms of RFC 6901). Out of range is
   `integrity.trace-locator-out-of-range`; a quote that is not there, `integrity.trace-quote-missing`. Not judged, and
-  counted, never as ok: `pdf`, `media` and `html` (`form_only`, judged by form in the schema), a locator outside the
+  counted, never as ok: `pdf`, `media`, `html` and, since v4.31, `receipt` (`form_only`, judged by form in the schema), a locator outside the
   grammar of its scheme, a scheme outside the table or a `sha256` out of form (`malformed`, which the schema already
   warns about), a JSON Pointer on a source that is not JSON (`not_json`) and a source that is not UTF-8
   (`not_text`). A pointer judged here is not judged again in `locators`; one that could not be judged here (a source
@@ -1583,8 +2247,8 @@ projection_ignore:   # names between backticks that are not node ids
 ---
 ```
 
-- **What is read.** Every tracked `.md` whose front matter has `projection_of`, or the pages you name. A page named
-  without `projection_of` is counted as `no_projection`; in the scan, a front matter without it is not read at all.
+- **What is read.** Every tracked `.md` whose front matter has `projection_of` or `kg:`, or the pages you name. A page
+  named without either is counted as `no_projection`; in the scan, a front matter without them is not read at all.
 - **What counts as a cited id.** Text between backticks shaped like an id (`D_SOMETHING`, `E_X_1027`), in the prose
   or inside a code block alike. An id in running text, outside backticks, is not read; a page that declares
   `projection_of` and cites no id between backticks is listed in `uncited`, with a warning, since nothing was checked. The contract's
@@ -1608,6 +2272,27 @@ projection_ignore:   # names between backticks that are not node ids
   git repository that has it, as in `kg_query --chain`. A URL that `--with` covers and that does not read (absent at
   the ref, not UTF-8, not a graph) is a graph error (rc 1), never `outside`. A graph read from the working tree because
   the ref of the URL is not in that folder is listed in `unpinned`, with a warning.
+- **A page with `kg:` declares the projection too (4.60.0, candidate 15 of the v5 decision).** The `kg:` key that a note or a
+  summary uses to say which graph it came from is read as `projection_of` for that graph: a page with `kg:` and no
+  `projection_of` is checked, and counted in `kg_pages`. The value is a path, a list, or a path followed by a comment
+  (`kg: docs/graph/x.kg.yaml — where this came from`): the text is split on spaces, commas, semicolons and the `](` of a
+  Markdown link, quotes, brackets and trailing punctuation are cut, and the pieces that end in `.kg.yaml` or `.kg.json`,
+  a path or a URL, are the graphs; the rest is a comment, another URL included. A comment with `: ` in it breaks the
+  YAML: quote the value. There, nothing fails, so that what passed keeps passing: an id that resolves in no graph of the
+  `kg:` goes to `kg_missing`, and a `kg:` that names no graph, or names one that does not read, goes to `kg_unresolved`,
+  both warnings. Since 4.62.0, a `kg:` page that cites no id goes to `kg_uncited`, and an id of it that lives in another graph, or
+  gets no verdict because a graph of the `kg:` was not read, goes to `kg_elsewhere` and `kg_outside`, and an id of it
+  that resolves only to `superseded` or `refuted` nodes goes to `kg_superseded_cited`, also warnings: `uncited`,
+  `elsewhere`, `outside` and `superseded_cited` keep only the `projection_of` pages. In the scan, a page that only `kg:` brings in, with a front matter that does not read, a body that is
+  not UTF-8, or a `projection_ignore` that is not a list or a `projection_faithful` that is not a boolean, goes to
+  `kg_broken`, a warning, and is not checked: before, the scan skipped it with rc 0. With both keys,
+  `projection_of` rules, and a graph of the `kg:` that it does not list goes to `kg_mismatch` (a warning; a `kg:` that is
+  a subset of `projection_of` does not warn). `projection_faithful` only applies with `projection_of`. To make the page
+  fail on a missing id, declare `projection_of`. Measured on 2026-11-30: in the first adopter, 173 pages with `kg:` and
+  no `projection_of` (1 page declared `projection_of`), 132 ids in `kg_missing` on 54 pages and 8 `kg:` that do not
+  resolve, rc 0 before and after; in this repository, 25 such pages, 5 ids in `kg_missing` and 3 in `kg_unresolved`, rc
+  0 before and after. It is a heuristic: a name between backticks that is not a node (an environment variable, a
+  token) also lands in `kg_missing`; list it in `projection_ignore`.
 - **Output and rc.** `--format json` gives `kg-ssot.projection/1` (`spec/projection.schema.json`). rc 0 with no `missing`,
   no `unanchored` and every graph of `projection_of` read; 1 otherwise; 2 on broken input (a front matter that does not read, a
   `--root` that is not a folder).
@@ -1634,6 +2319,24 @@ the same rule. The `untracked` key appears only when it is above 0, so an output
 A `provenance.source` in the form `repo#id@commit` is not read here, and `kg_refs.py pins` is what compares it. When the form
 occurs, with or without the option, it is counted in a line of its own in the human output and in `schemes.repo_refs`, and the
 JSON output is `kg-ssot.trace/2`. A corpus without that form and without the option gets the same `kg-ssot.trace/1` as before.
+
+A `provenance.source` or a `trace` that is the marker in form, `private-cite:` and 22 to 43 base64url characters and
+nothing else (contract v4.22, since 4.51.0), cites a node in a private repository and is declared not checkable. It is never read, never counted as missing, and never goes to the
+network, with or without `--strict-sources` or `--with`; the locator of a node with a private source belongs to that
+source and is not judged against the `trace`. The JSON output counts the sources in `schemes.private_cite` and the traces
+in `skipped.private_cite`, each only when above 0, so an output with none still validates against the 4.50 schema; the
+human output gives them a line of their own. Only the marker in form leaves the check: a value that starts with
+`private-cite:` and is out of form (a short id, a space at the end, a repository name) is checked as an ordinary source
+or trace and, since it names no file, counts as missing (`--strict-sources` gives rc 4, and `kg_gate.py --sources`
+fails). The form does not prove randomness or uniqueness; the id comes from `private-cite-id`.
+`kg_trace.py private-cite-id` prints a new marker, `private-cite:` and 22 base64url characters from
+`secrets.token_urlsafe(16)`; run it once per citation. `kg_gate.py --sources` does not fail on the marker either.
+
+In a `trace`, and only there, the marker may carry the fragment of the cited node: the sealed rule for prose swaps only
+the repository name, so a trace `plans#D_PLAN_1112` becomes `private-cite:Qm3x7Rk2vTz9LpWc4HnYa8#D_PLAN_1112`, counted
+in `skipped.private_cite` and never as missing. After the `#` goes only the node id, in the form of an id of the contract (`^[A-Za-z][A-Za-z0-9_]*$`: `D_PLAN_1112`, `D_ponte_de_planos`, `REUNIAO`, `Q1`); the path, the commit, and the file name stay in the private table. A trace whose fragment carries `/`, `.`, `:`, `#`, `@`, or a space counts as missing, loudly (`#docs/plans.md`, `#da53ec3:docs/x.md`, `#C_X#D_Y`). A commit hash alone or a bare word is a valid id and cannot be told apart, so the node id after the `#` is public: it must not name a private subject, file, path, or commit. In
+`provenance.source` and `provenance.locator`, the marker is the whole value: the path belongs in the private table, and
+`private-cite:<id>#...` there is out of form and counts as missing.
 
 ## `kg_refs.py`: citations across repositories (4.44.0)
 
@@ -2020,8 +2723,8 @@ python3 -I -B vendor/kg-ssot/tools/kg_migrate.py methods apply --confirmed-out c
 
 Since v4.16 the class of `provenance.method` has a canonical English form (`measurement`, `reading`, `judges`,
 `derived`, `testimony`), and the five Portuguese ones (`medição`, `leitura`, `juízes`, `derivado`, `testemunho`) are
-accepted as aliases without a warning. A future version of the contract will warn on the alias; `methods` lets each
-owner migrate their own corpus before that, mechanically. It swaps only the class at the start of the value: the detail
+accepted as aliases. Since contract v4.21 the alias warns (`form.deprecated.node.provenance.method`); `methods` lets each
+owner migrate their own corpus, mechanically. It swaps only the class at the start of the value: the detail
 after `: ` stays byte for byte, colons and accents included, and so do comments and the line's quoting style. The set of
 ten classes is checked against the pattern of the release's SHOULD schema, and a contract that changes the list makes
 the run broken input (rc 2), never a guessed swap.
@@ -2054,3 +2757,78 @@ line endings, with the reason in `refused` in the `--json`); rc 2 on broken inpu
 of this product's own corpus (37 graphs read): 1,230 aliases swapped in 21 graphs (412 `testemunho`, 333 `leitura`,
 264 `juízes`, 157 `medição`, 64 `derivado`), 1 value in the tail, 1,138 `confirmed` nodes touched, and the conformance
 suite and every graph's verdict unchanged.
+
+### `dates`: the unquoted ISO dates get quotes (4.69)
+
+```bash
+python3 -I -B vendor/kg-ssot/tools/kg_migrate.py dates plan     # file:line, key and value of each date, and what goes to the reviewer
+python3 -I -B vendor/kg-ssot/tools/kg_migrate.py dates apply    # writes the quotes
+```
+
+`yaml.unquoted-date` warns once per file, so a large graph with one bare date and one with three hundred look the same.
+`dates` finds each unquoted ISO value (`YYYY-MM-DD`, with or without a time) in a date place of the contract and puts
+double quotes around the value alone: the comment, the indentation, the rest of the line and the line ending stay. A
+date place is a key where the MUST or SHOULD schema of the release defines a date, matched by its **path**, never by
+the name alone: `meta.baseline`, `meta.review_after`, a node's `verified_at` and `valid_from`, the `window` of
+`x_measurement`, and the others. The same name inside your own `x_` field (`x_kpi.baseline`) or in an edge
+(`from`, `to`) is not a date. `YYYY` and `YYYY-MM` get quotes only where the schema takes a partial date (`valid_from`).
+
+- **The reviewer gets, untouched,** a date in flow style (`{...}` or `[...]`), with an anchor or an alias, a block
+  scalar, a value of a date place that is not a date (or only a year where the place takes a full date), an unquoted
+  date outside a date place (your own `x_created`, an `x_` field, an edge) or used as a key, and a year or a year and
+  month under a key named like a contract date outside its place (`x_kpi.date: 2026`).
+- **`plan` writes nothing**; `--json` gives the rows (`file`, `line`, `key`, `value`, `action`, `reason`) and the counts.
+- **`apply` writes file by file** under the same checks as `methods`: the reread document must equal the old one with
+  only those values as text, only their lines may change, and the file must gain no MUST code or SHOULD warning. The
+  report counts the SHOULD warnings that fall and the files with `yaml.unquoted-date` before and after. Running it
+  again writes nothing.
+
+rc 0 when the plan comes out or `apply` finishes; rc 1 when a file was refused; rc 2 on broken input. Run on a copy of
+the 7 graphs of this product's corpus that had the warning: 320 dates quoted, 4 for the reviewer (the adopter's own
+`x_created` and `x_updated` in `meta`), the warning down from 7 files to 2, 5 SHOULD warnings fewer, and a second
+`apply` that wrote nothing.
+
+### `format`: a graph moves from `.kg.yaml` to `.kg.json`, and who cites it follows (4.56.0)
+
+```bash
+python3 -I -B vendor/kg-ssot/tools/kg_migrate.py format --to json docs/graph/product.kg.yaml           # the plan
+python3 -I -B vendor/kg-ssot/tools/kg_migrate.py format --to json --apply docs/graph/product.kg.yaml   # writes it
+```
+
+The same data model has two serializations, and each graph lives in one of them. Converting a graph by hand breaks its
+citers: an `external_edges` end, a `trace` or a `verified_against` that names `docs/graph/product.kg.yaml` now points
+at a file that is gone, and `kg_validate.py --corpus` fails them with `integrity.dangling-external`. `format` does the
+move and the follow-up together:
+
+- **The graph goes through the contract's parse** (the canonical document, with JSON keys), is written as JSON, and is
+  read back by the reader in the JSON profile; the document must come back equal. A value JSON cannot hold (NaN,
+  infinity, a lone surrogate) refuses the graph, and so do a destination `.kg.json` that already exists and a graph
+  that git does not track or that has uncommitted changes (the `.kg.yaml` leaves, so git must hold exactly what leaves).
+  Comments do not go to JSON: the plan counts the graph's lines that start with `#` (an approximate count, since a
+  `#` line inside a block scalar also counts).
+- **Every citer in the tracked corpus is rewritten by text:** any string value of a tracked `.kg.yaml` or `.kg.json`
+  that starts with the old path, alone, followed by `#`, or followed by `:` and a digit (a `trace` line), also in the
+  `<repo>:<path>` form with this repository's name (the last part of the `origin` URL, or `--repo-name`). Each
+  occurrence is tried alone and kept only if it changes exactly that one string, so comments and quoting stay. A path
+  in the middle of prose, or followed by `:` and text, stays as written and is counted, and the files outside the graphs
+  that mention the path (docs, workflows) are listed for review by hand. A `trace` with a line number keeps the number,
+  which pointed into the YAML file: the plan counts those for review.
+- **The gate runs on every file touched, before and after,** with the corpus: neither the converted graph nor any citer
+  may gain a MUST code or a SHOULD warning (the `yaml.*` codes of the YAML profile are left out on both sides). A citer
+  that cannot be rewritten (a pointer written with an escape or a line continuation, one shared through a YAML anchor,
+  a vendored folder, uncommitted changes, so that git can restore it) or a file that would fail refuses the graphs it
+  cites, and the plan runs again without them, so a refused graph leaves no citer half rewritten.
+- **`plan` (the default) writes nothing;** `--apply` writes the citers, moves the graph with `git mv` and writes the
+  JSON body, so the tracked corpus sees the `.kg.json` at once and git keeps the old `.kg.yaml`. Every `git mv` runs
+  before any other write, after a check that every citer and destination folder accepts writes. If a move or a write
+  fails (a locked index, a full disk), everything is undone: the citers go back to their original text and the graphs
+  move back. If the undo itself fails, the error names what stayed moved and how to restore it. Several graphs in one call may cite each other, and their pointers move together.
+  `--json` gives the plan as data.
+
+rc 0 when the plan comes out or `apply` finishes with nothing refused; rc 1 when `apply` refused a graph; rc 2 on broken
+input (a file that is not a `.kg.yaml`, one outside `--root`, or a `git mv` that failed). A citer that does not parse
+and mentions the path, or holds a backslash, goes to the reviewer. Run on a copy of this product's own corpus on
+2026-11-19: the main graph alone moved with 29 citers rewritten (117 lines, each differing only in the path), all 49
+working graphs at once
+moved with no pointer to a `.kg.yaml` left behind, and in both cases every one of the 842 tracked graphs kept its
+verdict and codes under `--corpus`; with the citers left unrewritten, 26 of them fail with `integrity.dangling-external`.

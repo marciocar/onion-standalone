@@ -172,6 +172,73 @@ get_kind() {
   ' "$MEMBERS"
 }
 
+# Regra do serviço interno (SAC-1037): o par se lê pelo PyYAML com a régua do loader do members-validate (chave
+# repetida, merge key, id repetido e id ausente ou não-texto viram `err`) MAIS a recusa de âncora/alias, que o validador ainda não
+# faz: o gate não julga um registro fora da FORMA YAML que o validador aceita (2ª passada do refutador, 09/12). As
+# regras de conteúdo do validador (ex.: extra igual ao próprio membro) ficam com ele. O refutador de
+# 09/12 mostrou que o awk linha a linha lê como estrutura o que, no YAML, é texto dentro de uma string de várias linhas
+# (um `personality_summary` com «a2a: / sends_to: [...]» dentro dava AUTORIZADO falso com o validador verde).
+# Saída numa linha, separada por TAB: `na` (o par não é serviço interno → standalone; segue a régua de baixo),
+# `ok`, `miss<TAB><campos que faltam>` ou `err<TAB><motivo>` (não li o registro: fail-closed).
+internal_service_verdict() {
+  python3 -I - "$MEMBERS" "$1" "$2" <<'PY' 2>/dev/null || printf 'err\tpython3 falhou ao ler o registro\n'
+import sys
+try:
+    import yaml
+except Exception:
+    print("err\tPyYAML ausente: não sei ler o registro"); sys.exit(0)
+class NoDup(yaml.SafeLoader):
+    pass
+def _mapping(loader, node, deep=False):
+    seen = set()
+    for k, _v in node.value:
+        if k.tag == "tag:yaml.org,2002:merge":
+            raise ValueError("merge key")
+        kk = loader.construct_object(k, deep=deep)
+        if kk in seen:
+            raise ValueError("chave repetida")
+        seen.add(kk)
+    return yaml.SafeLoader.construct_mapping(loader, node, deep=deep)
+NoDup.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping)
+try:
+    text = open(sys.argv[1], encoding="utf-8").read()
+    if any(getattr(ev, "anchor", None) for ev in yaml.parse(text)):
+        print("err\tâncora ou alias no registro"); sys.exit(0)
+    ms = (yaml.load(text, Loader=NoDup) or {}).get("members") or []
+except Exception:
+    print("err\tregistro ilegível pelo PyYAML (ou chave repetida / merge key)"); sys.exit(0)
+F, T = sys.argv[2], sys.argv[3]
+ids = [m.get("id") for m in ms if isinstance(m, dict)]
+if any(not isinstance(i, str) or not i for i in ids):
+    print("err\tid ausente ou que não é texto no registro"); sys.exit(0)
+if len(ids) != len(set(ids)):
+    print("err\tid repetido no registro"); sys.exit(0)
+if F == T:
+    print("na"); sys.exit(0)
+by = {m.get("id"): m for m in ms if isinstance(m, dict)}
+f, t = by.get(F), by.get(T)
+if not isinstance(f, dict) or not isinstance(t, dict):
+    print("na"); sys.exit(0)
+if not (f.get("role") == "standalone" and f.get("kind") == "method" and f.get("class") == "internal"):
+    print("na"); sys.exit(0)
+if not (t.get("role") == "standalone" and t.get("kind") not in ("source", "door")):
+    print("na"); sys.exit(0)
+a = f.get("a2a") if isinstance(f.get("a2a"), dict) else {}
+st = a.get("sends_to")
+# o 1º elemento é o receptor principal (source ou hub, régua do members-validate); destino lateral só como EXTRA
+extras = st[1:] if isinstance(st, list) else []
+tr = t.get("trust") if isinstance(t.get("trust"), dict) else {}
+cr = tr.get("can_receive_from")
+cr = cr if isinstance(cr, list) else []
+miss = []
+if T not in extras:
+    miss.append(f"{F}.a2a.sends_to não inclui '{T}' como destino extra (lista, depois do receptor principal)")
+if F not in cr:
+    miss.append(f"{T}.trust.can_receive_from não inclui '{F}'")
+print("ok" if not miss else "miss\t" + "; ".join(miss))
+PY
+}
+
 # Obter parent de um membro (o hub que o T2 adota). Mesmo leitor do role e do kind; comentário inline cai.
 get_parent() {
   local ID="$1"
@@ -358,9 +425,36 @@ if [ "$FROM_ROLE" = "hub" ] && [ "$TO_ROLE" = "hub" ] && [ "$ACTION" = "correct"
   exit 1
 fi
 
+# serviço interno do Onion → standalone que o declara (SAC-1037, 09/12): o vigia (kind method, class internal, sem
+# repo) entrega à central de conversa sem passar pelo core. Regra ESTREITA e de dois lados: o emissor declara o
+# destino como extra em a2a.sends_to (lista; o 1º elemento é o receptor principal) E o destino (standalone, nunca
+# porta nem fonte) declara o emissor em trust.can_receive_from. Faltou um lado, ESTE ramo bloqueia e nomeia o campo.
+# O par que não é serviço interno → standalone segue para o bloqueio standalone abaixo. Só relay/advise.
+ISV="" ISV_WHY="" ISV_NOTE=""   # nunca herdados do ambiente: o ISV_NOTE vai ao trust-log (4ª passada do refutador, 09/12)
+if [ "$FROM_ROLE" = "standalone" ] && [ "$TO_KIND" != "source" ] && [ "$ACTION" != "correct" ]; then
+  IFS=$'\t' read -r ISV ISV_WHY <<< "$(internal_service_verdict "$FROM_ID" "$TO_ID")"
+  case "$ISV" in
+    ok)
+      log_attempt "AUTORIZADO" "serviço interno (method/internal) → standalone, declarado nos dois lados"
+      echo "✅ AUTORIZADO: $FROM_ID (standalone, method/internal) → $TO_ID (standalone) [$ACTION]"
+      echo "   Razão: '$TO_ID' está em $FROM_ID.a2a.sends_to e '$FROM_ID' está em $TO_ID.trust.can_receive_from (SAC-1037)."
+      exit 0 ;;
+    miss)
+      REASON="serviço interno → standalone exige os dois lados declarados: $ISV_WHY"
+      log_attempt "BLOQUEADO" "$REASON"
+      echo "🚫 BLOQUEADO: $FROM_ID (standalone, method/internal) → $TO_ID [$ACTION]" >&2
+      echo "   $REASON" >&2
+      exit 1 ;;
+    na) ;;   # não é serviço interno → standalone: a régua de baixo decide
+    *)       # não julguei (sem PyYAML, registro fora da forma): fail-closed pelo bloqueio standalone de baixo, logado
+      ISV_NOTE="regra do serviço interno não julgada: ${ISV_WHY:-saída inesperada}"
+      echo "   (${ISV_NOTE}; segue o bloqueio standalone)" >&2 ;;
+  esac
+fi
+
 # standalone → qualquer não-core: bloqueado
 if [ "$FROM_ROLE" = "standalone" ] && [ "$TO_KIND" != "source" ]; then
-  REASON="standalone não tem canal lateral. Comunicação só via core."
+  REASON="standalone não tem canal lateral. Comunicação só via core.${ISV_NOTE:+ (${ISV_NOTE})}"
   log_attempt "BLOQUEADO" "$REASON"
   echo "🚫 BLOQUEADO: $FROM_ID (standalone) → $TO_ID [$ACTION]" >&2
   echo "   $REASON" >&2

@@ -10,6 +10,891 @@ Releases before 4.16.0 are described in [ADOPTING.md](ADOPTING.md).
 
 ## [Unreleased]
 
+## [4.69.0] - 2026-12-09
+
+No contract change (it stays v4.33) and no verdict change: the reader teaches at run time, and the migrator gains a verb
+for dates. The contract identity does not change, and the gate brings no ratchet debt to accept. Two behaviors a
+consumer can see change: `kg_validate.py --json OUT` now refuses (rc 2, nothing written) a destination that ends in
+`.kg.yaml` or `.kg.json` or is one of the files read, and a folder that does not exist is rc 2 instead of a traceback
+with rc 1; and the `message` of `integrity.dangling-from`, `-to`, `-trigger` and `-on` changes text in the
+`--format json` verdict (the `code` and the rc do not change).
+
+- **`kg_validate.py --explain CODE [--format json]`.** Explains one code without reading any file: the severity, the
+  message, the fix, the example in `spec/examples/` and the section of the Troubleshooting chapter. The severity comes
+  from the layer that emits the code, the same split as the output; a code whose form fails in one case and warns in
+  another says `MUST or SHOULD`, and a code that only `kg_trace.py` or `kg_criterion.py` emits says `CHECK` and names
+  the tool. The example comes from an explicit map (`EXPLAIN_EXAMPLES`); a code with no example of its own points to
+  `spec/examples/minimal.kg.yaml`. `--format json` gives the `kg-ssot.explain/1` object. An unknown code, or
+  `--explain` mixed with files, another mode, or an option of the verdict (`--schema`, `--should-schema`, `--limit`,
+  `--stdin-format`), is rc 2; the option's default written out explicitly (`--limit 50`) passes, because it is the same
+  call. `integrity.dangling-from`, `-to`, `-trigger` and `-on` gain a message of their own, and the `message` of those
+  occurrences changes text in the `--format json` verdict too; the code and the rc do not change. The Troubleshooting chapter gains the section on the codes of
+  the corpus checks.
+- **MCP: `kg_schema_help` by `node_type`.** The optional argument (an enum of the 11 types with an example in
+  `spec/examples/`, announced in the `inputSchema`) returns `{node_type, example, required, required_when, hints}` for
+  that type: the example text, the fields its node requires in the MUST (and the conditional `provenance`, with the
+  schema's own `if`), and the fixes that apply to it. Without the argument, the answer is byte for byte the one from
+  before. A type outside the enum is a tool error.
+- **`kg_migrate.py dates plan|apply`.** Quotes each unquoted ISO date (`YYYY-MM-DD`, with or without a time) in a date
+  place of the contract, by text: only the value changes. A date place is matched by its path in the MUST and SHOULD
+  schemas, never by the name alone, so `baseline` or `from` inside your own `x_` field is not touched; `YYYY` and
+  `YYYY-MM` get quotes only where the schema takes a partial date (`valid_from`). A date in flow style, with an anchor
+  or an alias, a block scalar, a value of a date place that is not a date, and an unquoted date outside a date place go
+  to the reviewer. `apply` runs the same checks as `methods`, counts the
+  warnings that fall and the files with `yaml.unquoted-date` before and after, and a second run writes nothing. On a
+  copy of the 7 graphs of this product's corpus with the warning: 320 dates quoted, 4 for the reviewer, the warning down
+  from 7 files to 2.
+- **Recipe `dissect-triggers`.** `spec/kg-query-recipes.json` gains `dissect-triggers` (`--has x_dissect_trigger
+  --fields x_dissect_trigger`), the trigger field of a dissected node, which `parked-triggers` (only `x_park_trigger`)
+  never found. They stay two recipes because `--has` repeated means AND. There are now 19 recipes.
+- **Limits.** `--explain` answers "unknown code" for `semantic.*` and `ratchet.*` on purpose: those belong to the gate
+  and the ratchet, not to the reader. `kg_schema_help` by type gives only the MUST's `required`; the SHOULD of a type
+  is in the whole schema. The manual path that `--explain` gives is always the English one, and the manual is not in
+  the PyPI package. The example path it gives is in the release and the PyPI package, but not in the `gate` vendor
+  profile, which does not carry `spec/examples/`. `kg-migrate` is not an entry point of the package: run `tools/kg_migrate.py` from the release or
+  the vendor.
+- **Fixed: `kg_validate.py --json` no longer overwrites a graph.** `--json OUT` takes the file to write, so
+  `kg_validate.py --json team.kg.yaml` replaced the graph with the spike report, without a warning. A destination that
+  ends in `.kg.yaml` or `.kg.json`, or that is one of the files read (the same path resolved, or a hardlink), is now
+  broken input (rc 2), and nothing is written. A folder that does not exist is rc 2 with a message too, instead of a
+  traceback with rc 1.
+
+## [4.68.0] - 2026-12-09
+
+No contract change (it stays v4.33) and no verdict change. `kg_query` gains named recipes for the questions sessions
+ask their graphs, is honest in the rc for `--edge-type`, and closes three gaps found by the same survey. The contract
+identity does not change, and the gate brings no ratchet debt to accept. Exit codes of `kg_query` change: an unknown
+`--edge-type`, and `--edge-type` where no edge is walked, were rc 0 and are now rc 2; `--edges --edge-type` was rc 2 and
+now filters the edges.
+
+- **Changed: `--edge-type` is checked, and an unknown type is now rc 2.** Until now, an unknown, lower-case or
+  comma-separated type gave rc 0 and only the center node. `--edge-type` now goes through one point: the valid types
+  are the contract's `edge_type` enum (internal and external) plus the types the corpus uses; `A,B` is the same as
+  repeating the option; lower case is read as the type, with a warning on stderr; and an unknown type is broken input
+  (rc 2), with the value and the valid list. This changes the rc of a call that passed an unknown type, from 0 to 2,
+  and that is the point. It holds in `--around`, `--chain` and `--edges` (where `--edge-type` now filters the edges, and
+  `--where edge_type=VALUE` is checked the same way). Where no edge is walked (a node query without `--around`,
+  `--decision`, `--revisit`), the option is refused (rc 2) instead of ignored. The MCP `kg_query` tool follows; the
+  lower-case warning goes in its `hint`.
+- **Named recipes: `--recipe`.** `spec/kg-query-recipes.json` (`kg-ssot.query-recipes/1`, in the release) holds 18
+  recipes, each a question with the options that answer it. `kg_query --recipe NAME PARAM=VALUE ...` expands one and
+  runs it, and the rest of the command line still counts: an option that repeats (`--where`, `--edge-type`) adds to the
+  recipe's, and a single-value option (`--limit`) replaces it; `--recipe list` lists them; a `kg_diff` recipe prints the
+  command (rc 0). The MCP `kg_query` tool takes `recipe: {name, params}` under the same rule (a list given beside it
+  adds, a single value replaces), and its `sort` gains `attention`.
+- **Lists of ids: `--ids-file` and `--exclude-ids-file`.** One id per line, `#` for comments. On `--edges`, the include
+  list keeps the edges with both ends in it, and the exclude list drops the edges with either end in it. The query echo
+  gains `exclude_ids` (`spec/query.schema.json`).
+- **`--where` compares numbers and reads the core fields.** `>`, `>=`, `<` and `<=` compare numbers; the keys gain
+  `trace`, `impact`, `confidence` and the virtual `label.length`. `--where label.length>280` gives the same count as
+  the `form.range.node.label` of `kg_validate`. The degree takes the comparisons too. `impact` and `confidence` are
+  numbers with `=` as well (`impact=4.0` matches 4); text, `^=`, `*=` and an operator written backwards (`impact=>4`)
+  are rc 2.
+- **The short form: `--format brief`.** One line per result (the id and the `--fields`), within `--limit`, and a last
+  line `… N more`.
+
+## [4.67.0] - 2026-12-08
+
+No contract change (it stays v4.33) and no verdict change: the reader explains more. Every MUST code of the
+conformance suite now comes out with a hint, the hint of the `strict-1` codes shows at the SHOULD level and in
+`kg_gate.py --touched`, the suite gains a minimal example per node type (it goes from 1041 to 1052 cases), and the
+manual gains the table of which piece checks what, the recipe for editing a graph safely, and «There is no v5». The
+contract identity does not change: only the `hint` field of the verdict gains text, and the gate brings no ratchet
+debt to accept.
+
+- **Every MUST code of the conformance suite now carries a hint.** The suite exercises 86 MUST codes, and 73 of them
+  came out with no `hint` in the verdict; now all 86 do (209 of 209 occurrences, up from 49). The hand-written maps
+  (`HINTS`, the profile and provenance hints) still win; after them, `hint_of()` gains a last step by family for
+  `form.{required,enum,type,pattern,range,const}.<scope>.<field>`, read from the contract schema that judged the
+  text: the `enum` list, the `const` value, the type with its bounds, and the form of a known `$defs` (date, partial
+  date, node id, external reference), so the hint does not go stale when the contract changes. It ends by pointing to
+  the section of `docs/manual/03-format.md` (the pt-BR one in pt-BR). `integrity.dangling-{from,to,trigger,external,
+  external-local}` and `parse.*` gain hints of their own, with the fix. Every new hint has its pt-BR translation. No
+  contract change (it stays v4.33), no verdict change, and the contract identity does not change: only the `hint`
+  field of the verdict gains text. A test in `tools/test_kg_validate.py` fails if a MUST code of the suite comes out
+  without a hint.
+- **The hint of the strict-1 codes now shows at the SHOULD level too.** In the human output (`kg_validate.py
+  --where`), the five codes that a strict profile charges on a touched node (`form.deprecated.node.provenance.method`,
+  `yaml.unquoted-date`, `integrity.bare-decision`, `integrity.untraced-decision`,
+  `integrity.superseded-without-successor`, read from `spec/kg-strict-profiles.json`) come out with their hint below
+  the warning, before the profile fails them. The other SHOULD warnings stay without the long hint, so the output does
+  not grow heavy; `--format json` carries the hint of every code. `kg_gate.py --touched` prints the reader's hint below
+  each debt on a touched node. No contract change and no verdict change.
+- **A minimal example per node type, in the suite.** `spec/examples/<type>.kg.yaml`, one per `node_type` of the
+  contract (11: `entity`, `claim`, `decision`, `question`, `evidence`, `artifact`, `state`, `event`, `rule`,
+  `invariant`, `policy`), each a small graph that passes the MUST with no SHOULD warning and conforms to `strict-1`.
+  They enter the conformance suite as positive cases in `latest/form/examples/` (the suite goes from 1041 to 1052
+  cases); the manifest only takes files from its own folder, so each case is a copy, and a test requires it to stay
+  byte for byte equal to the example. The hint of a node field (`form.*.node.*`) now points to the example of the
+  node's type.
+- **Documentation: which piece checks what, safe editing, and «there is no v5».** Chapter 6 of the manual gains the
+  table of the five pieces that check a graph (the MUST and the SHOULD of `kg_validate.py`, the gate ratchet,
+  `--touched` and the `strict-1` profile), with what each checks, when it runs and the exact command, checked in a
+  demo repository. Chapter 8 gains the recipe for editing a graph safely with today's tools (a branch, the validation,
+  retiring with `superseded` or `refuted` instead of deleting, the `kg_diff.py` diff, and undoing through git or the
+  `kg_store.py` history), and says what does not exist yet: the patch by node id, the plan validated before it is
+  applied, and its revert, planned with no date. Chapter 4 gains the section «There is no v5», with what would reopen one,
+  and chapter 9 the question «What does v5 change for me?». The `kg-ssot` skill points to the examples by node type,
+  `strict-1` and «there is no v5», and no longer says that the Portuguese method class passes with no warning. All
+  with the pt-BR translation.
+- **The generated hint follows the rule that failed.** Reviewing the branch, the family hint picks the schema branch by
+  the kind of rule: a `pattern` gives the form (never the type), a `range` gives the bounds, an `enum` gives a list
+  that is not empty; a field that the next schema explains is read there, and a `form.type` on a list or a map also
+  says that a value inside it may be outside the JSON model. The family never joins the `if`/`then`/`else` branches
+  of a rule, nor reads a pattern inside a `not`: a field whose rule is conditional or negated (the ends of an
+  external edge, `provenance.locator` by its `scheme`, the zero duration of `reverify_every` and `retain_for`, the
+  `scheme` of a `node_sha256`) gets a hand-written hint, and a test sweeps the suite for a hint of pattern, enum
+  or const that the value it is about already meets (a hint that offers alternatives is held instead by a test over
+  the conditional codes), and the date hint says a real calendar date. The references in the hints name the chapter of
+  the kg-ssot manual and its path in the full release; the example of a node type is cited only when it has the
+  field, and chapters 3, 6 and 8 say that the examples are in the full release and the repository, not in the
+  vendor's `gate` profile.
+
+## [4.66.2] - 2026-12-07
+
+No contract change (it stays v4.33) and no verdict change: a fix to the versioned store (`kg_store.py`) and to the run
+log of `kg_rituals.py`, which now split JSON Lines records only at `\n`. The `.kg.yaml` contract, its identity and the
+conformance suite (1041 cases) do not change, and the gate prints no new notice: there is no ratchet debt to accept.
+
+- **Fix: line separators inside a message no longer corrupt the versioned store.** `kg_store.py` read
+  `.kg-store/events.jsonl` with `str.splitlines()`, which also breaks a line at U+2028, U+2029, U+0085, `\x1c`-`\x1e`,
+  `\x0b`, `\x0c` and `\r`. `json.dumps(ensure_ascii=False)` leaves the first three raw inside a string, so a `write`
+  whose message or author had one of them left a store that then failed every read with "is corrupted: Unterminated
+  string". The store now splits its records only at `\n`, and writes U+2028, U+2029 and U+0085 escaped (`\u2028`,
+  `\u2029`, `\u0085`), so an outside reader that uses `splitlines()` also reads it. A store written by an older
+  version, with those characters raw, reads again with no migration. The git store's `history` had the same split in
+  the `git log` output (an author with one of those characters raised a `ValueError`, and one with `\x1f` shifted the
+  fields): it now splits only at `\n` and separates the fields with NUL, which the message and the author never
+  contain.
+- **Fix: the run log of `kg_rituals.py` splits JSON Lines only at `\n`.** An event with U+2028, U+2029 or U+0085 raw
+  inside a string (as a JavaScript producer writes it) was counted as `not-json` and ignored. `kg_rituals.py` is in
+  the `gate` profile; the `.kg.yaml` contract, the conformance suite and the verdicts do not change.
+
+## [4.66.1] - 2026-12-06
+
+No contract version change (it stays v4.33) and no verdict change: the release surface no longer promises a v5 or a
+future MUST. There is no v5 planned (decided on 2026-11-28): the contract stays v4, with the optional `strict-1`
+profile. The conformance suite does not change (1041 cases), and `strict-1` does not change.
+
+- **Docs: no v5 promise.** The README, ADOPTING, the manual and the conformance suite README no longer say that a
+  warning will fail in v5 or in a future version. The README status says it: there is no v5 planned, the contract
+  stays v4, with the optional `strict-1` profile. The Portuguese alias of the `provenance.method` class
+  (`form.deprecated.node.provenance.method`) stays a warning in v4, and `strict-1` fails it on a touched node; a
+  `method` outside the `<class>: <detail>` form (`form.pattern.node.provenance.method`) stays a warning, and
+  `strict-1` does not cover it; `integrity.refutes-unreconciled` stays SHOULD, with no major version planned that
+  would make it MUST.
+- **Text only in `spec/` and `tools/`.** The descriptions of the SHOULD schema, of `spec/kg-migrate-profile.schema.json`
+  and of two fixture manifests change, and so does the hint of `form.deprecated.node.provenance.method` in
+  `kg_validate.py` (the alias "still passes; the strict-1 profile fails it on a touched node", instead of "leaves in
+  v5"), with its Brazilian Portuguese translation; the Brazilian Portuguese translation of the `form.pattern.node.provenance.method` hint also drops "until v5". No warning code, severity or suite case changes.
+- **What your gate sees.** The contract identity is the sha256 of the bytes of the MUST and SHOULD schemas, and the
+  description of the SHOULD schema changed, so the identity changes while the contract version stays v4.33. On the
+  update, the gate prints the `· identity` notice once and passes; with `--strict-identity` it fails until
+  `kg_gate.py --update` records the new identity. No verdict changes, so there is no ratchet debt to accept.
+
+## [4.66.0] - 2026-12-06
+
+No contract change (it stays v4.33) and no verdict change: a fix to `kg_store.py`, asked for by an adopter. The
+`.kg.yaml` contract does not change, the conformance suite does not change (1041 cases), and the vendored gate does
+not change: `kg_store.py` is not in the `gate` profile.
+
+- **Fix: concurrent creation of a new store.** Several processes opening `kg_store.open_store(..., init=True)` on
+  the same new, nested root at the same time no longer fail: the root is created with `exist_ok` (ancestors too), and
+  the directory-and-not-a-symlink check still runs after it; in the git store, `git init` runs under the store lock
+  (`.kg-store.lock`), and whoever arrives after it finds the `.git` ready. Asked for by an adopter.
+
+## [4.65.0] - 2026-12-05
+
+Contract v4.33, SHOULD only: no graph that passed fails, and no MUST verdict changes. The verification profile, asked
+for by an adopter that checks every inference over a data set by an independent path before delivering it, so that a
+number derived from a query does not reach a person unchecked, and the graph shows which check ran. `strict-1` does not
+change.
+
+- **Contract v4.33: the `x_verification` profile.** On an `evidence` node, the verification of a delivery: `method`
+  (how it was checked), `independent_path` (the other query, the other source, or a clean-context verifier that gets
+  only the question and the access, never the answer) and `verdict` (`confirmed`, `diverged` or `unverifiable`),
+  required; `external_truth` (what it was reconciled against, such as the invoice or a known total), optional and
+  absent when there is none; and `divergence` (the gap found, with the number and the unit inside the text), optional,
+  and required when the verdict is `diverged`. All are text that is not empty, as in v4.23. `external_truth` with the
+  verdict `unverifiable` warns as `form.exclusive.node.x_verification`. Out of form it warns as
+  `form.<type>.node.x_verification.<field>`; on another node type as `form.misplaced.node.x_verification`, like
+  `x_decision`; in `meta` it is not judged. There is no field for the delivery: it is the edge that leaves the
+  verification, with the types the contract already has, `SUPPORTS` for `confirmed`, `REFUTES` for `diverged` and
+  `TRACES_TO` for `unverifiable`. The later correction is a new delivery that `SUPERSEDES` the wrong one; until then,
+  the `REFUTES` keeps `integrity.refutes-unreconciled` on it when the delivery is in the same graph. With the delivery
+  in another graph (the `REFUTES` in `external_edges`), nothing asks for the correction, as with any external
+  `REFUTES`. The verification of a measurement (`x_measurement`,
+  v4.31) is the same node, with the edge to the measurement node.
+- **Two reader warnings, in both readers**, on a live `evidence` (neither `superseded` nor `refuted`) with
+  `x_verification`, counting the edges that leave it in `edges` and in `external_edges`:
+  `integrity.verification-without-delivery` (no `SUPPORTS`, `REFUTES` or `TRACES_TO` leaves it) and
+  `integrity.verification-verdict-edge-mismatch` (`confirmed` with a `REFUTES`, `diverged` without a `REFUTES` or
+  with a `SUPPORTS`, `unverifiable` with a `SUPPORTS` or a `REFUTES`). One warning per node.
+- **What your gate sees.** The SHOULD contract changes, so the gate prints the `· identity` notice once, and
+  `kg_gate.py --update` records the new identity. The form codes of `x_verification` and both warnings look only at
+  the node itself and the edges that leave it, which the node hash covers, so they go in `INHERIT_SINCE` (v4.33),
+  except an unknown key inside the profile, which has no fixed name. Measured on 2026-12-05: no graph of this
+  repository nor of the first adopter, at its pinned commit and at its current head, uses `x_verification`, so nobody
+  gets new debt today. Two new suite groups (`latest/form/verification/` and `latest/integrity/verification/`): the
+  suite goes from 995 to 1041 cases.
+
+## [4.64.0] - 2026-12-05
+
+Contract v4.32, SHOULD only: no graph that passed fails, and no MUST verdict changes. The decision ledger, asked for by
+the first adopter, which records each decision of the day as a dated node, in one graph per month per repository: it
+changed a technical rule three times in three days, and nothing in the graph said which decision replaced which.
+`strict-1` does not change.
+
+- **Contract v4.32: the `x_decision` profile.** On a `decision` node: `decided_by` (the role or the person with the
+  authority to decide), `source_url` (the thread it came from; the URL form is not judged), `rejected` (a list of the
+  options left out, one text per item, which can be empty) and `theme` (a slug, the form of `meta.slug`), all required.
+  Whitespace alone, Unicode included, counts as empty, as in v4.23. Out of form it warns as
+  `form.<type>.node.x_decision.<field>`; on another node type as `form.misplaced.node.x_decision`, like `x_ritual`; in
+  `meta` it is not judged. There is no field for what a decision replaces: that is the `SUPERSEDES` edge, from the new
+  decision to the old one.
+- **One reader warning, in both readers.** `integrity.decision-theme-without-supersedes`: two `decision` nodes `done`
+  in the same graph with the same `theme` and no path of `SUPERSEDES` edges between them, in either direction. The
+  path counts only the `edges` list and is transitive (`A SUPERSEDES B SUPERSEDES C` covers A and C; two edges into the
+  same node do not). One warning per pair, on the newer node: the later `verified_at` when the order is certain,
+  otherwise the one declared later. A `superseded` or `refuted` decision, or one that is not `done`, is left out.
+- **What your gate sees.** The SHOULD contract changes, so the gate prints the `· identity` notice once, and
+  `kg_gate.py --update` records the new identity. The form codes of `x_decision` look only at the node itself, so they
+  go in `INHERIT_SINCE` (v4.32), except an unknown key inside the profile, which has no fixed name. The new warning
+  depends on the theme, the status and the edges of another decision, so it stays out, like
+  `integrity.answered-question-open`: an intact decision that starts to warn because another decision of the same theme
+  closed compares as before and asks for `--accept-regression`. Measured on 2026-12-05: no graph of this repository nor
+  of the first adopter, at its pinned commit and at its current head, uses `x_decision` or a `theme` key, so nobody
+  gets new debt today. Two new suite groups (`latest/form/decision/` and `latest/integrity/decision/`): the suite goes
+  from 946 to 995 cases.
+
+## [4.63.0] - 2026-12-04
+
+Contract v4.31, SHOULD only: no graph that passed fails, and no MUST verdict changes. The measurement node, asked for
+by the first adopter for the measured adherence of its pipeline: a measurement as a dated fact that a refuter can redo,
+not an agent's report. `strict-1` does not change.
+
+- **Contract v4.31: the `x_measurement` profile.** On a node: `metric` (`name`, and an optional `unit`), `window`
+  (`from` and `to`, dates or RFC 3339 date-times, the form of `x_criterion.registered_at`), `source` (the command or
+  the file the refuter runs again), an optional `fp_sample` (`n` from 1, `false_positives` from 0, and `method`) and
+  `contestable_by` (a role, never a person); `metric`, `window`, `source` and `contestable_by` are required. Out of
+  form it warns as `form.<type>.node.x_measurement.<field>`; in `meta` it is not judged, like the other node profiles.
+  The versioned rule does not change: `x_criterion` and `x_measured_under` (v4.12) stay as they were.
+- **Three reader warnings, in both readers.** `integrity.measurement-without-rule` (a node with `x_measurement` and no
+  `x_measured_under` with at least one criterion), `integrity.measurement-window-inverted` (`window.from` after
+  `window.to`, only when the order is certain: with only one date, the unknown time zone gives a day of slack, as in
+  the criterion) and `integrity.measurement-fp-exceeds-sample` (`fp_sample.false_positives` greater than
+  `fp_sample.n`).
+- **`provenance.scheme: receipt`.** The receipt of a session, with the locator `receipt:<repo>/<session>/<file>`:
+  three segments that are not empty, with no slash or space inside and no `..` anywhere. Out of form it warns as
+  `form.pattern.node.provenance.locator`. `kg_trace check` counts it as `form_only`, like `pdf`, `media` and `html`.
+- **What your gate sees.** The SHOULD contract changes, so the gate prints the `· identity` notice once, and
+  `kg_gate.py --update` records the new identity. The three warnings and the form codes of `x_measurement` look only
+  at the node itself, so they go in `INHERIT_SINCE` (v4.31): on an intact node, debt they bring is inherited, not a
+  regression. Two cases stay out and compare as before: an unknown key inside the profile
+  (`form.unknown-key.node.x_measurement.<name>`, which has no fixed name) and `form.pattern.node.provenance.locator`
+  on a `receipt` locator, a code that already existed for the other schemes. Measured on 2026-12-04: no graph of this
+  repository nor of the first adopter, at its pinned commit and at its current head, uses `x_measurement` or
+  `scheme: receipt`, so nobody gets new debt today. Three new suite groups or cases
+  (`latest/form/measurement/`, `latest/integrity/measurement/`, and the `receipt` cases in
+  `latest/form/provenance-scheme/`): the suite goes from 881 to 946 cases.
+
+## [4.62.0] - 2026-12-02
+
+No contract change (it stays v4.30) and no verdict change: a fix to the `kg_trace.py projection` output from 4.60.0,
+reported by the first adopter when it moved its pin to 4.61.0. The `.kg.yaml` contract does not change, the
+conformance suite does not change (881 cases), and the rc of the projection does not change.
+
+- **`kg_trace projection`: the `kg:` pages get their own warning buckets.** Since 4.60.0, a page that declares the
+  projection by `kg:` only also fed `uncited`, `elsewhere`, `outside` and `superseded_cited`, with nothing to tell it
+  from a `projection_of` page. Those entries now go to `kg_uncited`, `kg_elsewhere`, `kg_outside` and
+  `kg_superseded_cited` (same shape, additive in `kg-ssot.projection/1`, outside `required`), and the four old keys
+  hold only `projection_of` pages again, as before 4.60.0. Warnings only: the rc does not change. The text output
+  gives `kg_uncited`, `kg_elsewhere` and `kg_superseded_cited` one line per item, labelled as `kg:` warnings, and
+  counts all four in the `kg:` summary line; `kg_outside`, like `outside`, appears only in that count. The `kg:` items
+  changed key since 4.60.0: a consumer that reads them from the old keys has to read the new ones, and if you validate
+  the output against your own copy of `spec/projection.schema.json`, which has `additionalProperties: false`, update
+  the copy.
+
+## [4.61.0] - 2026-11-30
+
+No contract change (it stays v4.30) and no verdict change: candidate 4 of the v5 decision, the last of the final lot
+("a short factual label, kept apart from the narrative"), approved as a warning only, at 280 characters, without
+failing anything. The warning already exists, with that exact limit: `form.range.node.label`, a SHOULD of the contract
+since v2 (`maxLength: 280` on the node's `label`), counted in code points, outside every strict profile. So there is
+no new code, no v4.31, and no new debt for anyone; `strict-1` does not change, and there is no `strict-2`.
+
+- **Conformance: the label length does not normalize and does not count graphemes.** Two cases in
+  `latest/form/narrative/` pin what the suite already said in prose: a label of 140 letters each followed by a
+  combining acute accent (NFD) is 280 code points and does not warn (a reader that counts UTF-8 bytes would see 420),
+  and one more letter makes 281 code points in 141 graphemes, which warns (a reader that converts to NFC, or counts
+  graphemes, would see 141). The suite grows from 879 to 881 cases; the reference reader and the JS reader pass both.
+- **Docs: the direction of the `source_tier` scale is written down.** The manual's format reference (both languages)
+  and the skill's contract reference now say that `source_tier` goes from 1 to 10, that 10 is the strongest source and
+  3 or less is weak, and warn against the common mistake of reading tier 1 as "primary source". Documentation only,
+  with no contract change (it stays v4.30) and no new reader warning: the integer 1 to 10 is already closed by the MUST,
+  the two readings that were in use (10 strongest and "tier 1 = primary") share the same values and cannot be told
+  apart by a reader, and no graph declares a scale. The schema descriptions are left untouched, because they are part
+  of the bytes of the contract identity. This is the documentation fix of candidate 11 of the v5 decision ("tier scale
+  declared in the graph"), whose destination stays with the maintainer, measured before building: about one inverted
+  reading in 3,366 tiered nodes.
+
+## [4.60.0] - 2026-11-30
+
+No contract change (it stays v4.30) and no verdict change: candidate 15 of the v5 decision, the second of the final
+lot, as a tool change of `kg_trace.py projection`, as every change of the projection checker since 4.35.0 has been.
+The `.kg.yaml` contract does not change, the conformance suite does not change (879 cases), `strict-1` does not
+change, and there is no `strict-2`.
+
+- **`kg_trace projection`: a page with `kg:` declares the projection.** The `kg:` key of a note or a summary, which says
+  which graph it came from, is read as `projection_of` for that graph: a page with `kg:` and no `projection_of` is
+  checked, and counted in `kg_pages`. A path, a list, or a path followed by a comment (`path — why`) is accepted: the
+  pieces that end in `.kg.yaml` or `.kg.json`, a path or a URL, are the graphs (quotes, brackets, a Markdown link and
+  trailing punctuation are cut), and the rest is a comment, another URL included. There, nothing fails, so that what
+  passed keeps passing: an id that resolves in no graph goes to `kg_missing`, and a `kg:` that names no graph that reads
+  goes to `kg_unresolved`, both warnings. In the scan, a page that only `kg:` brings in, and that the checker used to
+  skip, never gives rc 2: a front matter that does not read (a comment with `: ` in it, for instance), a body that is
+  not UTF-8, or a malformed `projection_ignore` or `projection_faithful` goes to `kg_broken`, a warning, and the page is
+  not checked; the separate review caught that regression before the merge. With both keys, `projection_of` rules, and
+  a graph of the `kg:` that it does not list goes to `kg_mismatch` (a warning). `projection_faithful` only applies with
+  `projection_of`. The five keys are additive in `kg-ssot.projection/1`, outside `required`; a consumer that validates
+  against an old copy of the schema, with `additionalProperties: false`, has to update it, as with `superseded_cited` in
+  4.46.0.
+- **Measured on 2026-11-30, before and after.** On the first adopter, at its current commit: 1 page checked before
+  (by `projection_of`), 174 after (173 by `kg:` only), 132 ids in `kg_missing` on 54 pages, 8 `kg:` that do not
+  resolve, rc 0 before and after. In this repository: 48 pages before, 73 after (25 by `kg:` only), 5 ids in
+  `kg_missing` and 3 in `kg_unresolved`, rc 0 before and after. No page in either has a `kg:` outside its
+  `projection_of`. The new pages also feed `elsewhere`, `outside`, `uncited` and `superseded_cited`: in this
+  repository `elsewhere` goes from 1 to 63 and `superseded_cited` from 14 to 28, and on the first adopter
+  `superseded_cited` goes from 0 to 36; every new entry comes from a new page, and the rc does not change. It is a heuristic: a name between backticks that is not a node (an environment variable) also lands in
+  `kg_missing`; list it in `projection_ignore`, or declare `projection_of` to make the page fail on a missing id.
+
+## [4.59.0] - 2026-11-30
+
+Contract v4.30, SHOULD only: no graph that passed fails, and no MUST verdict changes. One reader warning from the v5
+decision (candidate 7, the first of the final lot: 7, 15, 11 and 4, one minor each), in both readers; `strict-1` does
+not change, and there is no `strict-2`.
+
+- **Contract v4.30: the inverted arrow.** `integrity.inverted-supports` warns on a `SUPPORTS` edge in the `edges` list
+  that leaves an assertion (`claim`, `decision`, `rule` or `policy`) and reaches an `evidence` of the same graph. The
+  direction of the contract is the evidence supporting the assertion (`evidence SUPPORTS claim`): swap `from` and
+  `to`, or, when the assertion only led to the measurement, say so with `TRACES_TO` from the evidence. One warning per
+  edge, placed on the edge, since the edge is what gets fixed. The set of assertion types is
+  the one the v5 measurement used, without `hypothesis`, which is not in the `node_type` enum; `question`, `entity`,
+  `artifact`, `invariant`, `state` and `event` are not judged. Measured on 2026-11-30: 47 edges in the core at
+  the pinned commit (the 46 and 47 of the v5 measurement) and 9 edges in 4 graphs of this repository outside the fixtures of the conformance suite, all from a
+  `claim`. Reading the 9 by hand: one is a synthetic fixture, and in 7 the `evidence` is an aggregate (the summary
+  of a research round, or the evidence a «superação» claim restates), and in one it is an objection the claim feeds;
+  there the fix may be another edge, not the swap.
+  It is a heuristic, which is why it stays a warning.
+- **Declared limit: edges between graphs.** An edge in `external_edges`, or one whose target lives in another file, is
+  not judged: the reader reads one file and does not know the `node_type` of a node in another graph. The inverted
+  arrow across graphs still passes.
+- **What your gate sees.** The SHOULD contract changes, so the gate prints the `· identity` notice once, and
+  `kg_gate.py --update` records the new identity. `integrity.inverted-supports` depends on the `node_type` of both
+  ends of the edge, and a node's hash sees the edge but not the type of the node on the other side, so it stays out
+  of `INHERIT_SINCE` (as `integrity.answered-question-open` did in v4.29; v4.30 goes in `INHERIT_NONE`): where it
+  appears, turn the arrow around or accept the debt with the reason, `python3 -I -B vendor/kg-ssot/tools/kg_gate.py
+  --update --accept-regression "contract v4.30: inverted SUPPORTS edges"`. A new suite group,
+  `latest/integrity/inverted/`, and one older case (`latest/integrity/references/valid-chain.kg.yaml`) that now also
+  carries the new warning: the suite goes from 866 to 879 cases.
+
+## [4.58.0] - 2026-11-29
+
+Contract v4.29, SHOULD only: no graph that passed fails, and no MUST verdict changes. Two reader warnings from the v5
+decision (candidates 8 and 14), in both readers; `strict-1` does not change.
+
+- **Contract v4.29: the answered question that stays open.** `integrity.answered-question-open` warns on a `question`
+  still pending (not `done`, `superseded` or `refuted`) that a node of the same graph already answers, in one of two
+  forms: a settled node (not `open`, `refuted` or `superseded`) `SUPERSEDES` it, which is the rule of the radar's
+  «answered question» warning, or a `decision` that is `done` `SUPPORTS` it or `TRACES_TO` it. Only the `edges` list
+  counts: a node in another graph has no status read here. There is no new edge type (the `edge_type` enum stays
+  closed): close the question (`done`; answered is not superseded), or, if it really stays open, say why in the
+  narrative and use the edge that says what it is (the question `TRACES_TO` the decision it came from, or `CONSTRAINS`
+  when it only refines).
+- **Contract v4.29: the trace that is not an anchor.** `integrity.trace-not-a-path` warns on a `trace` with text that
+  is not a path, a URL, a node (`kg-node://`) or a list of them (separated by spaces, `·`, commas or semicolons): a
+  trace with a command (a pipe, a backtick or `$(` before the first `#` of a piece that is not a URL, or `grep`, `rg`,
+  `bash`, `python`, `curl`, `jq`, `sed`, `awk`, `WebFetch` or `WebSearch` between spaces) or with prose. The part before
+  `#`, `:` or `?` is what is judged, as in `kg_trace.py`, so `ops/x.sh:257,330` and `docs/a.md:232-233,310-314` are
+  paths, and a `|` in the query of a URL is not a command; a letter of any script is a path character. How it was
+  measured goes in `provenance.method`, and the place inside the source in `provenance.locator`. No disk is read:
+  `kg_trace.py` is still what checks that the path exists. A root file without a dot (`LICENSE`), a bare node id, a
+  brace expansion (`docs/x-{a,b}.md`), a repository prefix (`repo:docs/x.md`), the home-directory tilde and a Windows path read as words; after the first `:` of a piece nothing is judged (as in `kg_trace.py`), and an accent written decomposed (NFD, a letter followed by a combining mark) reads as prose. Only an http(s) URL is exempt from the command marks: `/var/log/x.log|sort` is a command.
+  It is a lot of real debt: measured on 2026-11-29, it hits 913 of the 3324 nodes of this repository (27%, 37% of the
+  traces) and 1673 of the 9507 nodes of the core (18%, 24% of the traces), and a random sample of 20 hits was 20 traces
+  that are not anchors (commands and prose). On an adopter's gate it is contract-carried debt (below).
+- **What your gate sees.** The SHOULD contract changes, so the gate prints the `· identity` notice once, and
+  `kg_gate.py --update` records the new identity. `integrity.trace-not-a-path` reads only the node's own field and is
+  contract-carried debt (`INHERIT_SINCE`): on a node unchanged since the baseline, no worsening and no
+  `--accept-regression`. `integrity.answered-question-open` depends on the status of another node, which the
+  question's hash does not see, so it stays out of that table: where it appears, close the question or accept the debt
+  with the reason, `python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update --accept-regression "contract v4.29:
+  answered questions still open"`. Two new suite groups, `latest/integrity/answered/` and `latest/integrity/anchor/`,
+  and eleven older cases that now also carry the new warning: the suite goes from 831 to 866 cases.
+
+## [4.57.0] - 2026-11-29
+
+Contracts v4.27 and v4.28, SHOULD only: no graph that passed fails, and no MUST verdict changes. The conditional synonym of `x_term`, the date of the fact declared as absent (`x_valid_from_status`), the opt-in strict profile `strict-1` in `kg_gate.py --touched --profile`, and contract-carried debt, so a new SHOULD code on an unchanged node is not a worsening.
+
+- **Contract-carried debt in the adopter's gate.** The baseline now records the contract version (`contract_version`
+  in `contract.json`) and a hash per node (`nodes` in each graph record: the node as `--touched` compares it, plus the
+  edges that leave or reach it). A SHOULD code that the contract started to emit after the baseline's version
+  (`INHERIT_SINCE` in `kg_gate.py`, today the four v4.28 codes), on a node whose hash matches the baseline's, is
+  contract-carried debt: its own report line, no worsening, recorded by `--update` (`inherited` in the graph record)
+  without `--accept-regression`, and it may only fall. A baseline written before (no contract version, no hashes) in
+  the `.kg-ssot/gate/` folder is completed from the commit that last wrote it: the graphs as they were there give the
+  hashes, and the new table of published identities (`spec/kg-contract-identities.json`, generated from the
+  `kg-ssot-v*` tags and shipped with the kit) gives the contract version by the identity the baseline recorded, with
+  the vendored kit or the package. So whoever updates to v4.28 with the `.kg-ssot/gate/` folder and the git history
+  does not need `--accept-regression` for the v4.28 warnings on nodes unchanged since that commit; the command to accept
+  is only for the single file `--baseline X.json`, a shallow clone, a baseline that changed since its commit or is in
+  no commit, and an identity outside the table, and the gate says why on its own line. Only a code the baseline
+  never recorded is carried, and never more than the rise. A new graph, a new or changed node and a code outside the
+  table or already known to the baseline's version compare as before. The content of a file cited in `trace` is not in
+  the hash. `kg_ratchet.py`, which keeps aggregate counts, does not change. Decided after a Delphi with three adopter
+  sessions.
+- **Contract v4.28, SHOULD only: the date of the fact declared as absent.** A node can say `x_valid_from_status:
+  unknown` (the fact has a date that nobody knows) or `none` (the fact has no date: a rule, a definition, a policy),
+  judged only when present; another value warns as `form.enum.node.x_valid_from_status`. Three reader warnings, in both
+  readers: `integrity.web-evidence-without-valid-from` (an `evidence` with `impact` 4 or more and
+  `provenance.locality: web`, without `valid_from` and without the mark, which silences it on its node),
+  `integrity.valid-from-status-conflict` (the mark together with `valid_from`: the date is either known or not; it covers `none` as well as `unknown`, an extension of the sealed guard, because `none` with a date is also a contradiction) and
+  `integrity.valid-from-status-none-on-evidence`. `kg_gate.py --touched` now also fails a touched node that carries
+  the conflict, and both ratchets (the adopter's gate and `kg_ratchet.py`) count the nodes marked `unknown` as
+  `ratchet.valid-from-status-unknown`, per node in any granularity (the gate prints it on a `RATCHET` line, not as a
+  SHOULD warning), which cannot grow without `--accept-regression`, so `unknown` never becomes a
+  silent mute. A date of access never goes in `valid_from`. New suite group `latest/integrity/date/` and four cases in
+  `latest/form/profiles/`: the suite goes from 818 to 831 cases. Nothing that passed fails.
+- **Your gate's contract identity changes, and a new SHOULD code arrives.** The SHOULD schema changes, so the gate
+  prints the `· identity` notice on the first run after the update and passes, unless you run it with
+  `--strict-identity`; `kg_gate.py --update` records the new identity. A web `evidence` of `impact` 4 or more and no `valid_from` gets the
+  new code `integrity.web-evidence-without-valid-from` (in the core corpus measured on 2026-11-28: 674 nodes in 88
+  graphs). On a node unchanged since the baseline, with the `.kg-ssot/gate/` folder and the git history, it is
+  contract-carried debt: its own line in the report, no worsening, and no `--accept-regression`. Only on a new or
+  changed node, or in the four cases that still ask for it (the single file `--baseline X.json`, a shallow clone, a
+  baseline changed since its commit or in no commit, and an identity outside the table), it is new SHOULD debt that
+  fails the ratchet: write the date of the fact, or `x_valid_from_status: unknown` where the source gives none, or
+  accept the debt with the reason, `python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update --accept-regression
+  "contract v4.28: web evidence without the date of the fact, debt that already existed"`. A graph without such
+  evidence sees nothing new.
+- **Opt-in strict profile `strict-1` (gate only, the contract does not change).** `kg_gate.py --touched BASE --profile
+  strict-1` also charges, on the nodes touched since the common ancestor of BASE and HEAD, five SHOULD codes that the
+  reader already reports: `form.deprecated.node.provenance.method`, `yaml.unquoted-date`, `integrity.bare-decision`,
+  `integrity.untraced-decision` and `integrity.superseded-without-successor`. Untouched nodes keep their debt. An
+  unquoted date falls on the node whose subtree has it; one outside a node (meta, an edge) is not charged by the
+  profile, nor one written only in the stamp (verified_at or verified_against alone do not touch the node), and quoting a date does not touch the node. The profiles live in `spec/kg-strict-profiles.json`
+  (`kg-ssot.strict-profiles/1`, validated by `spec/strict-profiles.schema.json`): a published profile is frozen, and a
+  new rule goes only into a new profile, so a minor version never changes a profile someone turned on.
+  `spec/kg-contract-v4.strict-1.schema.json` is the part that an off-the-shelf JSON Schema validator can check on one
+  file (it refuses only the Portuguese alias of the `provenance.method` class); a warning is not a nonconformity. An unknown profile,
+  or `--profile` without `--touched`, is rc 2. Nothing that passed fails.
+- **The strict profile in the conformance suite, a full report, and a lock on frozen profiles.** A conformance case
+  may carry `profiles` (`{"strict-1": true}`): the file conforms to a profile when the codes the reader emits hold
+  none of the profile's codes and the profile's schema accepts it; `kg_conformance.py` compares that verdict too, and
+  a profile the map does not have is a broken suite (rc 2). The suite judges the whole file, and the gate charges only
+  nodes, so an unquoted date only in `meta` fails the suite's profile verdict and is not charged by the gate. Nine new cases in `latest/form/strict-1/`,
+  `latest/yaml/strict-1/`, and `latest/integrity/strict-1/`, all `valid: true`. `kg_gate.py --profile-report NAME`
+  is a mode that never fails: it lists, per graph and per code, the profile's debt on every node of the corpus, to run
+  at every tag and to size the debt before turning the profile on. Which graphs turned a profile on is not measured,
+  because the profile is turned on in the adopter's CI and not in the graph; that is left to a design decision. In
+  this repository, `spec/kg-strict-profiles.lock` holds, for each frozen profile, the sha256 of its codes and the path
+  and sha256 of its schema; the release hygiene fails when a frozen profile changes codes or schema, leaves the map,
+  unfreezes, or has a `frozen` that is not a boolean. A line of the lock that is in the newest `kg-ssot-v*` tag carrying
+  the file must stay the same (lines are only added), so editing the map and the lock in the same change fails too;
+  that anchor applies from the first release that ships the lock. Nothing that passed fails.
+- **Contract v4.27, SHOULD only: the conditional synonym of `x_term`.** A synonym takes `scope.level: condition` with
+  `scope.when`, a list that is not empty of conditions `{field, equals}` that must all hold (OR is two synonyms with the
+  same literal); the issuing body is the condition with the conventional name `issuer`. A `when` with another `level`
+  warns as `form.misplaced.node.x_term.labels.scope.when`, and the same `field` twice in one `when` as
+  `integrity.term-condition-field-duplicate`, in both readers. `kg_vocab.py lookup --when field=value` (repeatable) and
+  `when` in the MCP `kg_terms` give the context; without it a conditional synonym does not resolve, and the exports
+  keep it out of the plain SKOS labels and of the Ossie synonyms (`kg:conditionLabel` in SKOS-XL). A reader from before
+  v4.27 reads `condition` as an unknown level, which never resolves: it fails closed (it still applies a `when` under
+  `level: domain` everywhere, which is why that form warns). A `case` next to the `when` restricts too. The suite goes from 787 to 809
+  cases. Nothing that passed fails.
+- The reference reader's pinned dependencies move to PyYAML 6.0.4 (`tools/requirements.txt`, installed with
+  `--require-hashes`), which ships wheels with libyaml for Python 3.15. The conformance suite gives the same result
+  as with 6.0.3.
+- The manual tells whoever writes their own reader to list both `*.kg.yaml` and `*.kg.json` when walking a corpus
+  (chapter 7, Write a reader). A reader that lists only `*.kg.yaml` is blind to the graphs in the JSON profile.
+
+## [4.56.1] - 2026-11-22
+
+No contract change: the gate now measures the `.kg.json` graphs it used to skip.
+
+- **`kg_gate.py` measures the tracked `.kg.json` like the `.kg.yaml`** (a field report on 4.56.0). Up to 4.56.0 the
+  gate, with its baseline and with `--touched`, returned rc 0 without ever reading a `.kg.json`: the baseline did not
+  ask for its record and the output did not list it, while `kg_validate.py` measured the same file. A new graph in
+  `.kg.json` got in with no gate looking at it, and `kg_migrate.py format --to json` (4.56.0) encourages the format.
+  Now a `.kg.json` is read by the `kg_validate.py` reader under the contract's JSON profile and goes everywhere a
+  `.kg.yaml` goes: the corpus with the same default excludes (`*/fixtures/*`, `docs/materials/*`, the vendor) and
+  `--exclude`, the baseline (`--update` writes its record; a new one without a record is judged as a new `.kg.yaml`
+  is), `--granularity node`, `--touched` (a changed `.kg.json` is compared node by node, and its base is read under the
+  JSON profile too), the output, `--sources`, `--private-repos`, and `--rituals-overdue`. The external end of an
+  `external_edges` entry in a `.kg.json` is now checked by the gate as well (`integrity.dangling-external`). The
+  classification checks already read both formats. A tracked `.kg.json` that is not UTF-8 is broken input (rc 2),
+  as an unreadable `.kg.yaml` already was.
+- **If you already track `.kg.json` files, the ratchet sees new graphs on the first run after the update.** One that
+  passes MUST and carries no SHOULD debt passes, and `python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update` records
+  it. One that raises the SHOULD debt or fails MUST fails the run: fix it, or record it as inherited debt with the
+  reason, `python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update --accept-regression "the .kg.json graphs entered the
+  gate: debt that already existed"`. To keep a file out on purpose, use `--exclude GLOB`. A repository without
+  `.kg.json` sees nothing new.
+- "`external_edges` cannot be used in the JSON profile" (the same report): they can. The contract allows them in a
+  `.kg.json`, pointing to a `.kg.yaml` or to a `.kg.json` (the suite case
+  `latest/integrity/external-corpus/valid-corpus-json-to-json.kg.json`), and `kg_validate.py --corpus <root>` checks
+  the end. What was missing was the gate measuring the `.kg.json` that points.
+
+## [4.56.0] - 2026-11-21
+
+Contract v4.26, SHOULD only: nothing that passed fails, and no MUST verdict changes.
+
+- Contract v4.26: the canonical profile `x_processing_purpose`, in `meta` only and judged only when present and only
+  by its form: the purpose of processing of the data the graph holds, as a pointer to a vocabulary with a pinned
+  version. The contract carries no catalog of purposes; the meaning stays in the vocabulary, an external one such as
+  the DPV (Data Privacy Vocabulary) of the W3C, or your own. It is a list that is not empty of items `{ref, scheme,
+  release, label}`: `ref` is required, an `https://` IRI in a simple form (for an external vocabulary) or the
+  `<path>.kg.yaml#<id>` (or `.kg.json`) form of `externalRef` (for an `x_term` node of your own vocabulary in the same repository);
+  `scheme` is required, a slug as in `x_term.scheme`, with no dot, so it carries no version; `release` is the `https://`
+  IRI of the dated release of the vocabulary, required when `ref` is an IRI, because the release is what pins the
+  version; and `label` is optional text that is not empty, never personal data, since it goes to git. The item is
+  closed: another key without `x_` warns as `form.unknown-key`. Out of form it warns as `form.type`, `form.range`,
+  `form.required`, or `form.pattern` on `meta.x_processing_purpose` and its keys; on a node, as
+  `form.misplaced.node.x_processing_purpose`; on an edge it is a free `x_` key. The IRI form uses the explicit whitespace
+  class of v4.23, not `\s`, which differs between the Python and JavaScript regular expressions: U+FEFF anywhere in `ref`
+  or `release`, or a `label` made only of whitespace and U+FEFF, warns, and U+0085 passes, in both readers. Declared limits: only the form of a local `ref` is
+  judged (whether the file and the node exist is not checked), the IRI itself is not validated, a `label` of invisible
+  characters passes as text, and a repeated item does not warn. Both readers give the same verdict; the suite goes from
+  745 to 787 cases (`latest/form/purpose/`).
+- **Your gate's contract identity changes.** The SHOULD schema changes, so the gate prints the `· identity` notice on
+  the first run after the update and passes, unless you run it with `--strict-identity`; `kg_gate.py --update` records
+  the new identity. A graph that already carries an `x_processing_purpose` out of form, or on a node, sees new SHOULD
+  debt and fails the ratchet: fix the form, or accept it as baseline with the reason, `python3 -I -B
+  vendor/kg-ssot/tools/kg_gate.py --update --accept-regression "contract v4.26: the purpose of processing, debt that
+  already existed"`. A graph without the key sees nothing new.
+- `kg_migrate.py format --to json [--apply] [--json] [--root DIR] [--repo-name NAME] GRAPH...`: a graph moves from `.kg.yaml` to
+  `.kg.json`, and who cites it follows. The graph goes through the contract's parse, is written as JSON, and is read
+  back by the reader in the JSON profile; the document must come back equal. A value JSON cannot hold, a destination
+  that already exists, and a graph that git does not track or that has uncommitted changes refuse the graph; comments
+  do not go to JSON, and the plan counts them. Every string value of a tracked graph that starts with the old path
+  (alone, followed by `#`, or followed by `:` and a digit, also in the `<repo>:<path>` form) is rewritten by text,
+  occurrence by occurrence, so comments and quoting stay; a path in the middle of prose stays and is counted, and the
+  files outside the graphs that mention the path are listed for review by hand. The gate runs on every file touched,
+  before and after, with the corpus: no file may gain a MUST code or a SHOULD warning, and a citer that cannot be
+  rewritten refuses the graphs it cites. `plan` (the default) writes nothing; `--apply` is a transaction: it checks that
+  every write can happen, moves the graph with `git mv`, and undoes everything if a move or a write fails. rc 0 on a
+  plan or a clean apply, 1 when `apply` refused a graph, 2 on broken input (manual, chapter 5).
+- Fixed: relative links that a vendored copy of the release could not resolve, which an adopter's documentation
+  checker flagged in `vendor/kg-ssot`. The demo GIFs of the README live in `docs/demo/`, which only the public
+  repository carries, and now point to it by absolute URL; in the Brazilian Portuguese manual, the personal data anchor
+  of chapter 5 and the `SECURITY.md` link of chapter 6 now resolve.
+
+## [4.55.0] - 2026-11-18
+
+Contract v4.25, SHOULD only: nothing that passed fails, and no MUST verdict changes.
+
+- Contract v4.25: the canonical profile `x_ritual`, the agent ritual, on a `rule` or `policy` node, judged only when
+  present and only by its form, never by the clock. `purpose` (text that is not empty), `kind` (`deterministic` or
+  `judgment`), `autonomy` (`notify` or `act`), and `emits` (the CloudEvents `type` of each run, with a reverse-DNS
+  prefix) are required; `sources` and `delivery` (lists of `{channel, ref}` and `{channel, to}`, with `channel` a slug
+  and no list of values), `promote` (`on_failure`, `on_change`, or `every_run`), and `calendar` are optional. The
+  judged cadence is the node's own `reverify_every` or `reverify_on`, which `kg_validate.py --due` already reads: with
+  the profile, a node with neither warns as `form.required.node.x_ritual.cadence`, and a node without `owner` as
+  `form.required.node.owner`. `calendar` is `{rrule, dtstart, tz}`: the RFC 5545 RRULE value in a strict subset
+  (uppercase, `FREQ` first and once, the 14 names of the grammar, no part repeated, never `COUNT` with `UNTIL`, the
+  ranges, and the rules between parts of the RFC prose), with every rule warning as
+  `form.pattern.node.x_ritual.calendar.rrule`; `dtstart` in the basic RFC 5545 form, on the calendar; and `tz` in the
+  form of an IANA time zone name (the rule of the tz database's `theory.html`: parts of up to 14 characters separated
+  by `/`, none starting with `-`, never `.` or `..`, and never `Etc/Unknown`; the profile also asks each part to start
+  with a letter or `_`, as every name in the database does, which rules out an offset such as `+0300`, while `UTC-3`,
+  `GMT+3`, and `EST5` still pass by their form). The year `0000` warns in `dtstart` and `UNTIL`, as in every date of the
+  contract, a declared departure from the RFC grammar. `tz` with a UTC `dtstart` warns as `form.exclusive.node.x_ritual.calendar`, and a local `dtstart` without
+  `tz` as `form.required.node.x_ritual.calendar.tz`. Whether the zone exists in the database is not judged: it depends
+  on the machine. On another node type, the profile warns as `form.misplaced.node.x_ritual`. The patterns are generated
+  from a table of the grammar, with no lookahead and no new dependency. Both readers give the same verdict; the suite
+  goes from 621 to 745 cases (`latest/form/ritual/`, with the 53 distinct RRULE values of the RFC 5545 examples as a
+  valid case).
+- **Your gate's contract identity changes.** The SHOULD schema changes, so the gate prints the `· identity` notice on
+  the first run after the update and passes, unless you run it with `--strict-identity`; `kg_gate.py --update` records
+  the new identity. A graph that already carries an `x_ritual` out of form, or on a node that is not `rule` or
+  `policy`, sees new SHOULD debt and fails the ratchet: fix the form, or accept it as baseline with the reason,
+  `python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update --accept-regression "contract v4.25: the agent ritual, debt
+  that already existed"`. A graph without the key sees nothing new.
+- `kg-mcp --serve-ref REF`, only with `--backend git` and `--read-only`: the store serves exactly the tree of a ref of
+  the clone (`git ls-tree` and `git cat-file`), not its working tree, which the git store read until now (the tracked
+  names of `git ls-files`, with the text from the disk, uncommitted changes included). A branch (`refs/heads/NAME` or
+  `NAME`) is served while the `HEAD` of the clone descends from it (`git merge-base --is-ancestor`); a tag
+  (`refs/tags/NAME`) is served at the exact tree of `NAME^{commit}`; a pattern with one `*` (`refs/tags/hub-v*`) serves
+  the highest semver version, by the semver precedence, and a tag outside semver does not count. The ref is read again
+  when `HEAD`, `packed-refs`, a loose ref, or the signers file changes; a ref that no longer verifies closes reading,
+  as an invalid area policy does, and it reopens when the ref verifies again, without falling back to an earlier tag.
+  `kg_history` and `kg_get` with `ref` stop at the served commit. A ref that does not verify at startup is rc 2, even
+  with `--store-optional`; in the "behind a proxy" profile, the rule holds for every area, and each shared area of the
+  policy that exists must serve the ref at startup. Nothing is written in the clone.
+- `kg-mcp --verify-signers @FILE`, only with `--serve-ref` and required for a tag: the git `allowed_signers` file. The
+  tag must be annotated and carry a valid SSH signature (`git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=FILE
+  verify-tag`), with its own name in the `tag` header of the signed object; with a branch, the tip commit is checked
+  with `git verify-commit`. A missing or invalid signature does not start (rc 2) or closes reading. GPG and X.509 are
+  out of this version, and the file must stay outside `--root`.
+- `kg-mcp --secret-file @FILE`, exclusive with `--secret-env`: the shared secret read from a file with the rules of the
+  `@FILE` of `--area-policy-digest` (one line, blanks at both ends ignored, up to 4,096 bytes, UTF-8 BOM accepted,
+  UTF-16 refused with the hint to save it as UTF-8), read again when the file changes. A file that breaks while the
+  server runs closes it (401 for every request) until it is valid again. The value never shows in output or errors.
+- `kg-mcp --serve-state DIR`, required with a tag pattern: the version floor. The highest version already served is
+  kept outside the clone and outside `--root`, and a lower one is never served, also after a restart, so deleting the
+  highest tag on the remote (and fetching with `--prune-tags`) does not roll the readers back. A pre-release does not
+  count in a pattern.
+- The served mode is hardened: the `.git/config` of the clone cannot change the program that verifies the signature or
+  run code (the server fixes `gpg.ssh.program`, `gpg.minTrustLevel`, the GPG and X.509 programs, `core.fsmonitor`,
+  `core.hooksPath`, `core.pager`, `diff.external`, and more on the command line); `git replace` and grafts do not change
+  the content after the check (`GIT_NO_REPLACE_OBJECTS`, an empty graft file), and a clone with grafts, a shallow one,
+  or one that borrows objects from outside is refused; the signature checked is the block of the last `-----BEGIN`
+  line, which must be SSH. Each git has 30 seconds, and a failure to run closes only that answer, without being
+  recorded against the ref. Each request reads one snapshot of the ref.
+- The served mode fetches nothing and runs no command of the clone: git runs with `GIT_NO_LAZY_FETCH` and
+  `protocol.allow=never`, and a partial clone (`extensions.partialClone` or a promisor remote), a linked worktree
+  (`.git/commondir`), and a symbolic link in `.git` are refused, like grafts, a shallow clone, and outside alternates.
+  `git` and `ssh-keygen` are run by the absolute paths found at startup. The floor is written under a lock, keeping
+  the highest, and on the same precedence only the same tag (name and object) is served; a state directory or file
+  that the group or others can write is refused. Declared: the floor is trust on first use, and a branch has none.
+- The served mode needs a git that honors `GIT_NO_LAZY_FETCH` (2.45.1, or 2.39.4, 2.40.2, 2.41.1, 2.42.2, 2.43.4,
+  2.44.1), proved at startup in a temporary repository; every protocol git knows is fixed to `never` by name, since a
+  `protocol.<name>.allow` in the clone would win over `protocol.allow`; and the partial clone is refused at every
+  request, so a promisor put in an included file after startup closes reading.
+- Chapter 6, step 5: serving the signed hub tag as a systemd service, with `LoadCredential=` for the policy, its digest,
+  the secret, and the `allowed_signers` file, with `StateDirectory=` for the floor and a fetch without `--prune-tags`.
+- The rhythm report, `kg_validate.py --rituals WHEN [--runs FILE]... [--grace PT30M]`: outside the verdict, like
+  `--due`, it lists per `owner` each ritual (a node with `x_ritual`) with an open failure, never run, late (by the
+  cadence, or by the calendar), by event only, or on time, with the last run and the next one. `WHEN` is a date or an
+  RFC 3339 date-time. It reads the graph (`verified_at`, which has day precision, and the `evidence` runs with
+  `TRACES_TO` to the ritual) and, with `--runs`, the executor's run log: the CloudEvents of each run, with `type` equal
+  to `emits` and `subject` equal to `<meta.id>#<node id>`, and two extension attributes of KG-SSOT, `kgssotoutcome`
+  (`pass`, `fail`, or `error`) and `kgssotstarted` (the run covers the occurrence it started in). The log gives the
+  hour, so an hourly ritual is measured with it. With the calendar expanded, the calendar decides lateness (the cadence
+  counts calendar days and does not know the weekend); without it, the cadence does. The
+  calendar is expanded only with the new `rituals` extra (`python-dateutil`, `pip install "kg-ssot[rituals]"` or
+  `tools/requirements-rituals.txt` with hashes), and only after it passes the form of the SHOULD; without the extra,
+  the report says lateness is by the cadence only. The JSON is the new `kg-ssot.rituals/1` (`spec/rituals.schema.json`);
+  `kg-ssot.due/1` does not change.
+- `kg_gate.py --rituals-overdue [--as-of WHEN] [--runs FILE]... [--grace PT30M]`, off by default: fails (rc 1) when a
+  ritual is overdue. It reads the clock, so it stays out of the verdict and the baseline, and does not go with
+  `--update` or `--touched`; run it in a scheduled job.
+- The contract does not change with the report: `x_ritual` is still judged only by its form. The examples of a ritual
+  from Monday to Friday in chapters 3 and 8 now use `reverify_every: P3D`, the longest gap between two runs (Friday to
+  Monday), as chapter 3 defines it.
+
+## [4.54.0] - 2026-11-17
+
+Contract v4.24, SHOULD only: nothing that passed fails, and no MUST verdict changes. What changes for an
+adopter: the area policy of the `kg-mcp` and of `kg_gate.py --classification-floor`, where a policy with `levels` that
+leaves a shared area out of `ceilings` is now invalid. Give each shared area a ceiling before you update.
+
+- Contract v4.24: the canonical profile `x_downgrade`, in `meta` only and judged only when present and only by its
+  form: the trail of the level downgrades of the whole graph, a list that is not empty of entries with `from` and `to`
+  (levels), `reason`, `approved_by`, and `ref` (text that is not empty), and `date` (a calendar date). Out of form it
+  warns as `form.type`, `form.range`, `form.required`, or `form.pattern` on `meta.x_downgrade` and its keys; on a node,
+  as `form.misplaced.node.x_downgrade`. Both readers give the same verdict; the suite goes from 597 to 621 cases
+  (`latest/form/downgrade/`).
+- `kg_gate.py --classification-downgrade --area-policy FILE`, off by default, in both modes, with or without the floor
+  and the citation check: fails (rc 1) a drop of the level of a graph against the base without its trail. This is the
+  design chosen for the gap "The level is declared, not checked": lowering the label is an act with a reason, a second
+  person, and a reference. The base is that of `--touched` (against the git index) or, in the ratchet mode, `--base REF`
+  (the common ancestor of `REF` and `HEAD`, against the checkout). A changed graph is paired with the base by path, by
+  `meta.id`, and by the rename git detects with rewrites broken (`-B -M`, so a graph moved over an existing path counts); the
+  level at the base is the highest among the pairs. A graph deleted and recreated under another path and `meta.id`,
+  diluted below git's similarity, is not paired (declared, for the content detector). On a drop, the last entry of `meta.x_downgrade` must record it (`from` and `to` equal to
+  the two levels, the texts not empty, a calendar `date`) and be appended after the trail of the base, which stays as
+  it was, and its `approved_by` must not name, by e-mail or name and without case, the author or the committer of a
+  commit that changed the level since the base, nor the identity about to commit. An unknown level now
+  fails; an unknown level at the base counts as the highest. The output names the file and the levels, never the
+  reason, the approver, or the reference. Without a base, without `--area-policy`, with `--update`, `--base` with
+  `--touched`, and `--base` alone are broken input (rc 2). The gate does not authenticate the approver: the review of
+  the pull request, with branch protection and `CODEOWNERS`, is the lock (manual, chapter 6, step 7). What stays out: a
+  graph born with a low label, or copied to another repository, has no base to compare with (the gap "A level that
+  starts too low is not checked"); the content detector comes later.
+- **Your gate's contract identity changes.** The SHOULD schema changes, so the gate prints the `· identity` notice on
+  the first run after the update and passes, unless you run it with `--strict-identity`; `kg_gate.py --update` records
+  the new identity. A graph that already carries an `x_downgrade` out of form, or on a node, sees new SHOULD debt and
+  fails the ratchet: fix the form, or accept it as baseline with the reason, `python3 -I -B
+  vendor/kg-ssot/tools/kg_gate.py --update --accept-regression "contract v4.24: the downgrade trail, debt that already
+  existed"`. A graph without the key sees nothing new.
+
+- `kg_trace.py` (and so `kg_gate.py --sources` and `--classification-cites`, which use the same resolver): a trace or a
+  `provenance.source` is now read without the `<>` around it (the URI delimiter of RFC 3986, appendix C) and without the
+  `kg-node://` prefix of the contract's scheme, and the path stops at a `?` (a query), as it already stopped at `#` and
+  `:`. `<docs/a.md>` and `docs/a.md?plain=1` resolve, where before they were `not_path` and went unjudged, and
+  `kg-node://docs/a.kg.yaml#N` (also `kg-node:///…`) resolves, where before it was `absolute`; `<https://…>` is
+  `absolute`. **A tighter check:** the same forms naming a file that does not exist (`<docs/gone.md>`,
+  `docs/gone.md?x`) were `not_path` (rc 0) and are now `missing` (rc 1, `integrity.trace-target-missing`), and so are
+  `kg-node://docs/gone.md` and `kg-node:///docs/gone.md`, which were `absolute` (rc 0). The output
+  of `kg_trace.py check` on this repository and on the framework's corpus is byte for byte the same before and after.
+  A target that resolves only after normalizing (`docs//x`) is still not read.
+
+- `kg_gate.py --classification-cites --area-policy FILE`, off by default, with or without `--classification-floor`:
+  fails (rc 1) a graph that cites, in a structured field, a tracked graph of a higher level than its own, in the order
+  of the policy's `levels`. This is the design chosen for the gap "No redaction node by node": the node more sensitive
+  than its graph goes to a graph of its own, and the lower graph may not point at it. The fields read are both ends
+  of `external_edges`, `trace`, `provenance.source` and `provenance.locator` (text, list or map, any `scheme`) and the
+  `criterion` of `x_measured_under`; a value that mentions a graph is resolved by the resolver of `kg_trace.py` (one
+  source for both), and a citation that resolves in more than one place is judged by the highest level among them.
+  Free text is not read. Higher citing lower passes. The output names both files and levels, never the cited id. An unknown level at
+  either end and a citing graph that does not parse fail closed; a value with the form of a relative path that does
+  not resolve fails too (deny by default), and a value that is exactly the path of a graph in the git index resolves to
+  it (with an accent, a space, `+` or `@` too); every value read is also scanned for the path of each graph of the
+  index (from the root, the graph's folder and its parent, without case), with a path boundary (the rule of a secret
+  scanner), and each graph found is judged by its level, a citation of an old revision by the level of today. The scan
+  never lifts the fail-closed rule, except when the whole value, without the boundary punctuation at its ends, is
+  exactly a graph of the index (a path with a full stop). Prose that names no graph, a value that names only the citing
+  graph, every URL, an absolute path (a Windows one included) and a `private-cite:` marker are counted and not judged. With `--touched`, only a pair with a changed end, read from the index. `--area-policy`
+  now goes with either option, and an empty one is broken input (rc 2). Not with `--update`. Without the option
+  nothing changes. Chapter 5 documents it ("Citations between levels"), and chapter 6 gains the step "Separate the
+  sensitive node"; the gap becomes "No label by node, by design", with what stays out (a node labelled inside a lower
+  graph, free text, a citation to another repository). No contract change.
+
+- Area policy: with `levels`, every shared area has a ceiling (deny by default). The canonical area and each group
+  (and so every area a role reads) must be a key of `ceilings`; a policy that leaves one out is invalid, with
+  `ceilings: with levels, every shared area has a ceiling; without one: AREAS`, which names each area without one, in
+  alphabetical order. Before, such an area was not judged and served every level to everyone who read it, an unknown
+  level and a file that does not parse included. **Behavior change:** a policy that loaded in 4.53.0 can now be
+  refused. The `kg-mcp` does not start with it (rc 2, `--area-policy did not load`), one already running closes on the
+  next reload (no shared area is served until the file is fixed, and nobody writes if the last valid file had
+  `roles`), and `kg_gate.py --classification-floor` stops with `GATE BROKEN` (rc 2) before judging any graph. This
+  holds even if you use the policy only for the floor of the gate and never run the `kg-mcp`. What to do: give every
+  shared area a ceiling; for an area that should serve every level you know, use the last of `levels` (an unknown
+  level is then hidden there too). The `kg-mcp` also refuses, outside the reader, to serve a shared area without a
+  ceiling under a policy with `levels`. A policy without
+  `levels` (no classification) and the identity's own area are unchanged. The gap "An area without a ceiling serves
+  every level" leaves the list of chapter 6, and chapters 5 and 6 state the rule and the message.
+
+- Area policy pinned by digest: `--area-policy-digest sha256:HEX|@FILE`, new and optional in `kg_gate.py` (with
+  `--area-policy`) and in `kg_mcp.py` (with `--area-policy`), and `python3 -I tools/kg_policy.py digest FILE`, which
+  prints the digest of a policy (rc 0) or why it is invalid (rc 2). The digest is the SHA-256 of the canonical JSON of
+  the policy as the reader sees it: formatting, key order, the order and repetition of group members, of a role's
+  `read` and of a member's roles, and the case of an e-mail do not change it; the order of `levels`, a ceiling, a
+  member, a role, and the `default_level` do. Pin the same value, a literal or a committed file read with `@FILE`, at
+  both ends: a policy with another digest stops the gate with `GATE BROKEN` (rc 2) before it judges any graph, with no
+  digest in the message (a CI log can be public), keeps the `kg-mcp` from starting (rc 2), and, changed while the
+  server runs, closes reading like an invalid policy once the file's stamp changes. Both ends must run the same
+  release. With the package, the command is `python3 -m kg_ssot.kg_policy digest FILE`. A UTF-8 byte order mark in
+  the `@FILE` is accepted, and a UTF-16 file is refused with a hint. A
+  malformed value, and the option without `--area-policy`, are broken input (rc 2). Without the option nothing
+  changes. The gap "Nothing checks that the gate and the server read the same policy" leaves the list of chapter 6,
+  which now recommends pinning; whoever does not pass the option still has no check.
+
+- The manual gains an end-to-end guide to sensitivity classification, in chapter 6 ("Classify by sensitivity, end to
+  end"): choose the levels, mark `x_classification`, write one area policy with ceilings and roles, turn on
+  `kg_gate.py --classification-floor` in CI, and serve with `kg-mcp --area-policy` under the same file. It says what
+  the audit package does not do (`kg_audit.py` reads no level and no audience) and lists the gaps found against
+  this release, each marked as measured or stated: a level that is declared and never checked against the content, no
+  redaction node by node, free text that is not cut, no check that the gate and the server read the same policy or that
+  the floor sits above the ceiling, an excluded path that the floor does not judge, a graph that enters and leaves a
+  branch and stays in its history, the ceiling applied only in the behind-a-proxy profile, the own area without a
+  ceiling, the history that lists a more sensitive
+  version, and a role ceiling that another grant overrides. Chapter 5 no longer marks roles as unreleased: they shipped
+  in 4.50.0. No tool changes.
+
+- The end-to-end guide of chapter 6 closes the design of the classification with two new parts. "Who reads through
+  what" declares the rule: a reader who is not a developer reads only through the `kg-mcp` over HTTP behind an
+  authenticating proxy, with the identity set by the proxy from a verified e-mail, never by the client; the
+  command-line tools (`kg_query.py`, `kg_trace.py`, `kg_diff.py`, `kg_prov_export.py`), the audit package
+  (`kg_audit.py`), and the `kg-mcp` over stdio or with a single store are for developers only, out of reach of a
+  business role. A ceiling for those tools is a later improvement, pulled by demand. "Out of the first version" lists
+  three choices left out, each with what reopens it: a label per node (a repeated measurement that meets both
+  conditions registered before it), a deny per person and precedence between roles (the first adopter who needs it),
+  and the purpose of the processing under data protection law (an open question of its own, based on the retention the
+  contract already has, with the limit that the git history keeps every version). No tool changes.
+
+- `kg_vendor.py update --verify-attestation` now tells apart a Sigstore verifier that did not start from a release that
+  did not verify. When `gh attestation verify` fails with `no valid Sigstore verifiers could be initialized` or
+  `error creating Sigstore verifier` (it could not write its TUF cache, as in a sandbox with a read-only home), the
+  message says the check did not run, that this says nothing about the release, and to set `XDG_CACHE_HOME` to a
+  writable folder and run again. Still rc 2, and the vendor is untouched; any other failure keeps the old message.
+
+## [4.53.0] - 2026-11-16
+
+No contract change: no MUST or SHOULD verdict changes.
+
+- `kg_audit.py` fails closed on a graph that fails the MUST of the contract. Before, it built the package without
+  validating the graph and recognized evidence only through `SUPPORTS` or `TRACES_TO` edges: an edge whose `edge_type` is
+  outside the enum (`ANSWERS`, or a truncated `SUPPORT`) made the evidence vanish from the package, showed a false
+  `no-confirmed-evidence` gap, and exited with rc 0. Now it checks the graphs the package reads (those with
+  `x_questionnaire`, the answers `DEPENDS_ON` pulls, and the graphs with an edge touching them) with the reference reader,
+  external ends included when their graph was loaded; a graph with no relation to the package does not block it, and a graph that parses but fails the MUST is
+  broken input: rc 2, no package, and one line per graph on standard error with its codes. This changes documented
+  behavior: a confirmed piece of evidence whose `verified_at` is not a date used to come out as an
+  `evidence-unstamped` gap, and now stops the package, because that `verified_at` already fails the MUST. A graph that
+  does not parse still comes out in `unreadable` with rc 1. `kg_query.load` gains `keep_texts`, which keeps the text of
+  each graph it read.
+
+- The `gate` vendor profile now carries `tools/kg_vocab.py` (19 files): the house-codes check of an Onion-adopted
+  repository imports it, and an adopter that vendors only the `gate` profile hit exit 1 when it was missing. Its
+  dependencies (`kg_i18n`, `kg_query`, `kg_validate`) were already in the profile. No verdict changes.
+
+## [4.52.0] - 2026-11-15
+
+Contract v4.23, SHOULD only: nothing that passed fails, and no MUST verdict changes.
+
+- Contract v4.23: the disposal deadline of the whole graph, in `meta`, judged only when present and only by its form,
+  never by the date coming due. `x_dispose_by` is a calendar date (`YYYY-MM-DD`), named as an action because *retain*
+  means a minimum keep; `x_dispose_basis` is the basis, in text that is not empty; `x_hold` suspends the disposal, a map
+  with `reason` and `until`. Out of form they warn as `form.pattern`, `form.type`, or `form.required` in `meta`; on a
+  node, as `form.misplaced.node.<key>`, as `x_classification` does. The description of `provenance.method` gains the
+  subagent rule: what a subagent of the session did belongs to the author, with the class of the act, and `testimony` is
+  for an external party. Both readers give the same verdict; the suite goes from 570 to 597 cases.
+- `kg_validate.py --due` lists the disposal that came due (`dispose`), the one held by an `x_hold` in force
+  (`dispose_held`), and, in a graph with `x_dispose_by`, every node with `retain_for` as a conflict for the owner
+  (`dispose_conflict`), without computing which one prevails. The date opens the disposal procedure; no tool deletes
+  anything. A deadline that is not a date shows up in `dispose_malformed`, and an `x_hold` whose `until` cannot be read is
+  named on the entry (`hold_unreadable`). The lists show up only when they have something, so the `kg-ssot.due/1`
+  version does not change and the report of a graph without the profile is the same as before. A report that carries
+  the new lists does not validate against the 4.51 schema (its top level is closed): if you validate the report, bring
+  the new `spec/due.schema.json`. A `days_late` of 0 now reads `(on the date)`, not `(today)`.
+- `kg_gate.py --classification-floor LEVEL --area-policy FILE`, opt-in, in both modes: fails a measured graph (with
+  `--touched`, a changed graph) whose `meta.x_classification` is at the level or above, in the order of `levels` in the
+  kg-mcp policy file. It reads every tracked `.kg.yaml` and `.kg.json`, fixtures, `docs/materials/`, and the vendor
+  included; only an explicit `--exclude` leaves a path out, and an empty value is broken input. A graph without the key has the policy's `default_level`; an unknown level fails. A missing,
+  unreadable, or invalid policy, one without `levels`, and a level it does not have are broken input (rc 2).
+- `tools/kg_policy.py`: the pure reader of the kg-mcp area policy, which `kg_mcp.py` and the gate share; it enters the
+  `gate` profile. `kg_mcp.py` behaves the same.
+- Manual: the disposal procedure with an aggregate record, the limit of the git history, the pre-commit recipe with
+  `--touched`, and the limit that in CI the gate blocks the merge, not the entry of the data.
+
+## [4.51.0] - 2026-11-12
+
+Contract v4.22, SHOULD only: nothing that passed fails, and no MUST verdict changes. A public graph that cited a node of
+a private repository leaked the name and path of that repository, and sometimes a guessable content hash; on the first
+adopter, 202 nodes cite a private repository in `provenance.source`, `locator`, `trace`, `verified_against`, the detail
+of `method`, and the prose.
+
+- Contract v4.22: the `private-cite:<id>` marker. The private repository becomes `private-cite:` and a random id of at
+  least 128 bits, one per citation, in base64url of 22 to 43 characters. The resolution of the id to repository, commit,
+  and path lives in a table inside the private repository of whoever owns the citation, never in the graph.
+  `provenance.node_sha256` is left out (no salted opt-in in this version), and so is the real locator. The marker is
+  valid in `provenance.source`, `provenance.locator`, `trace`, `verified_against`, and the detail of `provenance.method`;
+  in prose, only the repository name is swapped for it. A `provenance.source` that starts with `private-cite:` and is out
+  of the form warns as `form.pattern.node.provenance.source`, with a hint of its own; the form is judged only there.
+  Both readers give the same verdict; the suite goes from 555 to 570 cases.
+- `kg_trace.py`: a `provenance.source` or `trace` that is the marker in form is a citation declared not checkable. It
+  is never read, never counted as missing, and never goes to the network; the JSON output counts it in `schemes.private_cite` and
+  `skipped.private_cite`, only when above 0, so an output without it still validates against the 4.50 schema. The
+  locator of a private source is not judged against the `trace`. `kg_trace.py private-cite-id` prints a new marker
+  (`secrets.token_urlsafe(16)`); the form does not prove randomness or uniqueness, so the id comes from it.
+  `kg_gate.py --sources` does not fail on it. A value that starts with `private-cite:` and is out of form is checked as
+  an ordinary source or trace and counts as missing. In a `trace`, and only there, the marker may carry the node
+  fragment (`private-cite:<id>#D_PLAN_1112`, from swapping only the repository name in `repo#D_PLAN_1112`), counted as
+  a private citation. After the `#` goes only the node id, in the form of an id of the contract; the path, the commit,
+  and the file name stay in the private table. A trace whose fragment carries `/`, `.`, `:`, `#`, `@`, or a space counts as missing, loudly. A commit hash alone or a bare word is a valid id and cannot be told apart, so the node id after the `#` is public: it must not name a private subject, file, path, or commit.
+- `kg_gate.py --private-repos FILE`, opt-in, in both modes: the graph does not know that a repository is private, so the
+  owner lists one pattern per line in a private file (a URL prefix, `owner/repo`, or `repo@`; `#` starts a comment only at
+  the beginning of a line, and a pattern with a space or a `#` inside is rc 2, by line number). Each text value and each
+  mapping key of the measured graphs (meta, every node field at any depth, the edges) that cites a pattern without the
+  marker fails (rc 1), after `%xx` decoding and NFC, named by graph, node, and field, never by the pattern or the value;
+  a key, node id, or graph path that contains a pattern is masked. A file that cannot be read or has no pattern is rc 2.
+  A pattern with an invisible format character (Unicode Cf) is rc 2 too. Not covered: fullwidth characters, zero-width
+  spaces, backslashes, a name broken across a folded block, double percent-encoding (`%xx` is decoded once), look-alike
+  characters, and a YAML comment in a graph that parses; not read: `.kg.json`, and by default the fixtures, `docs/materials/`, and the vendor. The rule is written in manual chapter 5 for other tools to port.
+- A bench of 24 mutants, one per rule, all killed, in both readers where the rule is the schema's.
+
 ## [4.50.0] - 2026-11-12
 
 No contract change (still v4.21), and no verdicts of the contract change. What changes for an adopter: the `kg-mcp`

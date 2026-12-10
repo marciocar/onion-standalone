@@ -31,7 +31,7 @@ São as regras que o gate mecânico do Onion aplica a **todo repo da rede**: o m
 lint roda no core e em cada adotante. **HARD** bloqueia o merge; **SOFT** avisa, mas não
 bloqueia o CI.
 
-**113 regras** no total — **99 HARD**, **53 SOFT**.
+**118 regras** no total — **104 HARD**, **58 SOFT**.
 
 ## Frontmatter & conformidade de artefato
 
@@ -47,6 +47,7 @@ Campos obrigatórios, válidos e bem-formados no frontmatter de agentes e comand
 | 23 | Frontmatter: category: em agentes (a metade 'model: em comandos' foi REVOGADA pela REGRA 71) | HARD | agente sem category: — o roteamento/inventário dependem dele. Até 2026-09-03 esta regra também EXIGIA |
 | 51 | Agentes branch-* documentam a distinção vs o par geral | SOFT | par de agentes com overlap invisível — dispatcher que roteia por description não escolhe |
 | 102 | Chave de frontmatter de agente pertence à allowlist (oficiais + as da casa) | HARD + SOFT | typo de chave de agente (`tool:` no lugar de `tools:`, `modle:`) que o Claude Code ignora em silêncio |
+| 122 | Cor de agente presente, na paleta do Claude Code e igual à da categoria | HARD + SOFT | agente com color: fora da paleta, placeholder, ausente ou trocado — o Claude Code ignora o valor em silêncio |
 
 ## Higiene de artefato
 
@@ -124,6 +125,9 @@ Toda superfície DERIVADA fica em sincronia com a fonte única — contagens, ma
 | 96 | Diretiva de contexto INJETADO não corta listagem em silêncio | HARD | a projeção que o harness injeta é lida pela sessão COMO SE FOSSE o conjunto — não há |
 | 108 | Pin do grafo de adoção concorda com o carimbo | HARD + SOFT | o grafo que o warm-up manda ler PRIMEIRO mentir sobre a versão do Onion instalada |
 | 110 | Índice da KB conta o que o disco tem | HARD + SOFT | o índice de docs/knowledge-base declarar uma contagem e listar outra, com arquivos fora dele |
+| 123 | Núcleo de princípios é projeção do grafo, teto 15 | HARD | o núcleo sempre carregado (.claude/rules/core-principles.md, sem paths:) editado à mão, divergente do grafo |
+| 124 | Projeção gerada não viaja no PR quando o escritor pós-merge está ligado | HARD + SOFT | PR que carrega projeção gerada no regime postmerge, que traz de volta o conflito e a espera de CI que o |
+| 126 | Mapa vivo do ciclo em sincronia com as fontes da máquina | HARD + SOFT | a página que explica o ciclo e o task manager (docs/onion/cycle-map.html) afirmando etapa, comando, recusa, |
 
 ## KG & proveniência
 
@@ -178,7 +182,7 @@ Mapa, console, agent-card e canais de membro em sincronia com o SSOT da rede.
 | 28 | Anúncio em staging para membro SEM canal de recepção | SOFT | anúncio a um membro sem canal de recepção — entrega no vazio |
 | 38 | Mapa da federação (docs/onion/federation-map.md) sincronizado com members.yaml | HARD | mapa da federação driftando de members.yaml |
 | 46 | Canal da federação: diretório de outbox tem membro correspondente | SOFT | anúncio órfão — diretório de outbox cujo nome não é id de membro nunca é servido pelo pull, e some em silêncio |
-| 66 | Registro da federação validado no gate (members.yaml) | HARD | membro quebrado entrando calado no ledger — o M2 da spec m3-federation-admin |
+| 66 | Registro da federação validado no gate (members.yaml) | HARD + SOFT | membro quebrado entrando calado no ledger — o M2 da spec m3-federation-admin |
 | 95 | Anúncio que afirma ZERO sobre classe verificável sem medição | HARD + SOFT | o ÚNICO documento que chega ANTES do merge desligar a ação do adotante com um zero em prosa |
 
 ## Projeção & privacidade
@@ -208,6 +212,7 @@ O trabalho PROPOSTO carrega rastro material de ter sido revisado — o gate cria
 | Nº | Regra | Severidade | O que previne |
 |---:|-------|:----------:|---------------|
 | 56 | PR aberto carrega RESÍDUO da passada adversarial | HARD | trabalho proposto sem revisão semântica — e sem forma de saber que não houve |
+| 125 | PR de maquinaria traz o carimbo do ciclo com recibos | HARD + SOFT | frente importante do core que chega ao PR sem ter passado pelo /engineer:cycle — o ciclo contornável |
 
 ## Integridade do próprio gate
 
@@ -238,3 +243,6 @@ legítima de objeto não é aviso. Toda lista contém `source`, então no core t
 | 117 | Ato de deploy tem assinatura no veto | source |
 | 119 | O diff não acrescenta nome de repo ou de clone de adotante não federado | source |
 | 121 | Grafo novo ou tocado não cita repositório não conferível por terceiro | source |
+| 124 | Projeção gerada não viaja no PR quando o escritor pós-merge está ligado | source |
+| 125 | PR de maquinaria traz o carimbo do ciclo com recibos | source |
+| 126 | Mapa vivo do ciclo em sincronia com as fontes da máquina | source |

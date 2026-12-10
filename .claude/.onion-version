@@ -1,8 +1,8 @@
 framework: onion-standalone
-source_commit: 7a5bd2ab7ddf
-source_commit_date: 2026-11-12
+source_commit: cd7dd0d54c94
+source_commit_date: 2026-12-10
 role: standalone
 adopted_from: onion-standalone
 kind: door
-materialized_at: 2026-11-12
-release: 2.2.0
+materialized_at: 2026-12-10
+release: 2.3.0

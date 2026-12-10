@@ -1,4 +1,4 @@
-<!-- translation-of: docs/manual/03-format.md sha256:875b13aa9924e6da -->
+<!-- translation-of: docs/manual/03-format.md sha256:67bc4d639df4e52a -->
 # 3. Referência do formato
 
 [English](../03-format.md) | **Português (Brasil)**
@@ -76,6 +76,8 @@ No topo, no `meta`, no nó, na aresta e na aresta externa, qualquer outra chave 
 
 ## Nó
 
+Um grafo mínimo e válido por `node_type` está em `spec/examples/<node_type>.kg.yaml`, na release completa do kg-ssot e no repositório (o perfil `gate` do vendor não os traz).
+
 | Chave | Tipo | Regra |
 |---|---|---|
 | `id` | texto | obr. `^[A-Za-z][A-Za-z0-9_]*$`, único no arquivo |
@@ -94,7 +96,8 @@ No topo, no `meta`, no nó, na aresta e na aresta externa, qualquer outra chave 
 | `reverify_on` | texto | opcional, desde o v4.8: o gatilho por evento ("a cada mudança de configuração", "a cada admissão") |
 | `retain_for` | duração | opcional, desde o v4.8: por quanto tempo a evidência tem de ser guardada, no mesmo formato de duração |
 | `valid_from` | data parcial | `AAAA`, `AAAA-MM` ou `AAAA-MM-DD` |
-| `source_tier` | inteiro | 1 a 10 |
+| `x_valid_from_status` | texto | opcional, desde o v4.28 (SHOULD): a data do fato declarada como ausente, `unknown` (o fato tem data, que ninguém sabe) ou `none` (o fato não tem data: regra, definição, política). Nunca ponha no `valid_from` a data em que você leu a fonte: escreva `unknown`. Junto com `valid_from` alerta como `integrity.valid-from-status-conflict`, que o `kg_gate.py --touched` reprova no nó tocado; `none` numa `evidence` alerta |
+| `source_tier` | inteiro | 1 a 10: a força da fonte, e 10 é a mais forte; 3 ou menos é fraca. Um erro comum é ler tier 1 como «fonte primária»: a tabela oficial de um fornecedor tem tier alto (9 ou 10), nunca 1 |
 | `source_kind` | texto | |
 | `owner` | texto | o papel que responde pelo nó (`cto`, `engenharia`), e não o nome de uma pessoa: a pessoa muda, o papel fica |
 | `drive_kind` · `evidence_class` | texto | |
@@ -109,11 +112,32 @@ No topo, no `meta`, no nó, na aresta e na aresta externa, qualquer outra chave 
 |---|---|---|
 | `source` | texto | obr. Não vazio e não marcador (`unknown`, `n/a`, `tbd`, `?`...) |
 | `locator` | texto | obr. Não vazio |
-| `method` | texto | obr. Não vazio. SHOULD: `<classe>: <detalhe>`, com a classe entre `measurement`, `reading`, `judges`, `derived` e `testimony` (desde o v4.21, os apelidos em português, `medição`, `leitura`, `juízes`, `derivado`, `testemunho`, seguem passando e alertam como `form.deprecated.node.provenance.method`; saem no v5, nunca antes de 2027-03-31, e só quando a medida no primeiro adotante e no repositório de curadoria dele der zero. O valor que já falha a forma alerta só como `form.pattern.node.provenance.method`) |
+| `method` | texto | obr. Não vazio. SHOULD: `<classe>: <detalhe>`, com a classe entre `measurement`, `reading`, `judges`, `derived` e `testimony` (desde o v4.21, os apelidos em português, `medição`, `leitura`, `juízes`, `derivado`, `testemunho`, seguem passando e alertam como `form.deprecated.node.provenance.method`; seguem aviso no v4, porque não há v5 prevista (decisão de 2026-11-28), e o perfil opcional `strict-1` os reprova no nó tocado. O valor que já falha a forma alerta só como `form.pattern.node.provenance.method`). Desde o v4.23, a regra do subagente: o que um subagente da sessão que escreve o grafo fez é do autor, com a classe do ato (`measurement` se mediu, `reading` se leu, `judges` se julgou com juízes, `derived` se derivou), e `testimony` fica para o relato de parte externa (uma pessoa, outra sessão, um adotante); veja *Quem fez: a regra do subagente* abaixo |
 | `locality` | enum | opcional. `repo` `web` `host` `pessoa` `privado`; fora do enum alerta. Descreve onde está a cópia que você leu, não a classificação do documento |
 | `x_*` | qualquer | outra chave alerta, não reprova |
 
 `provenance: null` reprova. Ou o objeto vem inteiro, ou não vem.
+
+### Quem fez: a regra do subagente (v4.23)
+
+A classe do `method` diz como o autor do grafo chegou ao que o nó afirma. A sessão que escreve um grafo muitas vezes
+passa parte do trabalho a subagentes (um worker que lê uma fonte, um script que mede). O ato deles é o ato do autor:
+o nó leva a classe do que foi feito, não `testimony`. O `testimony` fica para o relato de parte externa, alguém fora
+da sessão que escreve o grafo: uma pessoa, outra sessão, um adotante. É gramática, não regra nova: nenhum veredito
+muda.
+
+```yaml
+# um subagente desta sessão leu a norma e citou o artigo: o ato é leitura
+provenance:
+  source: "https://example.org/norma-2024.html"
+  locator: "art. 12, § 3º"
+  method: "reading: um subagente da sessão leu o artigo e o citou"
+# o dono da política disse numa reunião: é parte externa
+provenance:
+  source: "dono de compliance, reunião de revisão de 2026-11-14"
+  locator: "ata, item 4"
+  method: "testimony: dito pelo dono de compliance"
+```
 
 ## Aresta
 
@@ -159,9 +183,16 @@ livre, e qualquer outra chave alerta. Os valores de enum são códigos, em ingl�
 | `x_severity` | nó | `critical` · `high` · `medium` · `low` · `info` |
 | `x_criterion` | nó | uma versão de um critério pré-registrado (v4.12) |
 | `x_measured_under` | nó | as versões de critério sob as quais um resultado foi medido (v4.12) |
+| `x_measurement` | nó | uma medida como fato datado que um refutador refaz: métrica, janela, fonte, amostra de falsos positivos e quem pode contestá-la (v4.31) |
+| `x_decision` | nó | uma decisão do ledger, num nó `decision`: quem decidiu, o fio de onde veio, as opções descartadas e o tema (v4.32) |
+| `x_verification` | nó | a conferência de uma entrega por um caminho independente, num nó `evidence`: o método, o outro caminho, a verdade externa, a diferença achada e o verdict (v4.33) |
 | `x_confidence` | aresta | a certeza da ligação, de 0 a 1 |
 | `x_provisional` | aresta | `true` quando a ligação ainda espera conferência |
 | `x_classification` | meta | o nível de sensibilidade do grafo inteiro, um nível do esquema próprio da organização (v4.20) |
+| `x_dispose_by` · `x_dispose_basis` · `x_hold` | meta | o prazo de expurgo do grafo inteiro, a base dele e a suspensão (v4.23) |
+| `x_downgrade` | meta | a trilha dos rebaixamentos de nível do grafo inteiro: de, para, motivo, aprovador, referência e data (v4.24) |
+| `x_ritual` | nó (`rule`, `policy`) | um ritual do agente: uma obrigação recorrente que um executor cumpre e confere, com o calendário (v4.25) |
+| `x_processing_purpose` | meta | a finalidade do tratamento do dado que o grafo guarda, como ponteiro para um vocabulário com versão fixada (v4.26) |
 
 ### `x_term`
 
@@ -188,7 +219,7 @@ data em que foi conferido e quando conferir de novo.
 | `version` | texto | a versão do documento (ou o hash dele, quando o documento não tem versão) |
 | `verified_at` | *data* | quando o sinônimo foi conferido contra a fonte |
 | `reverify_every` | duração | a cadência; pede `verified_at`, e o `--due` lista o sinônimo quando vence |
-| `scope` | mapa | `level`: `domain` (vale no domínio inteiro) ou `case` (vale só num caso, nomeado em `case`); `jurisdiction`, opcional (`BR`, `BR-SP`) |
+| `scope` | mapa | `level`: `domain` (vale no domínio inteiro), `case` (vale só num caso, nomeado em `case`) ou `condition` (vale só onde todas as condições de `when` valem, v4.27); `jurisdiction`, opcional (`BR`, `BR-SP`) |
 | `retired` | booleano | `true` para o nome antigo: o sinônimo aposentado ainda resolve, marcado como aposentado. O `kg_vocab.py` lê um valor que não é booleano como aposentado, e um `status` diferente de `current` também |
 | `lang` | texto | quando difere da do termo |
 
@@ -245,6 +276,49 @@ O exemplo inteiro, tirado do dicionário de dados aberto da CMED/ANVISA, está e
 Um termo em vigor é `confirmed`, com a `provenance` da fonte de onde foi adotado, como qualquer outro fato. Deixe-o
 `open` só enquanto a definição ainda está em negociação: o `kg_vocab.py` resolve um termo aberto do mesmo jeito, mas a
 fila de nós abertos (`kg_query --open`) listaria uma definição assentada como trabalho pendente.
+
+**O sinônimo que só vale sob uma condição (v4.27, SHOULD).** Alguns sinônimos só estão certos quando outro campo do
+dado diz algo: `desp.` quer dizer `Despacho` num documento cujo tipo é despacho, e em nenhum outro. Dê ao sinônimo
+`scope.level: condition` e um `when`, uma lista não vazia de condições `{field, equals}`, que têm de valer todas (E).
+`field` é o nome de um campo do seu dado, na forma das chaves do contrato (`tipo_doc`, `CO_EAN`); `equals` é texto não
+vazio, comparado exato, sem a normalização dos literais; por isso, ponha aspas num número (`equals: "26"`; sem aspas,
+ele é número no YAML e alerta como `form.type`). Para o OU, escreva dois sinônimos com o mesmo literal, um por
+condição. Nenhum padrão lido para este perfil põe condição estruturada num rótulo: é extensão do KG-SSOT, na forma do
+conjunto `dependsOn` de um ConceptMap do FHIR.
+
+O **órgão emissor** é uma condição de nome convencionado, `{field: issuer, equals: <órgão>}`, e não uma chave própria:
+o jargão de um órgão só resolve nos documentos que ele emitiu. O nível hierárquico do órgão fica no seu próprio
+vocabulário de órgãos (o `equals` pode ser o `pref` de um nó `x_term` de outro esquema).
+
+```yaml
+    x_term:
+      pref: "Despacho"
+      labels:
+        - literal: "desp."
+          kind: alt
+          source: "a tabela de sinônimos do caso"
+          scope:
+            level: condition
+            when:
+              - {field: tipo_doc, equals: despacho}
+        - literal: "ato"
+          kind: alt
+          source: "a tabela de sinônimos do caso"
+          scope:
+            level: condition
+            when:
+              - {field: issuer, equals: "Secretaria Municipal de Saúde"}
+              - {field: tipo_doc, equals: portaria}
+```
+
+O `kg_vocab.py lookup` resolve um sinônimo condicional só com o contexto que torna todas as condições verdadeiras,
+dado por `--when campo=valor` (repetível); sem ele, o sinônimo não resolve. Um `when` com `level` `domain` ou `case`
+alerta como `form.misplaced.node.x_term.labels.scope.when`, e o leitor trata o sinônimo como condicional: um `when`
+acrescentado sem trocar o `level` nunca vale no domínio inteiro. Um `case` ao lado do `when` também restringe: o
+sinônimo pede aquele `--case` e todas as condições. O mesmo `field` duas vezes num `when` alerta como
+`integrity.term-condition-field-duplicate`. Um leitor anterior ao v4.27 lê `condition` como level desconhecido, que
+nunca resolve, e assim falha fechado; ele ainda aplica em todo lugar um `when` escrito sob `level: domain`, e por isso
+essa forma alerta. A recusa (o termo que se sabe fora do vocabulário) ainda não faz parte do perfil.
 
 ### `x_mirror`, `x_doc_cycle` e `x_questionnaire`
 
@@ -318,6 +392,195 @@ dia em UTC, e a distância de até um dia também não diz a ordem. Só o mesmo 
 emenda): rodadas são rótulos, não uma ordem. A data num dia que não existe (30 de fevereiro) não é comparada. O `sha256` contra o texto ou o arquivo, e a citação de outro
 grafo, são conferidos pelo `kg_criterion.py` (capítulo 5).
 
+### `x_measurement` (v4.31)
+
+A medida que só um agente relata é uma afirmação sobre uma rodada que ninguém mais vê. O `x_measurement` a torna um
+fato datado que um refutador refaz: o que foi medido, em que janela, rodando o quê, quantos falsos positivos uma
+amostra achou e que papel pode contestá-la. A regra sob a qual se mediu não muda: é o `x_measured_under` do mesmo nó,
+que cita a versão do `x_criterion` (v4.12).
+
+| Chave | Regra |
+|---|---|
+| `metric` | obr. Um mapa: `name` (obr., texto não vazio), `unit` (texto não vazio) |
+| `window` | obr. Um mapa: `from` e `to` (os dois obr.), cada um uma data ou uma data-hora RFC 3339 com fuso, a forma do `x_criterion.registered_at` |
+| `source` | obr. Texto não vazio: o comando ou o arquivo que o refutador roda de novo |
+| `fp_sample` | Um mapa: `n` (inteiro de 1 em diante), `false_positives` (inteiro de 0 em diante) e `method` (texto não vazio), os três obrigatórios quando a amostra está lá |
+| `contestable_by` | obr. Texto não vazio: o papel que pode contestar a medida, nunca uma pessoa |
+
+```yaml
+  - id: E_GATE_ADHERENCE_1130
+    node_type: evidence
+    plane: DEV
+    status: confirmed
+    impact: 3
+    confidence: 0.8
+    label: "92% das PRs de novembro rodaram o gate antes do merge."
+    provenance:
+      source: "ops/measure-adherence.sh"
+      locator: "receipt:core/session-1204/adherence.json"
+      method: "measurement: o script de aderência sobre as PRs de novembro"
+      scheme: receipt
+    x_measured_under:
+      measured_at: "2026-12-01"
+      criteria:
+        - criterion: C_ADHERENCE_V1
+          sha256: "7fb806ea1c06b6816ad43681d179143472b3c2a48b69f422c05b08339b48305a"
+    x_measurement:
+      metric: {name: "PRs que rodaram o gate antes do merge", unit: "fração das PRs"}
+      window: {from: "2026-11-01", to: "2026-11-30"}
+      source: "bash ops/measure-adherence.sh --from 2026-11-01 --to 2026-11-30"
+      fp_sample: {n: 20, false_positives: 1, method: "leitura cega de 20 PRs sorteadas"}
+      contestable_by: "refutador da esteira"
+```
+
+Fora da forma, uma chave alerta como `form.<tipo>.node.x_measurement.<campo>`, como nos outros perfis do nó; no
+`meta`, o `x_measurement` não é julgado, como o `x_criterion` e o `x_measured_under`. O leitor traz três avisos:
+`integrity.measurement-without-rule` (sem `x_measured_under` com ao menos um critério: a medida sem regra citada),
+`integrity.measurement-window-inverted` (`window.from` depois de `window.to`) e
+`integrity.measurement-fp-exceeds-sample` (mais falsos positivos que itens na amostra). A janela se compara como as
+datas do critério acima: duas data-horas como instantes em UTC, duas datas pelo dia escrito (o mesmo dia é uma janela
+de um dia, não uma invertida), e com uma só data, de fuso desconhecido, a distância de até um dia é dúvida, e a dúvida
+não é acusada. O dia que não existe não é comparado. A regra para a qual a citação aponta é conferida pelos avisos do
+critério; este só pede que a citação exista.
+
+### `x_decision` (v4.32)
+
+Um ledger de decisões registra cada decisão do dia como nó datado, num grafo por mês por repositório. O que quebra um
+ledger é a regra que muda três vezes em três dias sem nada no grafo dizer que decisão substituiu qual. O `x_decision`
+dá a cada decisão um `theme` estável, para o leitor ver duas decisões fechadas sobre a mesma regra, e diz quem decidiu,
+de onde veio e o que ficou de fora. Mora num nó `decision`.
+
+| Chave | Regra |
+|---|---|
+| `decided_by` | obr. Texto não vazio: o papel ou a pessoa com autoridade para decidir |
+| `source_url` | obr. Texto não vazio: o fio de onde a decisão veio (o link da conversa, o PR, a ata). A forma de URL não é julgada |
+| `rejected` | obr. Lista de textos não vazios, uma opção descartada por item. Pode ser vazia |
+| `theme` | obr. Um slug (letras minúsculas, dígitos e hífen, como o `meta.slug`): o nome estável da regra que as decisões do ledger mudam com o tempo |
+
+No texto que não pode ser vazio, só espaço, inclusive o Unicode, conta como vazio, como no v4.23.
+
+```yaml
+  - id: D_AUTH_TOKEN_TTL_1202
+    node_type: decision
+    plane: DEV
+    status: done
+    impact: 3
+    confidence: 0.8
+    verified_at: "2026-12-02"
+    label: "O token de acesso da acme-pipeline expira em 15 minutos."
+    narrative: "Decidida na conversa do dia, depois da revisão do vazamento de token."
+    provenance:
+      source: "https://chat.example.com/acme-pipeline/threads/1202"
+      locator: "a mensagem que fechou a decisão"
+      method: "testimony: o tech lead decidiu na conversa"
+    x_decision:
+      decided_by: "tech lead da acme-pipeline"
+      source_url: "https://chat.example.com/acme-pipeline/threads/1202"
+      rejected:
+        - "manter o token de 1 hora"
+        - "token sem expiração"
+      theme: auth-token-ttl
+```
+
+Não há campo para o que a decisão substitui: a substituição é a aresta `nova SUPERSEDES antiga`, e a decisão antiga
+vai a `superseded`. Fora da forma, uma chave alerta como `form.<tipo>.node.x_decision.<campo>` (o item da lista como
+`form.<tipo>.node.x_decision.rejected.item`), e outra chave sem `x_` dentro do perfil como `form.unknown-key`. Num nó
+que não é `decision`, o `x_decision` alerta como `form.misplaced.node.x_decision`, como o `x_ritual` (v4.25); no
+`meta`, não é julgado, como os outros perfis do nó.
+
+O leitor traz um aviso, `integrity.decision-theme-without-supersedes`: dois nós `decision` com status `done` no mesmo
+grafo têm o mesmo `theme` (comparado exato, e só o theme na forma de slug) e nenhum caminho de arestas `SUPERSEDES`
+liga um ao outro, num sentido ou no outro. O caminho conta só a lista `edges` e é transitivo: `A SUPERSEDES B` e `B
+SUPERSEDES C` cobrem o par A e C. Duas arestas que chegam ao mesmo nó (`B SUPERSEDES A` e `C SUPERSEDES A`) não cobrem
+B e C: as duas trocaram A, e nenhuma trocou a outra. A decisão `superseded` ou `refuted`, e a que não está `done`, fica
+de fora. Um aviso por par, no nó mais novo: o de `verified_at` posterior quando a ordem é certa (a regra de fuso das
+datas do critério, acima), e, sem isso, o declarado depois em `nodes`. Três decisões fechadas do mesmo tema sem aresta
+dão três pares e três avisos. Limites declarados: a aresta das `external_edges` não conta, e o leitor lê um arquivo só,
+então o mesmo tema nos grafos de dois meses não é comparado.
+
+### `x_verification` (v4.33)
+
+Um número derivado de uma consulta sobre um conjunto de dados pode estar errado de um jeito que só outro caminho
+mostra: um item que ficou de fora, uma duplicata entre tenants, o período errado. O `x_verification` registra a
+conferência de uma entrega por um caminho independente, como nó, para o grafo mostrar qual conferência rodou, contra o
+que se reconciliou e o que ela achou. Vai num nó `evidence`: a conferência é um fato observado por outro caminho. A
+entrega que ela confere é outro nó (em geral uma `claim`), ligado por uma aresta que sai da verificação.
+
+| Chave | Regra |
+|---|---|
+| `method` | obr. Texto não vazio: como a conferência foi feita |
+| `independent_path` | obr. Texto não vazio: o outro caminho, como outra consulta, outra fonte ou um verificador de contexto limpo, que recebe só a pergunta e o acesso, nunca a resposta que confere |
+| `verdict` | obr. `confirmed`, `diverged` ou `unverifiable` |
+| `external_truth` | Texto não vazio: contra o que a entrega foi reconciliada, como a fatura, o relatório do sistema de origem, um total conhecido ou uma amostra conferida à mão. Ausente quando não há |
+| `divergence` | Texto não vazio: a diferença achada entre a entrega e o caminho independente, com o número e a unidade dentro do texto. Obrigatória quando o verdict é `diverged` |
+
+Em texto que não pode ser vazio, só espaço, inclusive o Unicode, conta como vazio, como no v4.23. `external_truth` com
+o verdict `unverifiable` alerta como `form.exclusive.node.x_verification`: com a verdade externa à mão, a conferência
+dá `confirmed` ou `diverged`, e o que impediu a comparação vai na `narrative`.
+
+A aresta vai da verificação para a entrega, com os tipos que o contrato já tem: `SUPPORTS` quando o verdict é
+`confirmed`, `REFUTES` quando é `diverged` e `TRACES_TO` quando é `unverifiable`. Não há campo para a entrega. A
+correção posterior é a entrega nova com `SUPERSEDES` para a errada, que vai a `superseded`; até lá, quando a entrega
+está no mesmo grafo, a `REFUTES` mantém o `integrity.refutes-unreconciled` nela. Com a entrega em outro grafo (a
+`REFUTES` nas `external_edges`), nada cobra a correção: o grafo da verificação não vê uma `SUPERSEDES` no outro grafo,
+como acontece com qualquer `REFUTES` externa. O exemplo mostra a cadeia inteira, num grafo só:
+
+```yaml
+  - id: C_MESSAGING_COST_1204
+    node_type: claim
+    plane: DEV
+    status: superseded
+    impact: 3
+    confidence: 0.8
+    label: "O custo mensal de mensageria da acme-pipeline em novembro é 4.200 unidades."
+  - id: C_MESSAGING_COST_1205
+    node_type: claim
+    plane: DEV
+    status: open
+    impact: 3
+    confidence: 0.8
+    label: "O custo mensal de mensageria da acme-pipeline em novembro é 7.100 unidades, com o item que faltava."
+  - id: E_COST_CHECK_1204
+    node_type: evidence
+    plane: DEV
+    status: confirmed
+    impact: 3
+    confidence: 0.8
+    label: "A conferência independente do custo de mensageria de novembro."
+    provenance:
+      source: "relatorios/custo-2026-11.csv"
+      locator: "a linha do total"
+      method: "measurement: a consulta do verificador de contexto limpo"
+    x_verification:
+      method: "outra consulta ao mesmo banco, escrita só a partir da pergunta"
+      independent_path: "um verificador de contexto limpo, que recebeu só a pergunta e o acesso de leitura"
+      external_truth: "a fatura de novembro do fornecedor"
+      divergence: "o total diverge em 2.900 unidades: o maior item de custo ficou de fora"
+      verdict: diverged
+edges:
+  - from: E_COST_CHECK_1204
+    to: C_MESSAGING_COST_1204
+    edge_type: REFUTES
+  - from: C_MESSAGING_COST_1205
+    to: C_MESSAGING_COST_1204
+    edge_type: SUPERSEDES
+```
+
+Fora da forma, uma chave alerta como `form.<tipo>.node.x_verification.<campo>`, e outra chave sem `x_` dentro do perfil
+como `form.unknown-key`. Num nó que não é `evidence`, o `x_verification` alerta como
+`form.misplaced.node.x_verification`, como o `x_decision` (v4.32); no `meta`, não é julgado.
+
+O leitor traz dois avisos, numa `evidence` viva (nem `superseded` nem `refuted`) com `x_verification`, contando as
+arestas que saem dela em `edges` e nas `external_edges` (o alvo não é procurado: a entrega em outro grafo conta):
+`integrity.verification-without-delivery`, quando nenhuma `SUPPORTS`, `REFUTES` ou `TRACES_TO` sai dela, e
+`integrity.verification-verdict-edge-mismatch`, quando a aresta contradiz o verdict (`confirmed` com uma `REFUTES`,
+`diverged` sem `REFUTES` ou com uma `SUPPORTS`, `unverifiable` com uma `SUPPORTS` ou uma `REFUTES`). Uma `TRACES_TO` a
+mais, para a regra ou para uma medida, não contradiz. Um aviso por nó.
+
+A verificação de uma medida (`x_measurement`, v4.31) é o mesmo nó, com a aresta para o nó da medida: o refutador nomeado
+no `contestable_by` roda o `source` de novo e registra o resultado como uma `evidence` com `x_verification` que
+`SUPPORTS` ou `REFUTES` a medida. A regra sob a qual a medida foi feita segue no `x_measured_under` dela.
+
 ### `x_classification` (v4.20)
 
 `meta.x_classification` marca o quanto o grafo inteiro é sensível: um nível, escrito como slug (letras minúsculas,
@@ -343,6 +606,247 @@ versão antiga ainda o guarda.
 Como exemplo de mapeamento, não como padrão: o TLP 2.0 da FIRST nomeia audiências (`clear`, `green`, `amber`,
 `amber-strict`, `red`) para a troca entre organizações, e declara que não é um esquema formal de classificação. A
 organização que o usa escreve esses nomes como os seus `levels`, nessa ordem.
+
+### `x_dispose_by`, `x_dispose_basis` e `x_hold` (v4.23)
+
+O prazo de expurgo do grafo inteiro. `x_dispose_by` é a data do calendário, `AAAA-MM-DD` e entre aspas, até a qual o
+grafo deve ser descartado: um teto máximo, com nome de ação, porque *retain* quer dizer guarda mínima (como no
+`retain_for` do nó). `x_dispose_basis` é a base do prazo, num texto não vazio: a lei, o contrato ou a decisão. `x_hold`
+suspende o descarte: um mapa com `reason` (um texto não vazio) e `until` (a data em que a suspensão caduca, porque uma
+suspensão sem fim é um prazo que nunca chega). Outra chave dentro do `x_hold` é livre.
+
+```yaml
+meta:
+  id: client-onboarding-2026
+  x_classification: confidential
+  x_dispose_by: "2031-12-31"
+  x_dispose_basis: "contrato de serviço, cláusula 9: apagar os dados do cliente cinco anos depois do fim"
+  x_hold:
+    reason: "pedido de preservação no processo 123"
+    until: "2032-06-30"
+```
+
+O contrato julga só a forma, e só quando a chave está presente: a data fora de `AAAA-MM-DD` ou fora do calendário
+alerta como `form.pattern.meta.x_dispose_by`, um número como `form.type.meta.x_dispose_by`, a base vazia (ou só de espaço, inclusive o espaço Unicode,
+como o NBSP e o ideográfico) como `form.pattern.meta.x_dispose_basis` e a suspensão sem `until` como `form.required.meta.x_hold.until`. Cada chave é
+julgada sozinha. A data já passada vale. O vencimento nunca entra no veredito, para o mesmo commit não passar num dia e
+reprovar no outro: quem o lista é o `kg_validate.py --due` (capítulo 5). A unidade é o grafo: no nó, as três chaves
+alertam como `form.misplaced.node.<chave>`, como o `x_classification`. O nó que tem de sair antes do resto vai para um
+grafo próprio.
+
+Com `x_dispose_by` no grafo, o `retain_for` de um nó é um conflito que o dono decide: o `retain_for` não diz de quando
+conta, então o `--due` lista todo nó com ele como `dispose_conflict` e nunca calcula qual prevalece.
+
+#### O procedimento de descarte
+
+1. **O vencimento abre o procedimento; nenhuma ferramenta apaga.** O `kg_validate.py --due` lista o grafo como
+   `EXPURGO VENCIDO` na data e depois dela. O dono do grafo decide: descartá-lo, renovar o prazo com uma base nova ou
+   suspendê-lo.
+2. **A suspensão vem antes.** O grafo com um `x_hold` cujo `until` não passou sai como `EXPURGO SUSPENSO` e espera.
+   Passado o `until`, a suspensão caduca, e o grafo volta a vencer (`hold_expired_on` no JSON). A suspensão cujo `until`
+   não se lê também não suspende, e a entrada o diz (`hold_unreadable`); o prazo que não é data sai como
+   `EXPURGO ILEGÍVEL`, porque o prazo que nunca é medido é um prazo que nunca chega.
+3. **O descarte é um commit.** Tire o arquivo, e toda cópia dele no repositório (um `.kg.json` exportado, uma projeção,
+   um índice), numa mudança revisada.
+4. **O registro é agregado.** Registre o descarte numa entrada agregada, como o termo de eliminação da prática de
+   arquivo: quantos grafos, as datas do mais antigo e do mais novo, a base, quem decidiu e a data. Nunca a listagem dos
+   grafos ou dos nós descartados no repositório: os ids deste formato são descritivos (`D_HIRE_ANA_SILVA`), e a lista
+   guardaria o nome que foi apagado.
+5. **O histórico do git guarda o que saiu da árvore.** Tirar o arquivo o tira dos próximos commits, não do histórico,
+   onde as versões antigas ainda o têm. Reescrever o histórico (o `git filter-repo`, por exemplo) muda só este
+   repositório: não alcança clones, forks, espelhos e caches que já têm os commits antigos. O prazo não substitui a
+   primeira decisão: o dado que tem de sumir de vez fica melhor fora de um repositório compartilhado desde o começo.
+
+### `x_downgrade` (v4.24)
+
+A trilha dos rebaixamentos de nível do grafo inteiro. Baixar o `x_classification` é um ato com motivo, com uma segunda
+pessoa e com registro, não uma edição silenciosa do rótulo (a prática de mercado: o rótulo de sensibilidade rebaixado
+com justificativa, o push barrado contornado com motivo e aprovação). `x_downgrade` é uma lista, do registro mais antigo
+ao mais novo, um registro por rebaixamento:
+
+```yaml
+meta:
+  id: payroll-2026
+  x_classification: internal
+  x_downgrade:
+    - from: restricted
+      to: internal
+      reason: "a folha de 2026 foi publicada no relatório anual"
+      approved_by: "dpo@example.org"
+      ref: "https://example.org/acme/kg/pull/42"
+      date: "2026-11-16"
+```
+
+| Chave | Forma |
+|---|---|
+| `from` · `to` | o nível de antes e o de depois, na forma de slug do `x_classification` |
+| `reason` | o motivo, em texto não vazio (só espaço, inclusive o Unicode, conta como vazio) |
+| `approved_by` | quem aprovou, em texto não vazio; escreva o e-mail, que o gate compara com o autor do commit |
+| `ref` | a referência da aprovação (o pull request, o chamado, a ata), em texto não vazio |
+| `date` | a data da aprovação, `AAAA-MM-DD` no calendário, entre aspas |
+
+Outra chave dentro de um registro é livre. Lista, e não mapa, porque o grafo pode ser rebaixado mais de uma vez, e o
+registro anterior é a trilha: trocar um mapa apagaria do arquivo o rebaixamento anterior. A trilha só cresce: o
+registro que já está lá não é apagado nem mudado, e o próximo vem depois dele.
+
+O contrato julga só a forma, e só quando a chave está presente: o valor que não é lista alerta como
+`form.type.meta.x_downgrade`, a lista vazia como `form.range.meta.x_downgrade`, o registro que não é mapa como
+`form.type.meta.x_downgrade.item`, a chave que falta como `form.required.meta.x_downgrade.<chave>` (por exemplo
+`form.required.meta.x_downgrade.approved_by`) e o valor fora da forma como `form.pattern.meta.x_downgrade.<chave>` ou
+`form.type.meta.x_downgrade.<chave>`. Cada registro da trilha é julgado. No nó, `x_downgrade` não é perfil e alerta como
+`form.misplaced.node.x_downgrade`; na aresta, é chave `x_` livre.
+
+O contrato não diz quando o registro é exigido: a queda do nível só se vê entre duas versões do grafo, e pela ordem dos
+níveis, que é da política da organização e não do grafo. Isso é do `kg_gate.py --classification-downgrade` (capítulo
+5), que compara cada grafo com a base e pede que o último registro seja esta queda, venha depois da trilha da base, que
+fica como era, e nomeie um aprovador que não mudou o nível.
+
+### `x_processing_purpose` (v4.26)
+
+A finalidade do tratamento do dado que o grafo guarda, como ponteiro para um vocabulário com versão fixada. O contrato
+não carrega catálogo de finalidades: julga só a forma do ponteiro, e o significado fica no vocabulário, seja um
+externo, como o DPV (Data Privacy Vocabulary) do grupo comunitário de privacidade do W3C, seja o do próprio adotante.
+É uma lista, um item por finalidade:
+
+```yaml
+meta:
+  purpose: "o propósito deste grafo"            # outra chave: o propósito do GRAFO
+  x_processing_purpose:                         # a finalidade do TRATAMENTO do dado que o grafo guarda
+    - ref: "https://w3id.org/dpv#ServiceProvision"
+      scheme: dpv
+      release: "https://w3id.org/dpv/2.0"
+    - ref: "docs/vocab/purposes.kg.yaml#T_PURPOSE_CUSTOMER_SUPPORT"
+      scheme: acme
+      label: "atendimento de suporte"
+```
+
+| Chave | Forma |
+|---|---|
+| `ref` | obrigatório: um IRI absoluto `https://` numa forma simples (`https://` seguido de texto sem espaço), para um vocabulário externo, ou a forma `<caminho>.kg.yaml#<id>` do `externalRef`, para um nó `x_term` do seu próprio vocabulário no mesmo repositório |
+| `scheme` | obrigatório: o slug do vocabulário (minúsculas, dígitos e hífen), como no `x_term.scheme`; não aceita ponto, e por isso não carrega versão |
+| `release` | o IRI `https://` do release datado do vocabulário; obrigatório quando o `ref` é IRI, porque o namespace de um vocabulário como o DPV não muda entre versões, e é o release que fixa uma |
+| `label` | opcional: o texto humano da finalidade, não vazio; nunca dado pessoal nem nome de cliente, porque vai para o git |
+
+Um vocabulário de finalidades compartilhado por vários repositórios vai pela forma IRI: a forma local vale só no mesmo
+repositório, como o `externalRef`. Outra chave sem `x_` dentro do item alerta como `form.unknown-key`. O nome longo
+evita a colisão com `meta.purpose` (o propósito do grafo) e com `x_ritual.purpose` (o propósito do ritual).
+
+O contrato julga só a forma, e só quando a chave está presente: o valor que não é lista alerta como
+`form.type.meta.x_processing_purpose`, a lista vazia como `form.range.meta.x_processing_purpose`, o item que não é
+mapa como `form.type.meta.x_processing_purpose.item`, a chave que falta como
+`form.required.meta.x_processing_purpose.<chave>` (por exemplo `form.required.meta.x_processing_purpose.release` no
+IRI sem release) e o valor fora da forma como `form.pattern.meta.x_processing_purpose.<chave>` ou
+`form.type.meta.x_processing_purpose.<chave>`. Do `ref` local só a forma é julgada: se o arquivo e o nó existem, e se o
+nó tem `x_term`, não é conferido. O IRI também não é validado: o host, a barra invertida e o caractere de controle passam
+pela forma simples, e um `label` só com caracteres invisíveis (U+200B, U+0085) passa como texto, como nos outros
+perfis. Item repetido não alerta. No nó, `x_processing_purpose` não é perfil e alerta como
+`form.misplaced.node.x_processing_purpose`; na aresta, é chave `x_` livre. Grafo sem a chave não vê nada novo.
+
+### `x_ritual` (v4.25)
+
+Um ritual do agente é uma obrigação recorrente que um executor cumpre e confere: todo dia útil às 08:00, cada pessoa
+recebe o briefing; a cada entrada de pessoa, o agente confere o acesso e o dono. O ritual é um perfil sobre um tipo de
+nó que já existe, `rule` (uma regra de negócio) ou `policy` (uma política que governa regras), nunca um tipo de nó
+próprio. A definição e cada execução são objetos distintos, como um CronJob e os Jobs dele: o nó com `x_ritual` é a
+definição, e a execução que importa vira um nó `evidence` com uma aresta `TRACES_TO` para o ritual.
+
+```yaml
+- id: R_MORNING_BRIEFING
+  node_type: rule
+  plane: DEV
+  status: open
+  impact: 3
+  confidence: 0.9
+  label: "Todo dia útil às 08:00 (America/Sao_Paulo), cada pessoa recebe o briefing por mensagem direta."
+  owner: ops-lead
+  reverify_every: P3D
+  x_ritual:
+    purpose: "nenhuma pendência, card atrasado ou promessa do agente passa um dia sem ser vista pelo dono"
+    kind: deterministic
+    autonomy: notify
+    emits: com.example.ritual.briefing.completed
+    sources:
+      - channel: linear
+      - channel: slack
+        ref: "menções e fios abertos do dia anterior"
+    delivery:
+      - channel: slack
+        to: "mensagem direta a cada pessoa"
+    promote: on_failure
+    calendar:
+      rrule: "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=8;BYMINUTE=0;BYSECOND=0"
+      dtstart: "20261116T080000"
+      tz: America/Sao_Paulo
+```
+
+A cadência que o contrato julga é a que o nó já tem: `reverify_every` é o maior intervalo entre duas execuções (`P3D` para um ritual de segunda a sexta, de sexta a segunda), que o
+`kg_validate.py --due` já relata, e `reverify_on` é o evento que dispara (o `type` CloudEvents). O `owner` é o papel que
+aprova a mudança do ritual. O `verified_at` e o `verified_against` andam com cada execução que passa: a data da
+execução e a execução que ele cita.
+
+| Chave | Obrigatória | Forma |
+|---|---|---|
+| `purpose` | sim | o que o ritual protege, em texto não vazio; o `label` diz o que ele faz |
+| `kind` | sim | `deterministic` (um script mede) ou `judgment` (o agente lê e avalia) |
+| `autonomy` | sim | `notify` (só mede e avisa) ou `act` (age quando a ação é segura) |
+| `emits` | sim | o `type` CloudEvents que cada execução emite, com prefixo DNS reverso (`com.example.ritual.briefing.completed`) |
+| `sources` | não | uma lista não vazia de `{channel, ref}`: `channel` em slug, `ref` em texto |
+| `delivery` | não | uma lista não vazia de `{channel, to}`: `channel` em slug, `to` em texto (o papel ou o destino) |
+| `promote` | não | que execução vira nó: `on_failure` (o padrão), `on_change` ou `every_run` |
+| `calendar` | não | `{rrule, dtstart, tz}`, a recorrência da RFC 5545 |
+
+Os canais não têm lista de valores: são da organização, e acrescentar um não muda o contrato. Outra chave `x_` dentro
+do perfil, do calendário ou de um item é livre; qualquer outra chave alerta como `form.unknown-key`. Não há `status`
+aninhado: o resultado de uma execução mora no nó `evidence`.
+
+Com `x_ritual`, o nó sem `owner` alerta como `form.required.node.owner`, e o nó sem `reverify_every` e sem
+`reverify_on` alerta como `form.required.node.x_ritual.cadence` (`cadence` é o nome da regra, não uma chave): o
+calendário sozinho não basta, porque ainda não é julgado. Em outro tipo de nó, o perfil alerta como
+`form.misplaced.node.x_ritual`; na aresta, é chave `x_` livre. Uma chave fora da forma alerta com o caminho, como
+`form.enum.node.x_ritual.kind` ou `form.pattern.node.x_ritual.sources.channel`.
+
+**O calendário.** `rrule` é o valor de uma RRULE da RFC 5545, sem o prefixo `RRULE:`, `dtstart` é a primeira
+ocorrência, e `tz` é o fuso IANA, de modo que as duas linhas vão para o iCalendar como estão:
+
+```text
+DTSTART;TZID=America/Sao_Paulo:20261116T080000
+RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=8;BYMINUTE=0;BYSECOND=0
+```
+
+O perfil aceita um subconjunto estrito da RFC, nunca um superconjunto, e tudo o que passa é RFC 5545 válida:
+
+- `rrule` em maiúsculas, `FREQ` primeiro e uma vez, cada outra parte `NOME=VALOR` com um dos 14 nomes da gramática e
+  sem parte repetida, nunca `COUNT` com `UNTIL`, `COUNT` e `INTERVAL` positivos, os valores nas faixas da gramática, e
+  as regras entre partes da prosa da RFC: `BYDAY` numerado só em `MONTHLY` ou `YEARLY` (e não com `BYWEEKNO`),
+  `BYMONTHDAY` não em `WEEKLY`, `BYYEARDAY` não em `DAILY`, `WEEKLY` nem `MONTHLY`, `BYWEEKNO` só em `YEARLY`,
+  `BYSETPOS` só com outra parte `BYxxx`. O `UNTIL` é data e hora, em UTC quando o `dtstart` está em UTC ou tem `tz`, e
+  local quando o `dtstart` flutua. Toda regra alerta como `form.pattern.node.x_ritual.calendar.rrule`.
+- `dtstart` é data e hora na forma básica da RFC 5545 (`20261116T080000`, no calendário, a partir do ano 0001: o ano
+  0000, que a gramática da RFC admite, alerta, como em toda data do contrato), não na forma estendida do RFC 3339: local com `tz`, ou em UTC (`20261116T110000Z`) sem ele. Fora da forma, alerta como
+  `form.pattern.node.x_ritual.calendar.dtstart`; o `tz` com horário em UTC, como
+  `form.exclusive.node.x_ritual.calendar`; a hora local sem `tz`, que flutuaria com a máquina que a lê, como
+  `form.required.node.x_ritual.calendar.tz`.
+- `tz` tem a forma de um nome da base de fusos da IANA (`America/Sao_Paulo`, `Etc/UTC`): partes de 1 a 14 caracteres
+  entre letras ASCII, dígitos, `.`, `-`, `_` ou `+`, separadas por `/`, cada uma começando por letra ou `_` (como todo
+  nome da base, o que também exclui `-`, `.`, `..` e um deslocamento como `+0300`), e nunca `Etc/Unknown`. Fora da
+  forma, alerta como `form.pattern.node.x_ritual.calendar.tz`. Se o nome existe na base não é julgado: depende da
+  máquina (o Windows não tem base, e a do sistema muda de versão), e o mesmo commit passaria num lugar e reprovaria no
+  outro. Por isso um nome com a forma certa que não está na base, como `UTC-3`, `GMT+3` ou `EST5`, passa.
+
+O calendário é julgado só pela forma. O contrato não expande as ocorrências, não calcula a próxima execução, não
+confere se o `dtstart` está sincronizado com a regra e não lê `RDATE`, `EXDATE` nem as extensões da RFC 7529 (`RSCALE`,
+`SKIP`): a próxima execução é derivada por quem a mostra, nunca gravada no grafo. Os padrões do schema são gerados de
+uma tabela da gramática, sem lookahead, e todo leitor que passa na suíte os lê do mesmo jeito.
+
+**Uma execução.** O executor emite um CloudEvents por execução, com o `type` do `emits` e o `subject` igual ao ritual
+(`<meta.id>#<id do nó>`), a forma de «Registrar um evento externo», abaixo. Nem toda execução vira nó: o `promote` diz
+qual vira. A execução promovida é um nó `evidence` com `x_event`, o `x_outcome` dela (`pass`, `fail` ou `error`,
+recomendado e não julgado) e uma aresta `TRACES_TO` para o ritual. Não registre a execução que falhou com `REFUTES` no
+ritual: a falha de um dia diz que a obrigação não foi cumprida naquele dia, não que a regra é falsa.
+
+**O relatório do ritmo.** O `kg_validate.py --rituals` (capítulo 5, desde a 4.55.0) lê as execuções, do grafo e do
+registro de execuções do executor, e lista por dono o ritual com falha aberta, nunca executado, atrasado, só por evento
+ou em dia. O registro é o mesmo CloudEvents, uma linha por execução, com o resultado na extensão `kgssotoutcome`.
 
 ## Registrar um evento externo (forma recomendada, não normativa)
 
@@ -829,12 +1333,24 @@ O schema não alcança estas regras, e todo leitor tem de aplicá-las:
 | a ponta externa existe (só com o corpus) | MUST | `integrity.dangling-external` |
 | nó PROD sustentado só por testemunho | SHOULD | `integrity.testimony-in-prod` |
 | `verified_at` anterior a `valid_from` | SHOULD | `integrity.verified-before-fact` |
+| uma `evidence` com `impact` 4 ou mais e `provenance.locality: web`, sem `valid_from` e sem `x_valid_from_status` (desde o v4.28) | SHOULD | `integrity.web-evidence-without-valid-from` |
+| `x_valid_from_status` (`unknown` ou `none`) junto com `valid_from` (desde o v4.28) | SHOULD | `integrity.valid-from-status-conflict` |
+| `x_valid_from_status: none` numa `evidence` (desde o v4.28) | SHOULD | `integrity.valid-from-status-none-on-evidence` |
+| uma `question` pendente (nem `done`, nem `superseded`, nem `refuted`) que um nó assentado `SUPERSEDES`, ou que uma `decision` `done` `SUPPORTS` ou `TRACES_TO`, na lista `edges` (desde o v4.29) | SHOULD | `integrity.answered-question-open` |
+| um `trace` com texto que não é caminho (julgado antes de `#`, `:` ou `?`, então `x.sh:257,330` é caminho), URL, nó (`kg-node://`) nem lista deles: comando (cano, crase ou `$(` antes do primeiro `#` de um pedaço que não é URL, ou `grep`, `rg`, `bash`, `python`, `curl`, `jq`, `sed`, `awk`, `WebFetch`, `WebSearch` entre espaços) ou prosa (desde o v4.29) | SHOULD | `integrity.trace-not-a-path` |
+| uma aresta `SUPPORTS` da lista `edges` que sai de uma afirmação (`claim`, `decision`, `rule` ou `policy`) e chega a uma `evidence` do mesmo grafo: a seta invertida, porque a evidência apoia a afirmação (desde o v4.30) | SHOULD | `integrity.inverted-supports` |
 | `decision` viva sem `trace`, sem `provenance` e sem `TRACES_TO` saindo dela | SHOULD | `integrity.untraced-decision` |
-| nó que recebe `REFUTES` e segue vivo (nem `superseded` nem `refuted`; a `question` `done` já está respondida) | SHOULD (MUST depois) | `integrity.refutes-unreconciled` |
+| nó que recebe `REFUTES` e segue vivo (nem `superseded` nem `refuted`; a `question` `done` já está respondida) | SHOULD | `integrity.refutes-unreconciled` |
 | critério citado, ou `amends`, que não é um nó deste grafo com `x_criterion` | SHOULD | `integrity.criterion-unknown` |
 | emenda que aponta a versão de outro critério (outro `x_criterion.id`), ou cuja cadeia de `amends` volta a ela mesma | SHOULD | `integrity.criterion-amends-mismatch` |
 | `sha256` citado que não é o da versão citada | SHOULD | `integrity.criterion-sha-mismatch` |
 | medido no mesmo `round` da versão citada, ou antes do registro dela (veja abaixo) | SHOULD | `integrity.measured-post-hoc` |
 | as datas não dizem se o resultado veio antes ou depois da versão citada | SHOULD | `integrity.measured-order-unknown` |
+| um nó com `x_measurement` e sem `x_measured_under` com ao menos um critério (desde o v4.31) | SHOULD | `integrity.measurement-without-rule` |
+| `x_measurement.window.from` depois de `window.to`, quando a ordem é certa (desde o v4.31) | SHOULD | `integrity.measurement-window-inverted` |
+| `x_measurement.fp_sample.false_positives` maior que `fp_sample.n` (desde o v4.31) | SHOULD | `integrity.measurement-fp-exceeds-sample` |
+| dois nós `decision` `done` com o mesmo `x_decision.theme` e sem caminho de `SUPERSEDES` entre eles (desde o v4.32) | SHOULD | `integrity.decision-theme-without-supersedes` |
+| uma `evidence` viva com `x_verification` da qual não sai nenhuma `SUPPORTS`, `REFUTES` ou `TRACES_TO` (desde o v4.33) | SHOULD | `integrity.verification-without-delivery` |
+| uma `evidence` viva com `x_verification` cuja aresta contradiz o verdict (desde o v4.33) | SHOULD | `integrity.verification-verdict-edge-mismatch` |
 
 Uma aresta externa conta como ligação: o nó ligado só por ela não é órfão.

@@ -31,6 +31,59 @@ _ADV_SEP = "\t"
 _ADV_REPOS = [p for p in _ao.environ.get("ONION_ADOPTER_REPOS", "").split("\n") if p.startswith("/")]
 _ADV_ALLOWS = [_ao.path.realpath(p) for p in _ao.environ.get("ONION_ADOPTER_ALLOWS", "").split("\n") if p.startswith("/")]
 _ADV_COMMON = {}
+# as worktrees concedidas pelo dono (D_I3_ONE_OWNER_ORCHESTRATED_WRITERS_1129): também estão em _ADV_ALLOWS (a escrita de
+# arquivo nelas passa), mas o git nelas mexe no repositório que o dono divide com elas. Ali só passa a escrita da própria
+# branch, e o resto (refs alheias, config, worktrees, reflog, gc, remotes, notes, tag) se julga como repo alheio.
+_ADV_GRANTS = {}
+for _ln in _ao.environ.get("ONION_ADOPTER_GRANTS", "").split("\n"):
+    _gp, _, _gb = _ln.partition("\t")
+    if _gp.startswith("/") and _gb:
+        _ADV_GRANTS[_ao.path.realpath(_gp)] = _gb
+# LISTA FECHADA (2ª passada do refutador: a lista do que é proibido não fecha a classe — `rebase --exec`, troca do .git e
+# commit em outra branch passavam). Por subcomando, as opções permitidas; opção fora da lista recusa. Sem opção que rode
+# comando (exec, receive-pack, strategy de fora) e sem nomear outra branch.
+_ADV_GRANT_GIT_OPTS = {
+    "add": {"-A", "--all", "-u", "--update", "-p", "--patch", "-N", "--intent-to-add", "-v", "--verbose", "-f", "--force", "--"},
+    "rm": {"-r", "--cached", "-f", "--force", "-q", "--quiet", "--"},
+    "mv": {"-f", "-k", "-v", "-n", "--dry-run"},
+    "restore": {"-S", "--staged", "-W", "--worktree", "-s", "--source", "-p", "--patch", "-q", "--"},
+    "commit": {"-m", "--message", "-a", "--all", "--amend", "--no-edit", "-q", "--quiet", "-v", "-s", "--signoff",
+               "-F", "--file", "--allow-empty", "--no-verify", "-n", "--fixup", "--squash", "-S", "--gpg-sign", "--author", "--date"},
+    "reset": {"--soft", "--mixed", "--hard", "--keep", "-q", "--quiet", "--"},
+    "stash": {"-m", "--message", "-u", "--include-untracked", "-q", "--quiet", "--index"},
+    "merge": {"--no-edit", "--ff", "--ff-only", "--no-ff", "--squash", "--abort", "--continue", "-m", "-q", "--no-commit"},
+    "rebase": {"--continue", "--abort", "--skip", "--autostash", "-q", "--onto"},
+    "cherry-pick": {"-x", "--no-commit", "-n", "--continue", "--abort", "--skip", "-m", "--mainline"},
+    "revert": {"--no-edit", "--no-commit", "-n", "--continue", "--abort", "--skip", "-m", "--mainline"},
+    "push": {"-u", "--set-upstream", "--force-with-lease", "-q", "--quiet", "-v", "--verbose", "--dry-run", "-n", "--no-verify"},
+    "checkout": {"--"},
+    "apply": {"--index", "--cached", "-3", "--3way", "-R", "--reverse", "-v", "--check", "--stat"},
+}
+# as globais do git que levam valor e aceitam a forma com espaço (a mesma lista de invocation-lines.sh)
+_ADV_GIT_GLOBAL_VALUED = ("--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source", "--super-prefix")
+_ADV_GRANT_STASH_OK = {"push", "pop", "apply", "list", "show"}
+_ADV_GRANT_SAFE_C = {"core.hooksPath=/dev/null", "core.fsmonitor=false"}
+# (4ª passada do refutador) com concessão viva o ambiente e a config do git chegam por fora do git: `export GIT_…`,
+# `declare -x`, `source <arquivo>`, `HOME=<wt>` com um .gitconfig lá, `XDG_CONFIG_HOME=…`. O comando inteiro é lido
+# (ONION_ADOPTER_CMD) e, com git na worktree concedida, qualquer uma dessas formas recusa. E a config GLOBAL do git e o
+# perfil do shell (que entram em toda chamada seguinte) não se escrevem enquanto há concessão viva.
+_ADV_CMD = _ao.environ.get("ONION_ADOPTER_CMD", "")
+# (7ª passada) lista FECHADA de variáveis: qualquer atribuição no comando, salvo LC_ALL, LANG e TZ, recusa (EDITOR, VISUAL,
+# PATH, LD_PRELOAD, SSH_ASKPASS e afins punham código do escritor no git)
+_ADV_ENV_OK = {"LC_ALL", "LANG", "TZ"}
+# a atribuição de PREFIXO (`X=1 git …`) chega no `env` do tokenizador; a solta (`X=1; git …`) só chega ao git exportada, e
+# export/declare/set -a/source/env estão aqui. Texto citado (a mensagem do commit) não conta.
+# as palavras só em POSIÇÃO DE COMANDO (início, ou depois de ; & | ( `): `git add .` e um arquivo chamado `read` não contam
+_ADV_ENV_RE = _ar.compile(r"(^|[;&|(`])\s*(export|declare|typeset|source|set\s+-[a-zA-Z]*a|env|alias|eval|readonly|mapfile|readarray|read|local)(\s|$)"
+                          r"|(^|[;&|(`])\s*\.\s+\S|(^|[;&|(`])\s*printf\s+-v"
+                          # (8ª passada) a atribuição solta a uma variável já exportada (EDITOR=…; PATH=…; git) muda o ambiente
+                          # do git: qualquer `NOME=` fora de aspas, salvo LC_ALL, LANG e TZ
+                          r"|(^|[\s;&|(`])(?!(?:LC_ALL|LANG|TZ)=)[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=")
+_ADV_QUOTED = _ar.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
+_ADV_HOME = _ao.path.realpath(_ao.path.expanduser("~"))
+_ADV_PROFILE = {_ao.path.join(_ADV_HOME, f) for f in (".gitconfig", ".bashrc", ".bash_profile", ".bash_login", ".profile",
+                                                       ".zshrc", ".zshenv", ".zprofile", ".bash_aliases")} | {"/etc/gitconfig"}
+_ADV_PROFILE_DIRS = (_ao.path.join(_ADV_HOME, ".config", "git"),)
 
 # subcomandos do git que escrevem no repositório ou na árvore de trabalho dele (o mesmo vocabulário do
 # moat-judge, menos `init`/`clone`, que criam repo novo: o alvo deles é um caminho, julgado como escrita de shell em
@@ -106,6 +159,10 @@ def _adv_foreign(p):
     if not p or p == UNKNOWN or not _ao.path.isabs(p):
         return None
     rp = _ao.path.realpath(p)
+    if _adv_grant_dotgit(rp):
+        return _adv_grant_dotgit(rp)
+    if _adv_profile(rp):
+        return rp + " (a config global do git ou o perfil do shell, com concessão viva)"
     for a in _ADV_ALLOWS:
         if rp == a or rp.startswith(a.rstrip("/") + "/"):
             return None
@@ -183,6 +240,20 @@ def _adv_positionals(args, argopts=()):
 
 
 def _adv_git(words, env, detail):
+    # a forma com ESPAÇO das globais com valor vira `--opt=valor` (a mesma lista de invocation-lines.sh): sem isto o
+    # valor virava o subcomando e o juiz calava (`--namespace x checkout other`, `--config-env a=b update-ref …`),
+    # reabrindo a troca de branch na concessão e a ref do registro no core (6ª passada do refutador do SAC-892)
+    _nw, _k = list(words[:1]), 1
+    while _k < len(words):
+        w = words[_k]
+        if w in ("-C", "-c") and _k + 1 < len(words):
+            _nw += [w, words[_k + 1]]; _k += 2; continue
+        if w in _ADV_GIT_GLOBAL_VALUED and _k + 1 < len(words):
+            _nw.append(w + "=" + words[_k + 1]); _k += 2; continue
+        if w.startswith("-"):
+            _nw.append(w); _k += 1; continue
+        break
+    words = _nw + list(words[_k:])
     words = [_adv_home(w) if k > 0 and words[k - 1] == "-C" else
              ("--git-dir=" + _adv_home(w[10:]) if w.startswith("--git-dir=") else w) for k, w in enumerate(words)]
     gw = [_ao.path.expanduser(w) if w.startswith("~") and k > 0 and words[k - 1] == "-C" else
@@ -198,6 +269,11 @@ def _adv_git(words, env, detail):
         break
     sub = gw[i] if i < len(gw) else ""
     rest = gw[i + 1:]
+    if _ADV_GRANTS and sub == "config" and any(a in ("--global", "--system") or a.startswith(("--file", "-f")) for a in rest) \
+            and not any(a in ("--get", "--get-all", "--get-regexp", "-l", "--list") for a in rest):
+        _adv_emit("alheio", "(config global do git)", "git config global com concessão viva: ela entra no git da worktree "
+                  "concedida e em toda sessão desta máquina — %s" % detail)
+        return
     lists = any(a in ("-l", "--list", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--contains", "--merged",
                       "--no-merged", "--points-at", "--show-current", "--format") or a.startswith("--format=")
                 for a in rest)
@@ -263,9 +339,109 @@ def _adv_git(words, env, detail):
             _adv_emit("inanalisavel", "(repositório só conhecido em runtime)",
                       "git %s cujo repositório não se prova, num comando que cita um repo registrado — %s" % (sub, detail))
         return
-    r = _adv_foreign(_ao.path.normpath(where if _ao.path.isabs(where) else _ao.path.join(JCWD, where)))
+    wp = _ao.path.normpath(where if _ao.path.isabs(where) else _ao.path.join(JCWD, where))
+    g = _adv_granted(wp)
+    if g:
+        # (3ª passada do refutador) a config injetada roda código no repositório do dono: `-c core.hooksPath`,
+        # `-c core.fsmonitor`, `GIT_CONFIG_*`, `GIT_EXEC_PATH`, `GIT_SSH_COMMAND`. Na worktree concedida, a única opção
+        # global é `-C <caminho>`, e nenhuma variável GIT_* vale no comando
+        # (6ª passada) todo git que dispara hook roda código da árvore que o escritor controla (o trampolim do Onion faz
+        # `exec` do hook da worktree; o reference-transaction roda em todo update de ref, sem --no-verify). Na worktree
+        # concedida os hooks e o fsmonitor vão DESLIGADOS no próprio comando, e essas são as únicas globais além de -C.
+        k, glob, safe = 1, "", set()
+        while k < i:
+            if gw[k] == "-C" and k + 1 < i:
+                k += 2; continue
+            if gw[k] == "-c" and k + 1 < i and gw[k + 1] in _ADV_GRANT_SAFE_C:
+                safe.add(gw[k + 1]); k += 2; continue
+            glob = gw[k] if gw[k] != "-c" else "-c " + (gw[k + 1] if k + 1 < i else ""); break
+        if not glob and safe != _ADV_GRANT_SAFE_C:
+            glob = "(falta %s)" % " ".join("-c " + x for x in sorted(_ADV_GRANT_SAFE_C - safe))
+        genv = sorted(x for x in env if str(x) not in _ADV_ENV_OK)
+        why = ("a opção global %s não é da concessão (a forma é git -C <wt> -c core.hooksPath=/dev/null -c core.fsmonitor=false <sub>)" % glob) if glob else \
+              ("a variável %s não é da concessão" % genv[0]) if genv else \
+              ("o comando mexe no ambiente (eval, export, declare, source, env, alias, read ou atribuição de variável fora de LC_ALL, LANG e TZ)"
+               if _ADV_ENV_RE.search(_ADV_QUOTED.sub("''", _ADV_CMD)) else "") or \
+              _adv_grant_git_refusal(sub, rest, _ADV_GRANTS[g])
+        if why:
+            _adv_emit("alheio", g, "git %s na worktree concedida %s: %s (a worktree divide refs e config com o dono; a "
+                      "concessão cobre só a escrita da própria branch) — %s" % (sub, g, why, detail))
+        return
+    r = _adv_foreign(wp)
     if r:
         _adv_emit("alheio", r, "git %s em %s — %s" % (sub, r, detail))
+
+
+def _adv_granted(p):
+    """-> a worktree concedida que contém o caminho absoluto `p`, ou None."""
+    if not p or p == UNKNOWN or not _ao.path.isabs(p):
+        return None
+    rp = _ao.path.realpath(p)
+    for g in _ADV_GRANTS:
+        if rp == g or rp.startswith(g.rstrip("/") + "/"):
+            return g
+    return None
+
+
+def _adv_profile(rp):
+    """-> verdadeiro se `rp` é a config global do git ou o perfil do shell (vetados enquanto há concessão viva)."""
+    if not _ADV_GRANTS:
+        return False
+    return rp in _ADV_PROFILE or any(rp == d or rp.startswith(d + "/") for d in _ADV_PROFILE_DIRS)
+
+
+def _adv_grant_dotgit(rp):
+    """-> a worktree concedida cujo .git é o caminho `rp` (o arquivo que aponta o repositório não é da concessão)."""
+    for g in _ADV_GRANTS:
+        if rp == g + "/.git" or rp.startswith(g + "/.git/"):
+            return g
+    return None
+
+
+def _adv_grant_git_refusal(sub, rest, branch):
+    """-> o motivo de recusa do git `sub` na worktree concedida (da branch `branch`), ou "" quando a forma está na lista."""
+    allowed = _ADV_GRANT_GIT_OPTS.get(sub)
+    if allowed is None:
+        return "o subcomando não está na lista da concessão"
+    for a in rest:
+        if a == "--":
+            break
+        if not a.startswith("-") or a.split("=", 1)[0] in allowed:
+            continue
+        if not a.startswith("--") and len(a) > 2:   # flags curtas juntas (-am, -mmsg): cada letra até a que leva valor
+            bad = ""
+            for c in a[1:]:
+                if "-" + c not in allowed:
+                    bad = "-" + c; break
+                if c in "mFs":
+                    break
+            if not bad:
+                continue
+            return "a opção %s não está na lista da concessão" % bad
+        return "a opção %s não está na lista da concessão" % a.split("=", 1)[0]
+    pos = _adv_positionals(rest, {"-m", "--message", "-F", "--file", "-s", "--source", "--author", "--date", "--onto",
+                                  "--fixup", "--squash", "--mainline"})
+    norm = lambda x: _ar.sub(r"^(refs/heads/|heads/)", "", x.lstrip("+"))
+    if sub == "stash" and (not rest[:1] or rest[0] not in _ADV_GRANT_STASH_OK):
+        return "o stash só empilha, desempilha e lista" if rest[:1] else ""
+    # o `--` tem de ser o PRIMEIRO argumento: `checkout <branch> --` troca de branch, e o `push origin HEAD` seguinte
+    # empurraria a branch trocada (5ª passada do refutador do SAC-892, reproduzido no git real)
+    if sub == "checkout" and rest[:1] != ["--"]:
+        return "trocar de branch não é da concessão (ela é da branch %s; só `checkout -- <caminhos>`)" % branch
+    if sub == "rebase" and len(pos) > 1:
+        return "o rebase com branch nomeada reescreve outra branch"
+    if sub == "push":
+        if len(pos) < 2:
+            return "o push nomeia o remoto e a branch (git push <remoto> HEAD:%s)" % branch
+        if pos[0] == "." or pos[0].startswith(("/", "~", "./", "../", "file://")):
+            return "o push para caminho local escreve nas refs do dono"
+        for spec in pos[1:]:
+            if spec.startswith((":", "+")) or "*" in spec:
+                return "o push apaga, força ou espalha refs"
+            src, _, dst = spec.partition(":")
+            if norm(dst or src) not in (branch,) and not (not dst and src == "HEAD"):
+                return "o push mira %s, e a concessão é da branch %s" % (norm(dst or src), branch)
+    return ""
 
 
 def moat_unanalyzable(seg, why, whole=False):
@@ -366,15 +542,12 @@ def _adv_dispatch(words, base, depth, env, args, detail):
                              else _ao.path.normpath(_ao.path.join(prev, _ao.path.expanduser(tgt)))))
         else:
             _ADV_CDS.append((len(CWD), UNKNOWN))
-    if base == "eval":                                # o lib só julga o eval pela forma de merge/push
-        txt = " ".join(args)
-        if DYNAMIC.search(txt):
+    if base == "eval":
+        # o eval LITERAL o lib analisa por si como `sh -c` (SAC-551, 2026-11-25), depois deste juiz, e o inanalisável
+        # cai no except do lib, que chama moat_unanalyzable com a string inteira; re-analisar aqui julgava o texto
+        # duas vezes e deixava a linha do lib sem carga (o mutante d6 sobrevivia). Aqui fica só o texto de runtime.
+        if DYNAMIC.search(" ".join(args)):
             moat_unanalyzable(words, "eval de texto só conhecido em runtime")
-        else:
-            try:
-                scoped(txt, depth + 1)
-            except Unanalyzable:
-                moat_unanalyzable(words, "eval inanalisável")
         return
     if base in RUNNERS:                               # watch/flock/nice… com um escritor depois; su -c com texto
         for j, w in enumerate(args, 1):

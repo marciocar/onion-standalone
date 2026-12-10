@@ -5,8 +5,10 @@
 # Responde por medição o que a sessão responderia de memória quando o maestro pergunta «como estão as sessões?»
 # e, no /loop, «tem sessão parada com trabalho pronto?». Pedido do maestro em 2026-11-12: «as sessões ficam ociosas
 # esperando algo mas poderiam tocar outras tarefas que são necessárias, e a batuta serviria para isso».
-# É o NÍVEL 0 da escada selada (D_AUTOMATION_LEVELS_0_TO_2_SCHEDULED_1111): só MEDE e LÊ. Não grava grafo, não
-# manda mensagem, não despacha. Quem pergunta às sessões é a sessão que roda o /meta:baton (SendMessage), nunca este script.
+# É o NÍVEL 0 da escada selada (D_AUTOMATION_LEVELS_0_TO_2_SCHEDULED_1111): MEDE, LÊ e, desde a fase 2, OFERTA (informa
+# o card pronto; não despacha). Não grava grafo, não manda mensagem. Grava só o cache curto do backlog, o cache do parse dos
+# transcripts de subagente (<state>/agent-parse-cache.json), com --record o TSV de pulsos e, com --snapshot, o retrato
+# (<state>/pulse-latest.tsv, pulse-latest.meta, pulse-last-fail.meta), todos fora do repo. Quem pergunta às sessões é a sessão que roda o /meta:baton (SendMessage), nunca este script.
 #
 # ── DESCOBERTA POR REFERÊNCIA, COM FONTE EM CADA LINHA ──────────────────────────────────────────
 #   sessões   (1) a lista de peers do harness: `claude agents --json` (a interface suportada; a mesma que a linha de
@@ -31,15 +33,61 @@
 #   em voo    PRs com CI e idade, worktrees com pendência, sinais sem ack, perguntas reservadas, candidatas a selo e
 #             checkpoints: TUDO do decide-census.sh --tsv (achado ao lado), não remedido aqui.
 #   carga     /proc/loadavg e, onde existe, o `check` do lease de carga do core (ops/load-lease.sh, core-only).
+#   config    PASTAS DE CONFIG DECLARADAS (SAC-484, 2026-11-21): a sessão que roda com CLAUDE_CONFIG_DIR próprio (o hub, por
+#             exemplo) não aparece no `claude agents --json` padrão nem em ~/.claude/projects. A lista vem de
+#             BATON_CONFIG_DIRS (caminhos separados por `:`) ou, sem ela, de config-dirs.tsv no diretório de estado (um
+#             caminho por linha, # comenta, ~ expande). De cada pasta: a lista de peers (CLAUDE_CONFIG_DIR=<pasta>
+#             claude agents --json) e o `stat` de <pasta>/projects/*/<sessionId>.jsonl. NADA mais se lê lá dentro:
+#             nem conteúdo de transcript (os subagentes dessas sessões ficam fora, declarado), nem credencial, nem
+#             settings. Pasta declarada e ausente, ou lista de peers que falha, é lacuna nomeada.
+#   reinício  o marcador «sem despacho novo» (<sid>.draining) e o bilhete de retomada (<sid>.tsv) do reinício gracioso (restart-drain.sh), em
+#             ONION_RESTART_DIR (padrão: o irmão `restart/` do diretório de estado). Só avisa; entram no sha.
 #
 # ── CLASSES (saída de máquina, em inglês) ───────────────────────────────────────────────────────
 #   PARKED           tem linha viva no parked.tsv. Vence tudo: parada por ordem NUNCA vira ociosa.
 #   UNREACHABLE      a fonte diz que existiu e não há processo: pid morto, sessão de fundo sem pid, farol orphan|stale.
+#                    «Viva» na lista de peers é a REGRA ÚNICA de .claude/utils/orchestration/session-liveness.sh (2026-11-24),
+#                    a mesma do ops/session-open.sh (core-only): interativa listada, ou de fundo COM pid vivo; o `state` não decide.
 #   ACTIVE           o harness diz busy, ou houve atividade há menos de --idle-min (padrão 20).
 #   IDLE_WITH_QUEUE  ociosa e com fila pronta de dono declarado — o caso que a fase 2 ataca.
 #   IDLE_NO_QUEUE    ociosa e sem fila declarada.
 #   PARK_UNMEASURED  o parked.tsv EXISTE e não se lê (permissão, diretório): fail-closed, toda sessão alcançável sai
 #                    aqui e nenhuma recebe oferta. Ilegível nunca vira «ninguém parado».
+#   IDLE_WITH_BACKLOG (fase 2, SAC-507, 2026-11-21) ociosa, sem fila declarada no grafo, e com card ABERTO do task manager
+#                    cujo título começa pelo prefixo de dono dela ([core], [messaging], [vps-ops], [kg-ssot], [slm],
+#                    [company-brain]: `[<rótulo>]` casa um rótulo da sessão). «· maestro» ou «bloqueado no maestro» no
+#                    título NÃO é pronto (espera o maestro). Pronto é só backlog, unstarted ou triage: em andamento
+#                    (started) já tem quem toque, e concluído ou cancelado acabou. `[a/b]` vale para os dois donos.
+#   BACKLOG          `tm.sh item.list --state-type backlog,unstarted,triage --with-description --limit ${BATON_BACKLOG_LIMIT:-500}` (só os abertos, numa leitura;
+#                    a revisão isolada mediu que `search.query ""` traz 100 abertos e fechados misturados e esconde os
+#                    abertos antigos). O tm.sh lê a chave do .env como DADO; este script não abre o .env. Hoje só o
+#                    adapter do Linear tem o verbo: nos outros a leitura falha e vira lacuna. No máximo UMA leitura por
+#                    batida, com cache curto em <estado>/backlog-cache-<repo>.json (padrão 300 s, BATON_BACKLOG_TTL_S),
+#                    gravado só se a resposta é JSON com «issues». Leitura que falha é lacuna declarada (só o rc entra
+#                    no sha; o stderr sai num aviso, com token mascarado), nunca «zero cards»; --no-backlog
+#                    desliga. VAGAS DE AGENTE: AGENT_CAP_DEFAULT (5, a mesma decisão do teto de sessões) menos os
+#                    AGENT_RUNNING desta sessão (--self; o STALLED sai no aviso dele, não ocupa vaga). Vaga com card pronto da própria sessão é OFERTA.
+#   DATA É PREVISÃO (2026-11-21, reforço do maestro: «nem toda data é espera»): card com dueDate futura e nó open com
+#                    x_due futura são trabalho PRONTO e saem como «adiantável (prevista <data>)», salvo quando a espera
+#                    está DECLARADA: no título (WAIT_TITLE: «· maestro», «bloqueado no/por», «aguarda <quem>», «esperando»,
+#                    «janela de observação»), numa linha do corpo do card que COMEÇA pela causa (WAIT_DECL: «Aguarda:»,
+#                    «Espera:», «Bloqueado no maestro», «Pré-registro:», «Janela de observação:», «Gatilho:»), ou no campo
+#                    estruturado `x_wait:` do nó. A narrativa do nó NÃO conta: a revisão isolada mediu que o selo do
+#                    /meta:decide acrescenta o pedido sob o «Gatilho: …» antigo, e o nó destravado sumiria. A regra só
+#                    vale para item com data futura (card sem data segue a regra do título da fase 2). «Hoje» é a data no
+#                    fuso BATON_TZ (padrão America/Sao_Paulo). Doutrina: baton-doctrine.md, cláusula 11.
+#   OFERTA           informação, nunca despacho: card, dono e sessão. No --quiet a batida NÃO cala enquanto houver
+#                    IDLE_WITH_BACKLOG ou vaga com trabalho pronto (SAC-508).
+#   DESPACHAR        (SAC-584, 2026-11-29) a oferta vira LINHA DE AÇÃO EXIGIDA quando, ao mesmo tempo, há vaga livre (a
+#                    sessão ociosa dona do card, ou vaga de agente medida > 0 desta sessão), o load de 1 min está abaixo do
+#                    RESUME da régua do lease de carga (ONION_LOAD_RESUME, senão o conf do lease do core, senão 12) e o card é pronto do
+#                    dono. Medido na noite de 29/11: com vaga livre, carga abaixo de 3 e backlog cheio, o core ficou 5 h
+#                    ocioso, porque a oferta saía no meio do relatório. A linha «DESPACHAR: <card> …» sai ANTES de tudo, em
+#                    todo formato (no --tsv, `dispatch`), e a batida não cala enquanto ela existir. Carga não medida = sem
+#                    DESPACHAR e lacuna dita. Segue nível 0: o pulso mede e exige; quem despacha é a sessão.
+#   --record (SAC-509, desligado por padrão): acrescenta a <estado>/pulses.tsv uma linha por sessão medida:
+#                    epoch · sha · sessão · classe · min ociosa · tamanho da fila · oferta feita · aceita. «aceita» sai `-`:
+#                    o pulso não sabe se a sessão pegou o card; quem fecha é a batida seguinte, cruzando as linhas.
 #   SUBAGENTES (SAC-421, 2026-11-12) de cada sessão viva e desta: <projects>/*/<sessão>/subagents/agent-<id>.jsonl e os
 #   da ferramenta Workflow em subagents/workflows/<run>/agent-<id>.jsonl (o <id>.output em /tmp/claude-<uid>/…/tasks/ é
 #   symlink para o primeiro). Lê o CONTEÚDO do transcript do subagente. Pendente = tool_use sem tool_result do MESMO id;
@@ -53,6 +101,48 @@
 #   AGENT_UNMEASURED transcript ilegível ou sem entrada user/assistant: NÃO medido, nunca «não parado».
 #   O comando pendente sai com segredo trocado por [REDACTED] (por LISTA: o que não está nela passa) e a home por ~. Só STALLED, SILENT e UNMEASURED entram no
 #   sha. Não sabe se o processo do subagente vive (o harness não expõe pid por subagente): um pendurado E morto sai STALLED.
+#   PEÇAS (D_BACKBONE_OWNER_1112, 2026-11-12): todo membro `piece: true` do members.yaml tem sessão dona. Dono em ordem
+#   fixa, parando na 1ª: owner_session do members.yaml → owners.tsv (linha cujo rótulo é o id da peça) → a sessão do core.
+#   Casa pelo NOME da sessão viva (não UNREACHABLE), nunca pelo ref. Aviso, nunca bloqueio; cada aviso traz o card de
+#   arranque (texto: o pulso nunca abre sessão):
+#   PIECE_OWNED               há sessão viva com o nome do dono.
+#   PIECE_UNOWNED             nenhuma sessão viva com esse nome, nem sessão viva no repo da peça.
+#   PIECE_OWNER_NAME_MISMATCH há sessão viva com cwd no repo da peça, com outro nome: a retomada troca ref e nome, e o
+#                             desencontro não pode sair como dono ausente (pedido de rigor da curadoria).
+#   PIECE_UNMEASURED          sem a lista de peers não há nome a casar, ou o leitor de posse falhou: NÃO medido, nunca «sem dono».
+#   O 1º degrau (owner_session) é lido pelo LEITOR ÚNICO de posse, .claude/utils/orchestration/ownership.sh (o mesmo do
+#   ops/session-open.sh (core-only), D_SESSION_ONE_OWNERSHIP_REGISTRY_BY_NAME_1120); BATON_OWNERSHIP troca o caminho (bancada).
+#   HIGIENE (D_SESSION_HYGIENE_TMUX_WORKTREE_1114, 2026-11-14): por PROCESSO interativo vivo dos peers, lendo <proc>
+#   (BATON_PROC, padrão /proc): stat (estado, ppid), comm e, SÓ do processo `claude`, a chave TMUX do environ (presença;
+#   o resto do ambiente nunca sai). Aviso, nunca bloqueio; cada aviso traz o comando de cura como texto:
+#   SESSION_STOPPED        estado T|t (Ctrl+Z, SIGSTOP): suspensa e invisível, o harness segue listando idle.
+#   SESSION_NOT_IN_TMUX    sem TMUX e sem ancestral tmux (ex.: mosh-server→bash): sem reanexar e sem sobreviver a reboot/fim do terminal.
+#   SESSION_SAME_CHECKOUT  duas interativas vivas no mesmo topo git: a 2ª abre com `claude --worktree`.
+#   SESSION_CAP            SESSÕES interativas distintas (dedupe por sid; a retomada em dois terminais conta uma) acima de --max-interactive.
+#   SESSION_NATIVE_BG_LONG_DUTY (2026-11-24) sessão de FUNDO NATIVO viva que é dona de peça ou de batuta: owner_session do
+#                          registro de posse (members.yaml e lista privada; pelo nome sem o sufixo « (N)» ou pela pasta), dona de
+#                          peça, rótulo no owners.tsv, concessão no grants.tsv, ou a sessão do core. A cópia de fundo (tecla ←) nasce
+#                          sem o canal da campainha e o daemon de fundo é transitório. Cura: `claude stop <id> && bash
+#                          ops/session-open.sh <nome> --resume <id>` (core-only), que volta ao tmux com o canal.
+#   SESSION_STALE_BG_RECORD (2026-11-24) registro de fundo MORTO pela regra única e sem sinal de vida (startedAt ou mtime do
+#                          transcript) há mais de 24 h. Cura proposta: `claude rm <id>`, ATO DO MAESTRO: o pulso só oferece, nunca roda.
+#                          O padrão é SESSION_CAP_DEFAULT, logo abaixo do cabeçalho: o ÚNICO lugar do número no código, ao lado do
+#                          id da decisão vigente (SESSION_CAP_DECISION). O --check-cap confere que a decisão existe, não foi
+#                          superada (aresta SUPERSEDES) e diz o número, e que baton.md e baton-doctrine.md citam o mesmo.
+#   SESSION_CHILD          (2026-11-29, D_SESSION_AUTONOMY_GUARD_MERGE_1129) sessão FILHA declarada em children.tsv no diretório de
+#                          estado (`filha<TAB>dona<TAB>permanent|temporary<TAB>até AAAA-MM-DD|-<TAB>ref`), viva: informa a dona, que
+#                          responde por ela («cada sessão é Persona e é RESPONSÁVEL por cada sessão» que abre). Conta no teto.
+#   SESSION_TEMP_EXPIRED   filha temporary viva com o «até» vencido: a DONA encerra (cura como texto: `claude stop <id>` e a linha
+#                          sai do children.tsv). Quando o teto bate, quem decide é o CORE, a batuta do ecossistema: a dona da
+#                          sessão nova pede, e o core estaciona uma ociosa (parked.tsv) ou nega; o pulso só avisa.
+#   Estado ou árvore ilegível é lacuna (HYGIENE_UNMEASURED), nunca «em tmux».
+#   CICLO (SAC-577, peça A = SAC-589, 2026-11-29): por worktree do repo, o veredito do critério ÚNICO
+#   .claude/validation/cycle-classify.sh (achado ao lado; nunca reimplementado aqui). AVISO, nunca bloqueio:
+#   CYCLE_IMPORTANT_NO_SESSION  branch com trabalho importante (diff fora de doc/projeção) e sem sessão de feature.
+#                          Só avisa a worktree recente (HEAD com menos de BATON_CYCLE_AGE_DAYS dias) ou com sujeira; a
+#                          antiga sai contada numa linha (branch já mergeada por squash segue com diff contra o merge-base), e a
+#                          worktree sem sujeira cujo conteúdo já está na base (in-base) ou de upstream apagado ([gone]) é resíduo, não frente.
+#   CYCLE_UNMEASURED       o critério falhou ou não achou merge-base: lacuna, nunca «ciclo ok».
 #   Teto do que dá para medir: atividade é escrita no transcript ou prompt; uma sessão que só espera um processo
 #   longo em primeiro plano escreve no transcript ao voltar, então sai ociosa enquanto espera (o harness diz busy e
 #   isso vence, quando a lista de peers foi lida). Sem lista de peers, a classe é só pela idade do farol.
@@ -66,20 +156,60 @@
 #
 # Uso:  bash .claude/validation/baton-pulse.sh [<repo>] [--markdown|--tsv] [--quiet] [--since <iso|epoch>]
 #                [--last-sha <sha>] [--idle-min N] [--stall-min N] [--peers <arquivo.json|->] [--no-peers] [--no-family]
-#                [--skip-repo <caminho>]... [--no-gh] [--self <sessionId>]
+#                [--skip-repo <caminho>]... [--no-gh] [--self <sessionId>] [--max-interactive N] [--no-backlog] [--record]
+#                [--linear-archive-apply] [--snapshot]
+#       bash .claude/validation/baton-pulse.sh [<repo>] --check-cap   (o teto: decisão vigente × medidor × docs; rc 0|1)
 # Env (bancada; todo override ativo é DECLARADO na saída):
 #   BATON_NOW=<epoch>  BATON_STATE_DIR=<dir> (padrão ~/.local/state/onion/baton)  BATON_PROJECTS_DIR=<dir>
 #   BATON_DECIDE_TSV=<arquivo> (saída pronta do decide-census --tsv)  BATON_CLAUDE=<binário>  ONION_ASK_DIR=<dir>
-# Exit: 0 = medido (inclusive com lacunas DECLARADAS) · 2 = entrada quebrada (opção, data, python3/PyYAML ausente).
+#   BATON_LIVENESS=<session-liveness.sh> (bancada: a regra de «viva» mutada)  BATON_PROC=<dir> (um /proc falso: a bancada da higiene)  BATON_TOPLEVEL_TIMEOUT_S=<seg> (teto do rev-parse por cwd, padrão 5)
+#   BATON_TM=<tm.sh> (bancada: um task manager falso)  BATON_BACKLOG_TTL_S=<seg> (cache do backlog, padrão 300)
+#   BATON_CYCLE=<cycle-classify.sh> (bancada: o critério mutado)  BATON_CYCLE_AGE_DAYS=<dias> (janela do aviso do ciclo, padrão 7)
+#   BATON_CONFIG_DIRS=<dir[:dir]> (pastas de config extras; fonte de produção, não override: sai na linha «pastas de config»)
+#   BATON_LINEAR_ARCHIVE=<linear-archive.sh> (bancada: o arquivador falso)  BATON_LINEAR_ARCHIVE_TTL_S=<seg> (cache, padrão 600)
+#   BATON_CYCLE_JOBS=<n> (workers da varredura da trava do ciclo, padrão 4)  BATON_AGENT_CACHE=0 (desliga o cache do parse dos
+#   transcripts de subagente entre batidas, em <state>/agent-parse-cache.json; SAC-855: o pulso caiu de 196 s para ~40 s, medido em 06/12)
+#   BATON_ALARM_DIR=<dir> (padrão ~/.local/state/onion/alarms, contrato do onion-vps-vaultwarden, SAC-894)
+#   BATON_ALARM_SOURCES=<a,b> (fontes esperadas; padrão: ops/alarm-sources.txt do checkout (core-only); sem ele, nenhuma)
+# RETRATO E ALARMES (SAC-615): --snapshot roda o --tsv e grava <estado>/pulse-latest.tsv + pulse-latest.meta (0600, temporário
+#   + rename) para o painel da vps-ops; falha, saída parcial ou cabeçalho diferente não substitui o anterior. Os alarmes
+#   locais saem em «Com o maestro», no --tsv (kind alarm) e no --quiet, onde não deixam a batida calar. Detalhe no bloco
+#   do --snapshot abaixo e no leitor de alarmes do Python.
+# TETO DO LINEAR (SAC-727, 2026-12-03): no --markdown, a seção «Teto de ativos do Linear» chama o ops/linear-archive.sh (core-only;
+#   fora do core a seção não aparece). Sem --linear-archive-apply é DRY-RUN (diz quantos ativos e o que arquivaria); com
+#   ele, acima do limiar (230) faz backup integral e arquiva os concluídos e cancelados, nunca card aberto nem épico com fatia
+#   aberta. --no-backlog desliga (não lê o task manager). Cache de 10 min no estado da batuta; no --quiet só fala quando o
+#   resultado não é «nada a fazer». A regra e o fail-closed do backup estão no cabeçalho do próprio ops/linear-archive.sh.
+# Exit: 0 = medido (inclusive com lacunas DECLARADAS) · 2 = entrada quebrada (opção, data, python3/PyYAML ausente, ou a
+#       regra de «viva» ilegível com a lista de peers lida: não se classifica sessão às cegas).
+#       --check-cap: 0 = decisão, medidor e docs dizem o mesmo teto · 1 = desencontro (cada um nomeado) · 2 = entrada quebrada.
+#       --snapshot: 0 = retrato gravado (no meta, rc=0 medido ou rc=3 degradado) · 1 = falha ao gravar ou saída parcial (o
+#       anterior fica) · 2 = uso errado ou conflito de opção · 4 = checkout fora da branch exigida ou com mudança
+#       (BATON_SNAPSHOT_REQUIRE_BRANCH) · 75 = trava ocupada (outra rodada) · outro = o rc do --tsv que falhou (o anterior fica).
 # Determinístico, sem LLM, 0 tokens. Exercitado por lint-selftest.sh (run_baton_pulse_selftests).
 # ===========================================================================
 set -uo pipefail
-REPO=""; FMT="--markdown"; QUIET="0"; SINCE=""; LAST=""; IDLE="20"; STALL="15"; PEERS=""; NOPEERS="0"; FAMILY="1"; SKIP=""; NOGH="0"; SELF=""
+# O TETO DE SESSÕES: o único lugar do número no código. Vem da decisão vigente no grafo
+# (docs/onion/graph/coordenacao-selos-arquivo-2026-11.kg.yaml; D_SESSION_CAP_10_PLUS_5_AGENTS_1119 supera
+# D_SESSION_CAP_8_AND_TMUX_MIGRATION_1116). Mudou a decisão: troque os dois aqui e rode --check-cap.
+SESSION_CAP_DEFAULT="10"
+SESSION_CAP_DECISION="D_SESSION_CAP_10_PLUS_5_AGENTS_1119"
+# As vagas de agente de execução vêm da MESMA decisão («10 sessões + 5 agentes»); o --check-cap confere as duas.
+AGENT_CAP_DEFAULT="5"
+BACKLOG="1"; RECORD="0"; LARCH_APPLY="0"
+SNAPSHOT="0"; SNAP_CONFLICT=""; SNAP_ARGS=()
+# o cabeçalho de colunas do --tsv é CONTRATO do retrato (--snapshot): o painel da vps-ops lê o pulse-latest.tsv por coluna.
+# Mudou o cabeçalho no Python, o --snapshot recusa gravar até este valor mudar junto (e o consumidor ser avisado).
+SNAPSHOT_HEADER=$'kind\tref\tclass\trepo\tidle_min\tqueue\tsource\tdetail'
+for _a in "$@"; do case "${_a}" in --snapshot|--tsv) ;; *) SNAP_ARGS+=("${_a}") ;; esac; done
+CHECKCAP="0"
+REPO=""; MAXI="${SESSION_CAP_DEFAULT}"; FMT="--markdown"; QUIET="0"; SINCE=""; LAST=""; IDLE="20"; STALL="15"; PEERS=""; NOPEERS="0"; FAMILY="1"; SKIP=""; NOGH="0"; SELF=""
 _need() { [ $# -ge 2 ] && [ -n "$2" ] || { echo "baton-pulse: $1 exige um valor" >&2; exit 2; }; }
 while [ $# -gt 0 ]; do
   case "$1" in
-    --markdown|--tsv) FMT="$1" ;;
-    --quiet) QUIET="1" ;;
+    --markdown|--tsv) FMT="$1"; [ "$1" = --markdown ] && SNAP_CONFLICT="${SNAP_CONFLICT} --markdown" ;;
+    --quiet) QUIET="1"; SNAP_CONFLICT="${SNAP_CONFLICT} --quiet" ;;
+    --snapshot) SNAPSHOT="1" ;;
     --since) _need "$@"; shift; SINCE="$1" ;;
     --last-sha) _need "$@"; shift; LAST="$1" ;;
     --idle-min) _need "$@"; shift; IDLE="$1" ;;
@@ -90,7 +220,12 @@ while [ $# -gt 0 ]; do
     --skip-repo) _need "$@"; shift; SKIP="${SKIP}${SKIP:+
 }$1" ;;
     --no-gh) NOGH="1" ;;
+    --max-interactive) _need "$@"; shift; MAXI="$1" ;;
     --self) _need "$@"; shift; SELF="$1" ;;
+    --check-cap) CHECKCAP="1"; SNAP_CONFLICT="${SNAP_CONFLICT} --check-cap" ;;
+    --no-backlog) BACKLOG="0" ;;
+    --record) RECORD="1" ;;
+    --linear-archive-apply) LARCH_APPLY="1" ;;
     --*) echo "baton-pulse: opção desconhecida: $1" >&2; exit 2 ;;
     *) REPO="$1" ;;
   esac
@@ -98,27 +233,178 @@ while [ $# -gt 0 ]; do
 done
 case "${STALL}" in ''|*[!0-9]*|0) echo "baton-pulse: --stall-min inválido (${STALL}) — inteiro >= 1" >&2; exit 2 ;; esac
 case "${IDLE}" in ''|*[!0-9]*|0) echo "baton-pulse: --idle-min inválido (${IDLE}) — inteiro >= 1" >&2; exit 2 ;; esac
+case "${MAXI}" in ''|*[!0-9]*|0) echo "baton-pulse: --max-interactive inválido (${MAXI}) — inteiro >= 1" >&2; exit 2 ;; esac
 case "${BATON_NOW:-0}" in *[!0-9]*) echo "baton-pulse: BATON_NOW inválido (${BATON_NOW}) — epoch em segundos" >&2; exit 2 ;; esac
 case "${LAST}" in ''|*[!0-9a-f]*) [ -z "${LAST}" ] || { echo "baton-pulse: --last-sha inválido (${LAST}) — hexadecimal" >&2; exit 2; } ;; esac
-# --since se valida ANTES de medir (o decide-census custa ~15 s): a forma completa o Python confere de novo
+# --since se valida ANTES de medir (o decide-census custa ~20 s com 79 worktrees, medido em 06/12): a forma completa o Python confere de novo
 [ -z "${SINCE}" ] || LC_ALL=C grep -qE '^([0-9]+|[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9]{2}:[0-9]{2}(:[0-9]{2})?)?Z?)$' <<< "${SINCE}" \
   || { echo "baton-pulse: --since inválido (${SINCE}) — AAAA-MM-DD[THH:MM[:SS]][Z] (UTC) ou epoch" >&2; exit 2; }
 REPO="${REPO:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 [ -d "${REPO}" ] || { echo "baton-pulse: alvo inexistente: ${REPO}" >&2; exit 2; }
+# ── --snapshot (SAC-615): o RETRATO do pulso para o painel da vps-ops (tools/panel/gen-panel.py, que lê e nunca roda o
+#    pulso: 36,7 s e 139 MB por rodada, medido em 07/12). Roda o próprio --tsv uma vez e grava, na pasta de estado:
+#      pulse-latest.tsv   a saída do --tsv, 1ª linha = SNAPSHOT_HEADER (cabeçalho fixo), última = `sha\t<estado>…`
+#      pulse-latest.meta  chave=valor por linha: at (ISO UTC, AAAA-MM-DDTHH:MM:SSZ), rc, sha (do medidor), duration_s,
+#                         state_sha (o sha do estado medido), lines, gaps e, se degradado, degraded (rc=3: sem a
+#                         lista de peers o retrato é gravado mas não viu as sessões; o painel o pinta de vermelho)
+#    Atômico: temporário com ponto na MESMA pasta e rename; modo 0600 (umask 077). Rodada que falha (rc ≠ 0), sai
+#    parcial (sem a linha final `sha`) ou com cabeçalho diferente NÃO substitui o retrato anterior: grava só
+#    pulse-last-fail.meta (at, rc, reason, duration_s) e sai com o rc da falha (1 se o --tsv saiu 0 e veio incompleto).
+#    Duas rodadas ao mesmo tempo: a 2ª sai 75 (trava ocupada) com reason=lock no pulse-last-fail.meta, nunca 0 calado.
+#    BATON_SNAPSHOT_REQUIRE_BRANCH=<b>: o medidor só roda do checkout na branch <b>, sem mudança em .claude/validation,
+#    .claude/utils e ops/load-lease.sh, que a rodada executa (rc 4). tsv e meta trocam em dois rename, não num só: o painel confere o state_sha do meta contra a
+#    última linha do tsv. Quem agenda é o ato ops/baton-pulse-timer.sh (core-only, do maestro).
+if [ "${SNAPSHOT}" = 1 ]; then
+  [ -z "${SNAP_CONFLICT}" ] || { echo "baton-pulse: --snapshot não combina com${SNAP_CONFLICT} (o retrato é sempre o --tsv completo)" >&2; exit 2; }
+  umask 077
+  _sd="${BATON_STATE_DIR:-${XDG_STATE_HOME:-${HOME}/.local/state}/onion/baton}"
+  mkdir -p "${_sd}" || { echo "baton-pulse --snapshot: não criei ${_sd}" >&2; exit 2; }
+  _snap_fail() {  # $1=rc $2=motivo: grava pulse-last-fail.meta (atômico, 0600) e sai com o rc; o retrato anterior fica
+    local _f; _f="$(mktemp "${_sd}/.pulse-last-fail.meta.XXXXXX")" || exit "$1"
+    printf 'at=%s\nrc=%s\nreason=%s\nduration_s=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" "${3:-0}" > "${_f}" \
+      && mv -f "${_f}" "${_sd}/pulse-last-fail.meta" || rm -f "${_f}"
+    echo "baton-pulse --snapshot: retrato NÃO substituído ($2); o anterior fica" >&2; exit "$1"; }
+  # CÓDIGO REVISADO (refutador externo do #1860): a unit roda o medidor do checkout principal, que pode estar numa
+  # feature branch. Com BATON_SNAPSHOT_REQUIRE_BRANCH=<b> (a unit passa main), o medidor só roda se o checkout DELE
+  # está na branch <b> sem mudança rastreada em .claude/validation, .claude/utils e ops/load-lease.sh; senão rc 4, sem medir.
+  if [ -n "${BATON_SNAPSHOT_REQUIRE_BRANCH:-}" ]; then
+    _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    _br="$(git -C "${_here}" symbolic-ref -q --short HEAD 2>/dev/null)" || _br="(HEAD destacado)"
+    [ "${_br}" = "${BATON_SNAPSHOT_REQUIRE_BRANCH}" ] \
+      || _snap_fail 4 "o checkout do medidor está em ${_br}, não em ${BATON_SNAPSHOT_REQUIRE_BRANCH}: código não revisado não roda pelo relógio"
+    _top="$(git -C "${_here}" rev-parse --show-toplevel 2>/dev/null)"
+    git -C "${_top:-${_here}}" diff --quiet HEAD -- .claude/validation .claude/utils ops/load-lease.sh 2>/dev/null \
+      || _snap_fail 4 "o checkout do medidor tem mudança não commitada em .claude/validation, .claude/utils ou ops/load-lease.sh"
+  fi
+  exec 9>>"${_sd}/.pulse-snapshot.lock"
+  if ! command -v flock >/dev/null 2>&1; then echo "baton-pulse --snapshot: flock ausente: rodadas simultâneas NÃO são barradas (lacuna declarada)" >&2
+  elif ! flock -n 9; then _snap_fail 75 "lock: outra rodada em curso segura a trava"; fi
+  _t0="$(date +%s)"
+  _st=""; _sm=""; _se=""; trap 'rm -f ${_st:+"${_st}"} ${_sm:+"${_sm}"} ${_se:+"${_se}"}' EXIT   # antes do mktemp: o 2º que falha não deixa o 1º
+  _st="$(mktemp "${_sd}/.pulse-latest.tsv.XXXXXX")" && _sm="$(mktemp "${_sd}/.pulse-latest.meta.XXXXXX")" && _se="$(mktemp "${_sd}/.pulse-snapshot.err.XXXXXX")" \
+    || { echo "baton-pulse --snapshot: mktemp falhou em ${_sd}" >&2; exit 2; }
+  # o descritor 9 (a trava) NÃO vai ao filho: um neto que sobrevivesse seguraria a trava e calaria as rodadas seguintes
+  bash "${BASH_SOURCE[0]}" "${SNAP_ARGS[@]}" --tsv 9>&- > "${_st}" 2> "${_se}"; _src=$?
+  _dur=$(( $(date +%s) - _t0 )); _at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  _why=""
+  if [ "${_src}" != 0 ]; then _why="o --tsv saiu ${_src}"
+  elif [ "$(head -n1 "${_st}")" != "${SNAPSHOT_HEADER}" ]; then _why="cabeçalho do --tsv diferente do SNAPSHOT_HEADER"; _src=1
+  elif ! LC_ALL=C grep -qE $'^sha\t[0-9a-f]{16}\t' <<< "$(tail -n1 "${_st}")"; then _why="saída parcial (sem a linha final sha)"; _src=1; fi
+  if [ -n "${_why}" ]; then
+    printf 'at=%s\nrc=%s\nreason=%s\nduration_s=%s\n' "${_at}" "${_src}" "${_why}" "${_dur}" > "${_sm}" && chmod 600 "${_sm}" && mv -f "${_sm}" "${_sd}/pulse-last-fail.meta"
+    echo "baton-pulse --snapshot: retrato NÃO substituído (${_why}); o anterior fica" >&2; tail -n 3 "${_se}" >&2
+    exit "${_src}"
+  fi
+  _ssha="$(tail -n1 "${_st}" | cut -f2)"; _lines="$(wc -l < "${_st}")"
+  _msha="$(sha256sum "${BASH_SOURCE[0]}" 2>/dev/null | cut -c1-16)"
+  # MEDIDA DEGRADADA (refutador do SAC-615): sem a lista de peers (ex.: o `claude` fora do PATH da unit), o retrato
+  # sai completo mas cego para as sessões. O critério é a linha de máquina `measure\tsessions\t<MEASURED|DEGRADED>` do
+  # --tsv, nunca a prosa das lacunas; sem a linha, degradado também (fail-closed). Ele é gravado, com rc=3 e o motivo em `degraded`, para o painel
+  # (vermelho com rc ≠ 0) não mostrar «ok» sobre um pulso que não viu as sessões. `gaps` conta as lacunas declaradas.
+  _gaps="$(LC_ALL=C grep -c $'^gap\t' "${_st}")"; _mrc=0; _deg=""
+  _meas="$(LC_ALL=C awk -F'\t' '$1 == "measure" && $2 == "sessions" { print $3 "\t" $8; exit }' "${_st}")"
+  case "${_meas%%$'\t'*}" in
+    MEASURED) ;;
+    DEGRADED) _mrc=3; _deg="sessões não medidas: ${_meas#*$'\t'}" ;;
+    *) _mrc=3; _deg="sessões não medidas: sem a linha measure/sessions no --tsv" ;;
+  esac
+  printf 'at=%s\nrc=%s\nsha=%s\nduration_s=%s\nstate_sha=%s\nlines=%s\ngaps=%s\n' "${_at}" "${_mrc}" "${_msha:-?}" "${_dur}" "${_ssha}" "${_lines}" "${_gaps}" > "${_sm}" \
+    && { [ -z "${_deg}" ] || printf 'degraded=%s\n' "${_deg}" >> "${_sm}"; } \
+    && chmod 600 "${_st}" "${_sm}" && mv -f "${_st}" "${_sd}/pulse-latest.tsv" && mv -f "${_sm}" "${_sd}/pulse-latest.meta" \
+    || { echo "baton-pulse --snapshot: a gravação falhou em ${_sd}" >&2; exit 1; }
+  echo "baton-pulse --snapshot: ${_lines} linha(s) em ${_sd}/pulse-latest.tsv · ${_dur} s · estado ${_ssha}"
+  exit 0
+fi
+# ── --check-cap: o teto dito em um só lugar (SAC-484). O número do código é SESSION_CAP_DEFAULT; a autoridade é a
+#    decisão no grafo; a prosa (baton.md e baton-doctrine.md) é cópia conferida. Desencontro = rc 1, cada um nomeado.
+if [ "${CHECKCAP}" = 1 ]; then
+  command -v python3 >/dev/null 2>&1 || { echo "baton-pulse --check-cap: python3 ausente" >&2; exit 2; }
+  PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${REPO}" "${SESSION_CAP_DEFAULT}" "${SESSION_CAP_DECISION}" "${AGENT_CAP_DEFAULT}" <<'PYCAP'
+import sys, os, re, glob
+repo, cap, dec, acap = sys.argv[1:5]
+try:
+    import yaml
+except ImportError:
+    print('baton-pulse --check-cap: PyYAML ausente', file=sys.stderr); sys.exit(2)
+bad, found = [], None
+for g in sorted(glob.glob(os.path.join(glob.escape(repo), 'docs/onion/graph/*.kg.yaml'))):
+    try: d = yaml.safe_load(open(g, encoding='utf-8')) or {}
+    except Exception as e: print(f'baton-pulse --check-cap: grafo ilegível {g}: {e}', file=sys.stderr); sys.exit(2)
+    for n in d.get('nodes') or []:
+        if isinstance(n, dict) and n.get('id') == dec: found = (g, n)
+    for e in d.get('edges') or []:
+        if isinstance(e, dict) and e.get('to') == dec and e.get('edge_type') == 'SUPERSEDES':
+            bad.append(f'a decisão citada {dec} foi SUPERADA por {e.get("from")} ({os.path.relpath(g, repo)}): o teto do medidor está velho')
+if not found: bad.append(f'a decisão citada {dec} não existe em docs/onion/graph/*.kg.yaml')
+else:
+    g, n = found
+    if n.get('status') != 'done': bad.append(f'{dec} não está selada (status {n.get("status")!r}, esperado done)')
+    # o número ancorado ao substantivo: o rótulo vigente também diz «5 agentes», «15» e «12» (carga), e um teto 5 ou
+    # 15 não pode passar por eles (achado da revisão isolada, 2026-11-21)
+    if not re.search(rf'(?<!\d){re.escape(cap)}\s+sess', str(n.get('label') or '')):
+        bad.append(f'o rótulo de {dec} não diz o teto «{cap} sessões»: «{str(n.get("label") or "")[:120]}»')
+    if not re.search(rf'(?<!\d){re.escape(acap)}\s+agentes', str(n.get('label') or '')):
+        bad.append(f'o rótulo de {dec} não diz as vagas «{acap} agentes» (AGENT_CAP_DEFAULT): «{str(n.get("label") or "")[:120]}»')
+for rel in ('.claude/commands/meta/baton.md', '.claude/commands/common/prompts/baton-doctrine.md'):
+    p = os.path.join(repo, rel)
+    try: txt = open(p, encoding='utf-8').read()
+    except OSError: bad.append(f'{rel} ausente: não há como conferir o teto citado'); continue
+    flat = re.sub(r'\s+', ' ', txt)
+    # toda menção à flag, com ou sem crase, seguida do 1º número em até 30 caracteres sem dígito: «(padrão 4)»,
+    # «`--max-interactive 4`», «: padrão 4» e «é 4» reprovam (achado da revisão isolada: a 1ª forma deixava passar)
+    nums = re.findall(r'--max-interactive`?[^\d]{0,30}?(\d+)', flat)
+    if not nums: bad.append(f'{rel}: não cita o padrão de `--max-interactive` (esperado «padrão {cap}» ou «({cap})»)')
+    for x in nums:
+        if x != cap: bad.append(f'{rel}: diz `--max-interactive` padrão {x}, o medidor usa {cap} ({dec})')
+    if dec not in txt: bad.append(f'{rel}: não cita a decisão vigente {dec}')
+if bad:
+    for b in bad: print(f'CAP_MISMATCH\t{b}')
+    sys.exit(1)
+print(f'CAP_OK\t{cap}\t{dec}\tdecisão vigente, medidor, baton.md e baton-doctrine.md dizem o mesmo (vagas de agente: {acap})')
+PYCAP
+  exit $?
+fi
 git -C "${REPO}" rev-parse --git-dir >/dev/null 2>&1 || { echo "baton-pulse: sem índice git em ${REPO}" >&2; exit 2; }
 command -v python3 >/dev/null 2>&1 || { echo "baton-pulse: python3 ausente — não meço sem ele (nunca 0 em silêncio)" >&2; exit 2; }
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-TMPD="$(mktemp -d)"; trap 'rm -rf "${TMPD}"' EXIT
+TMPD="$(mktemp -d)"; DC_PID=""
+# o censo roda em segundo plano (SAC-855): interrompido o pulso, ele não fica órfão escrevendo num TMPD apagado
+# o kill vai aos FILHOS primeiro: o bash do censo roda o Python em primeiro plano, e matar só o bash deixava o Python
+# órfão (apontado pelo refutador isolado, medido pelo autor: VIVO depois do kill)
+# INT/TERM limpam, desarmam o EXIT e re-levantam o sinal: Ctrl-C também colhe o censo (revisor do pré-PR), uma vez só
+_bp_cleanup() { [ -n "${DC_PID:-}" ] && { pkill -TERM -P "${DC_PID}" 2>/dev/null; kill "${DC_PID}" 2>/dev/null; }; rm -rf "${TMPD}"; }
+# o sinal limpa e se re-levanta (idioma padrão): quem chamou o pulso num laço vê a morte por SIGINT/SIGTERM, não um exit 130
+trap _bp_cleanup EXIT; trap '_bp_cleanup; trap - EXIT INT; kill -INT $$' INT; trap '_bp_cleanup; trap - EXIT TERM; kill -TERM $$' TERM
 if [ "${PEERS}" = "-" ]; then cat > "${TMPD}/peers.json"; PEERS="${TMPD}/peers.json"; fi
 [ -z "${PEERS}" ] || [ -r "${PEERS}" ] || { echo "baton-pulse: --peers ilegível: ${PEERS}" >&2; exit 2; }
 
+# ── carga ── medida ANTES de lançar o censo em fundo (SAC-855, revisor do pré-PR): o censo ao lado inflava a
+# carga que o pulso reporta e que o DESPACHAR compara com a régua.
+LOAD_LINE=""
+if [ -r /proc/loadavg ]; then LOAD_LINE="load1 $(cut -d' ' -f1 /proc/loadavg)"; else LOAD_LINE="não medida (/proc/loadavg ilegível)"; fi
+_ll="$(git -C "${REPO}" rev-parse --show-toplevel 2>/dev/null)/ops/load-lease.sh"
+if [ -f "${_ll}" ]; then
+  bash "${_ll}" check >/dev/null 2>&1; case "$?" in 0) LOAD_LINE="${LOAD_LINE} · lease livre" ;; 3) LOAD_LINE="${LOAD_LINE} · lease OCUPADO (load ≥ HIGH)" ;; *) LOAD_LINE="${LOAD_LINE} · lease não mediu" ;; esac
+else LOAD_LINE="${LOAD_LINE} · lease ausente neste papel"; fi
+# o número da carga e o RESUME da régua, para o DESPACHAR (SAC-584). BATON_LOADAVG troca a fonte (bancada).
+LOAD1="$(LC_ALL=C awk 'NR==1 { print $1 }' "${BATON_LOADAVG:-/proc/loadavg}" 2>/dev/null)"
+case "${LOAD1}" in ''|*[!0-9.]*) LOAD1="" ;; esac
+RESUME_RULE="${ONION_LOAD_RESUME:-}"
+if [ -z "${RESUME_RULE}" ] && [ -r "${_ll%.sh}.conf" ]; then
+  RESUME_RULE="$(LC_ALL=C awk -F= '$0 !~ /^[[:space:]]*#/ && $1 == "ONION_LOAD_RESUME" { sub(/^[^=]*=/, ""); gsub(/[[:space:]]/, ""); print; exit }' "${_ll%.sh}.conf")"
+fi
+case "${RESUME_RULE}" in ''|*[!0-9.]*) RESUME_RULE="12" ;; esac
+
 # ── o que está em voo: o decide-census.sh, achado AO LADO (por referência, nunca reimplementado) ──
-DC_RC=""; DC_FILE="${TMPD}/decide.tsv"
+DC_RC=""; DC_PID=""; DC_FILE="${TMPD}/decide.tsv"
 if [ -n "${BATON_DECIDE_TSV:-}" ]; then
   cp "${BATON_DECIDE_TSV}" "${DC_FILE}" 2>/dev/null && DC_RC="override" || DC_RC="ilegível: ${BATON_DECIDE_TSV}"
 elif [ -f "${HERE}/decide-census.sh" ]; then
   _dca=("${REPO}" --tsv); [ "${NOGH}" = 1 ] && _dca+=(--no-gh); [ -n "${SELF}" ] && _dca+=(--self "${SELF}")
-  bash "${HERE}/decide-census.sh" "${_dca[@]}" > "${DC_FILE}" 2> "${TMPD}/decide.err"; DC_RC="$?"
+  # EM PARALELO com as seções de shell abaixo (SAC-855): o censo é a seção mais longa do shell (~22 s) e nada até o
+  # Python depende dele; o `wait` antes do Python recolhe o rc, e o rc do censo segue decidindo a lacuna como antes.
+  bash "${HERE}/decide-census.sh" "${_dca[@]}" > "${DC_FILE}" 2> "${TMPD}/decide.err" & DC_PID=$!
 else DC_RC="ausente: ${HERE}/decide-census.sh"; fi
 
 # ── a lista de peers do harness ──
@@ -134,28 +420,137 @@ else
   else PEERS_SRC="ausente: ${_cl} (sem binário do harness nesta máquina)"; fi
 fi
 
-# ── carga ──
-LOAD_LINE=""
-if [ -r /proc/loadavg ]; then LOAD_LINE="load1 $(cut -d' ' -f1 /proc/loadavg)"; else LOAD_LINE="não medida (/proc/loadavg ilegível)"; fi
-_ll="$(git -C "${REPO}" rev-parse --show-toplevel 2>/dev/null)/ops/load-lease.sh"
-if [ -f "${_ll}" ]; then
-  bash "${_ll}" check >/dev/null 2>&1; case "$?" in 0) LOAD_LINE="${LOAD_LINE} · lease livre" ;; 3) LOAD_LINE="${LOAD_LINE} · lease OCUPADO (load ≥ HIGH)" ;; *) LOAD_LINE="${LOAD_LINE} · lease não mediu" ;; esac
-else LOAD_LINE="${LOAD_LINE} · lease ausente neste papel"; fi
+# ── pastas de config declaradas (SAC-484): a sessão com CLAUDE_CONFIG_DIR próprio fica fora da lista padrão ──
+# Da pasta só sai a lista de peers (pelo próprio harness) e, no Python, o stat dos transcripts. Uma linha por pasta em
+# ${TMPD}/cfg.tsv: <pasta>\t<arquivo de peers ou vazio>\t<fonte ou motivo da lacuna>.
+CFG_SRC=""; : > "${TMPD}/cfg.tsv"
+_bsd="${BATON_STATE_DIR:-${XDG_STATE_HOME:-${HOME}/.local/state}/onion/baton}"
+if [ -n "${BATON_CONFIG_DIRS:-}" ]; then CFG_SRC="env BATON_CONFIG_DIRS"; tr ':' '\n' <<< "${BATON_CONFIG_DIRS}" > "${TMPD}/cfg.list"
+elif [ -f "${_bsd}/config-dirs.tsv" ]; then
+  if [ -r "${_bsd}/config-dirs.tsv" ]; then CFG_SRC="${_bsd}/config-dirs.tsv"; cut -f1 "${_bsd}/config-dirs.tsv" > "${TMPD}/cfg.list"
+  else CFG_SRC="ilegível: ${_bsd}/config-dirs.tsv"; : > "${TMPD}/cfg.list"; fi
+else CFG_SRC="nenhuma declarada (${_bsd}/config-dirs.tsv ausente)"; : > "${TMPD}/cfg.list"; fi
+_cfgn=0
+while IFS= read -r _cd || [ -n "${_cd}" ]; do
+  # «#» comenta só no começo da linha ou depois de espaço: «/x/a#b» é caminho (achado da revisão isolada)
+  _cd="$(sed -E 's/(^|[[:space:]])#.*$//; s/^[[:space:]]*//; s/[[:space:]]*$//' <<< "${_cd}")"; [ -n "${_cd}" ] || continue
+  case "${_cd}" in "~") _cd="${HOME}" ;; "~/"*) _cd="${HOME}/${_cd#\~/}" ;; esac
+  _cfgn=$((_cfgn + 1)); _cf=""
+  if [ -d "${_cd}" ] && [ "$(realpath "${_cd}")" = "$(realpath -m "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}")" ]; then _cs="padrão"
+  elif [ ! -d "${_cd}" ]; then _cs="ausente: a pasta declarada não existe"
+  elif [ "${NOPEERS}" = 1 ]; then _cs="desligada (--no-peers)"
+  else
+    _cl="${BATON_CLAUDE:-claude}"
+    if ! command -v "${_cl}" >/dev/null 2>&1; then _cs="ausente: ${_cl}"
+    elif CLAUDE_CONFIG_DIR="${_cd}" timeout 20 "${_cl}" agents --json > "${TMPD}/cfg-${_cfgn}.json" 2>/dev/null; then
+      _cf="${TMPD}/cfg-${_cfgn}.json"; _cs="cmd:CLAUDE_CONFIG_DIR=<pasta> ${_cl} agents --json"
+    else _cs="falhou: CLAUDE_CONFIG_DIR=<pasta> ${_cl} agents --json (rc $?)"; fi
+  fi
+  printf '%s\t%s\t%s\n' "${_cd}" "${_cf}" "${_cs}" >> "${TMPD}/cfg.tsv"
+done < "${TMPD}/cfg.list"
 
-OVR="$(env | LC_ALL=C grep -oE '^(BATON_(NOW|STATE_DIR|PROJECTS_DIR|DECIDE_TSV|CLAUDE)|ONION_ASK_DIR)=.*' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+# ── backlog do task manager (fase 2, SAC-507): no máximo UMA leitura por batida, com cache curto ──
+# O tm.sh resolve o provider e lê a chave do .env como DADO (tm.sh, «Segredo»): este script nunca abre o .env.
+# Saída: BL_FILE (a lista de cards em JSON) e BL_SRC (de onde veio, ou o motivo da lacuna).
+BL_FILE=""; BL_SRC=""; BL_ERR=""
+_bttl="${BATON_BACKLOG_TTL_S:-300}"; case "${_bttl}" in ''|*[!0-9]*) _bttl=300 ;; esac
+# o cache tem chave do repo: outro <repo> (outro .env, outro provider) não reusa os cards deste
+_bcache="${_bsd}/backlog-cache-$(printf '%s' "$(git -C "${REPO}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" | sha256sum | cut -c1-12).json"
+if [ "${BACKLOG}" = 0 ]; then BL_SRC="desligado (--no-backlog)"
+else
+  _now="${BATON_NOW:-$(date +%s)}"
+  _bm="$(stat -c %Y "${_bcache}" 2>/dev/null || echo 0)"
+  if [ -r "${_bcache}" ] && [ $((_now - _bm)) -ge 0 ] && [ $((_now - _bm)) -lt "${_bttl}" ]; then
+    BL_FILE="${_bcache}"; BL_SRC="cache de $((_now - _bm))s (teto ${_bttl}s)"
+  else
+    _tm="${BATON_TM:-$(git -C "${REPO}" rev-parse --show-toplevel 2>/dev/null)/.claude/utils/task-manager/tm.sh}"
+    if [ ! -f "${_tm}" ]; then BL_SRC="falhou: ${_tm} ausente"
+    elif (cd "${REPO}" && timeout 30 bash "${_tm}" item.list --state-type backlog,unstarted,triage --with-description --limit "${BATON_BACKLOG_LIMIT:-500}") > "${TMPD}/backlog.json" 2> "${TMPD}/backlog.err"; then
+      BL_FILE="${TMPD}/backlog.json"; BL_SRC="tm.sh item.list (leitura desta batida)"
+      # o cache só grava leitura que terminou E é JSON com «issues» (resposta torta não fica 300 s no cache):
+      # escrita atômica, só do usuário: títulos E corpos de card (podem trazer dado pessoal) ficam fora do repo, em 0600
+      if python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if isinstance(d, dict) and isinstance(d.get("issues"), list) else 1)' "${BL_FILE}" 2>/dev/null \
+         && mkdir -p "${_bsd}" 2>/dev/null && (umask 077; cp "${BL_FILE}" "${_bcache}.tmp.$$") 2>/dev/null; then
+        # chmod explícito: a ACL padrão do diretório vence o umask (medido 2026-11-21: o cache nasceu 644 numa pasta com ACL)
+        chmod 600 "${_bcache}.tmp.$$" 2>/dev/null
+        [ -z "${BATON_NOW:-}" ] || touch -d "@${BATON_NOW}" "${_bcache}.tmp.$$" 2>/dev/null
+        mv -f "${_bcache}.tmp.$$" "${_bcache}" 2>/dev/null || rm -f "${_bcache}.tmp.$$"
+      fi
+    else
+      # só o rc entra na fonte (e por ela no sha): stderr com request-id ou hora mudaria o sha a cada batida da queda
+      BL_SRC="falhou: tm.sh item.list (rc $?)"
+      BL_ERR="$(head -c 200 "${TMPD}/backlog.err" | tr '\n\t' '  ')"
+    fi
+  fi
+fi
 
+OVR="$(env | LC_ALL=C grep -oE '^(BATON_(NOW|STATE_DIR|PROJECTS_DIR|DECIDE_TSV|CLAUDE|PROC|TOPLEVEL_TIMEOUT_S|TM|BACKLOG_TTL_S|LIVENESS|CYCLE|CYCLE_AGE_DAYS|LOADAVG|LINEAR_ARCHIVE|LINEAR_ARCHIVE_TTL_S|ALARM_DIR|ALARM_SOURCES)|ONION_ASK_DIR)=.*' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+
+# O TETO DE ATIVOS DO LINEAR (SAC-727): o ops/linear-archive.sh (core-only) mede e, só com --linear-archive-apply, faz
+# backup integral e arquiva os concluídos e cancelados acima do limiar. Dry-run por padrão. Leitura falha = NÃO MEDIDO,
+# nunca «nada a fazer»; backup falho = nada arquivado (o rc 1 do arquivador sai aqui). Cache de 10 min por repo e modo.
+_linear_archive_section() {
+  _la="${BATON_LINEAR_ARCHIVE:-$(git -C "${REPO}" rev-parse --show-toplevel 2>/dev/null)/ops/linear-archive.sh}"
+  { [ "${FMT}" = "--markdown" ] && [ -f "${_la}" ] && [ "${BACKLOG}" != 0 ]; } || return 0
+  _lac="${_bsd}/linear-archive.$(printf '%s' "${REPO}" | cksum | cut -d' ' -f1).${LARCH_APPLY}"; _lao=""; _larc=""; _lanote=""
+  _lattl="${BATON_LINEAR_ARCHIVE_TTL_S:-600}"; case "${_lattl}" in ''|*[!0-9]*) _lattl=600 ;; esac
+  if [ -s "${_lac}.rc" ] && [ $(( $(date +%s) - $(stat -c %Y "${_lac}.rc" 2>/dev/null || echo 0) )) -lt "${_lattl}" ]; then
+    _lao="$(cat "${_lac}.out" 2>/dev/null)"; _larc="$(cat "${_lac}.rc")"
+    _lanote=" [cache de $(( ($(date +%s) - $(stat -c %Y "${_lac}.rc" 2>/dev/null || echo 0)) / 60 )) min: não é rodada nova]"; _lao="${_lao}${_lanote}"
+  else
+    _laa=(); [ "${LARCH_APPLY}" = 1 ] && _laa=(--apply)
+    _lao="$(cd "${REPO}" && timeout 900 bash "${_la}" ${_laa[@]+"${_laa[@]}"} 2>&1)"; _larc=$?
+    mkdir -p "${_bsd}" 2>/dev/null && printf '%s\n' "${_lao}" > "${_lac}.out" 2>/dev/null && printf '%s\n' "${_larc}" > "${_lac}.rc" 2>/dev/null
+  fi
+  # no --quiet do /loop, «nada a fazer» cala; acima do limiar, erro ou arquivamento falam
+  if [ "${QUIET}" = 1 ] && [ "${_larc}" = 0 ] && grep -q 'nada a fazer' <<< "${_lao}"; then return 0; fi
+  _lam="dry-run"; [ "${LARCH_APPLY}" = 1 ] && _lam="--linear-archive-apply"
+  printf '\n## Teto de ativos do Linear (ops/linear-archive.sh, %s)\n' "${_lam}"
+  case "${_larc}" in
+    0) sed 's/^\([^-]\)/- \1/' <<< "${_lao}" ;;
+    1) printf -- '- LINEAR_ARCHIVE_FAILED (rc 1): %s\n' "$(tr '\n' ' ' <<< "${_lao}" | head -c 600)" ;;
+    124) printf -- '- LINEAR_ARCHIVE_INTERRUPTED (rc 124, teto de 900 s): pode ter arquivado parte; confira o archive-log.tsv do backup do dia%s\n' "${_lanote}" ;;
+    *) printf -- '- NÃO MEDIDO (rc %s): %s\n' "${_larc}" "$(tail -1 <<< "${_lao}")" ;;
+  esac
+}
+
+# A FILA DE PRs (SAC-626): o pulso lista TODOS os PRs abertos do core pelo ops/pr-queue.sh (core-only) — teto,
+# PR_QUEUE_OVER_CAP, PR_STALE, PR_EXTERNAL_UNTRIAGED e a ordem de drenagem. Antes, a lista vinha só do decide-census, e
+# 2 PRs ficaram esquecidos. Fora do core (sem o script) a seção não aparece; fila ilegível diz NÃO MEDIDA, nunca zero.
+_pr_queue_section() {
+  _pq="$(git -C "${REPO}" rev-parse --show-toplevel 2>/dev/null)/ops/pr-queue.sh"
+  if [ "${FMT}" = "--markdown" ] && [ -f "${_pq}" ] && [ "${NOGH}" != 1 ]; then
+    # cache de 10 min no estado da batuta: o /loop bate a cada poucos minutos, e a medição custa 2N chamadas de API
+    _pqc="${_bsd}/pr-queue.$(printf '%s' "${REPO}" | cksum | cut -d' ' -f1).summary"; _pqo=""   # chave por repo: o cache de um não serve ao outro
+    if [ -s "${_pqc}" ] && [ $(( $(date +%s) - $(stat -c %Y "${_pqc}" 2>/dev/null || echo 0) )) -lt "${BATON_PR_QUEUE_TTL:-600}" ]; then
+      _pqo="$(cat "${_pqc}")"; _pqrc=0
+    else _pqo="$(cd "${REPO}" && timeout 120 bash "${_pq}" --summary 2>&1)"; _pqrc=$?
+      [ "${_pqrc}" = 0 ] && { mkdir -p "${_bsd}" 2>/dev/null; printf '%s\n' "${_pqo}" > "${_pqc}.tmp" 2>/dev/null && mv -f "${_pqc}.tmp" "${_pqc}" 2>/dev/null; }
+    fi
+    if [ "${_pqrc}" = 0 ]; then printf '\n## Fila de PRs do core (ops/pr-queue.sh)\n%s\n' "$(sed 's/^/- /' <<< "${_pqo}")"
+    else printf '\n## Fila de PRs do core (ops/pr-queue.sh)\n- NÃO MEDIDA: %s\n' "$(tail -1 <<< "${_pqo}")"; fi
+  fi
+}
+
+if [ -n "${DC_PID:-}" ]; then wait "${DC_PID}"; DC_RC="$?"; DC_PID=""; fi   # colhido: o trap não mata pid reusado
+# a versão do medidor carimba o cache do parse dos transcripts: mudou o código, o cache velho não vale (SAC-855)
+export BATON_SELF_SHA="$(sha256sum "${BASH_SOURCE[0]}" 2>/dev/null | cut -c1-16)"
 PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${REPO}" "${FMT}" "${QUIET}" "${SINCE}" "${LAST}" "${IDLE}" "${PEERS}" "${PEERS_SRC}" \
-  "${FAMILY}" "${SKIP}" "${SELF}" "${HERE}" "${DC_FILE}" "${DC_RC}" "${LOAD_LINE}" "${OVR}" "${STALL}" <<'PY'
+  "${FAMILY}" "${SKIP}" "${SELF}" "${HERE}" "${DC_FILE}" "${DC_RC}" "${LOAD_LINE}" "${OVR}" "${STALL}" "${MAXI}" \
+  "${TMPD}/cfg.tsv" "${CFG_SRC}" "${SESSION_CAP_DECISION}" "${BL_FILE}" "${BL_SRC}" "${AGENT_CAP_DEFAULT}" "${RECORD}" "${BL_ERR}" "${LOAD1}" "${RESUME_RULE}" <<'PY'
 import sys, os, re, json, glob, time, hashlib, subprocess, datetime
 (repo, fmt, quiet, since, last_sha, idle_min, peers_file, peers_src, family, skip, self_sid, here, dc_file, dc_rc,
- load_line, ovr, stall_min) = sys.argv[1:18]
+ load_line, ovr, stall_min, max_inter, cfg_file, cfg_src, cap_decision, bl_file, bl_src, agent_cap, record, bl_err, load1, resume_rule) = sys.argv[1:29]
 stall_s = int(stall_min) * 60
 quiet = quiet == '1'; idle_s = int(idle_min) * 60
 self_sid = self_sid or os.environ.get('CLAUDE_CODE_SESSION_ID', '')
 now = int(os.environ.get('BATON_NOW') or time.time())
 home = os.path.expanduser('~')
 state_dir = os.environ.get('BATON_STATE_DIR') or os.path.join(os.environ.get('XDG_STATE_HOME') or os.path.join(home, '.local/state'), 'onion/baton')
-proj_dir = os.environ.get('BATON_PROJECTS_DIR') or os.path.join(home, '.claude/projects')
+# a pasta padrão é a do harness desta execução: o `claude agents --json` sem prefixo herda o CLAUDE_CONFIG_DIR do
+# ambiente, então o transcript padrão mora na mesma pasta (achado da revisão isolada, 2026-11-21)
+default_cfg = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(home, '.claude')
+proj_dir = os.environ.get('BATON_PROJECTS_DIR') or os.path.join(default_cfg, 'projects')
 ask_dir = os.environ.get('ONION_ASK_DIR') or os.path.join(os.environ.get('XDG_STATE_HOME') or os.path.join(home, '.local/state'), 'onion/maestro-asks')
 try:
     import yaml
@@ -172,14 +567,80 @@ def parse_since(s):
     d = d.replace(hour=int(m.group(2) or 0), minute=int(m.group(3) or 0), second=int(m.group(4) or 0))
     return int(d.timestamp())
 since_ts = parse_since(since)
-def git(*a, cwd=None):
-    r = subprocess.run(['git', '-C', cwd or repo, *a], capture_output=True, text=True); return r.returncode, r.stdout.strip()
+
+# ── backlog do task manager (fase 2, SAC-507): cards ABERTOS com prefixo de dono no título ───────────────
+# O título manda: `[<rótulo>] ...` casa um rótulo da sessão. «· maestro» ou «bloqueado no maestro» é espera do maestro,
+# não trabalho pronto. Estado concluído/cancelado sai. Leitura que falhou é LACUNA (backlog_ok False), nunca lista vazia.
+BL_PREFIX = re.compile(r'^\s*\[([A-Za-z0-9_./, -]+)\]')
+BL_READY_TYPES = ('backlog', 'unstarted', 'triage')
+def mask_secret(x):   # defesa em profundidade: o stderr do tm.sh vai ao chat e ao /loop
+    return re.sub(r'(?i)(bearer\s+|token[=:]\s*|key[=:]\s*|authorization:\s*)\S+|\b(ghp|gho|ghs|lin_api|sk-ant|xox[bp])[_-]?[A-Za-z0-9_-]{6,}', '[REDACTED]', x or '')
+# espera DECLARADA: a causa que trava escrita no card ou no nó. Sem ela, data é previsão e o item é adiantável.
+# Título: a espera dita no nome do card (vale para todo card, como na fase 2). Corpo: só a linha que COMEÇA pela causa,
+# na forma «Causa: …» (prosa técnica como «o hook aguarda o lock» ou «Etapa 0 pré-registrada» não é espera declarada).
+WAIT_TITLE = re.compile(r'·\s*maestro\b|bloqueado (?:no|por)\b|\baguard(?:a|am|amos|ando|ar)\b|\besperando\b|janela\s+de\s+observa[cç][aã]o', re.I)
+WAIT_DECL = re.compile(r'^\s*(?:[-*]\s*)?(?:aguarda|espera|bloqueado (?:no|por)[^:\n]*|pr[ée]-?registro|janela\s+de\s+observa[cç][aã]o|gatilho)\s*:', re.I | re.M)
+BL_NOT_READY = WAIT_TITLE
+try:
+    import zoneinfo; _tz = zoneinfo.ZoneInfo(os.environ.get('BATON_TZ') or 'America/Sao_Paulo')
+except Exception:
+    _tz = datetime.timezone.utc
+today_iso = datetime.datetime.fromtimestamp(now, _tz).strftime('%Y-%m-%d')
+def future_date(v):
+    """A data (AAAA-MM-DD, válida) se for futura em relação a hoje no fuso BATON_TZ, senão ''."""
+    m = re.match(r'(\d{4}-\d{2}-\d{2})', str(v or ''))
+    if not m: return ''
+    try: datetime.date.fromisoformat(m.group(1))
+    except ValueError: return ''   # «2026-13-45» não é data: não vira adiantável
+    return m.group(1) if m.group(1) > today_iso else ''
+ADV = {}   # card ou nó adiantável → data prevista
+CARD_PRIO = {}   # card → prioridade do task manager (1 urgente, 2 alta, 3 normal, 4 baixa, 0 sem); a escada de escalada lê
+BACKLOG, backlog_ok, backlog_skipped, bl_warns, backlog_wait = {}, False, 0, [], 0   # rótulo → [(id, título)]; avisos vão a warns adiante
+if bl_file:
+    try:
+        _bd = json.load(open(bl_file, encoding='utf-8'))
+        _iss = _bd.get('issues') if isinstance(_bd, dict) else None
+        if not isinstance(_iss, list): raise ValueError('sem a lista «issues»')
+        backlog_ok = True
+        try: _lim = max(1, int(os.environ.get('BATON_BACKLOG_LIMIT') or 500))
+        except ValueError: _lim = 500   # valor inválido: o tm.sh já recusou a leitura nova; o cache antigo segue com o padrão
+        if _bd.get('truncated') or len(_iss) >= _lim: bl_warns.append(f'backlog: a leitura bateu no teto de {_lim} cards abertos ({len(_iss)}): card além dele não é visto')
+        for it in _iss:
+            if not isinstance(it, dict): continue
+            title = str(it.get('title') or ''); st = it.get('state') or {}
+            stype = str((st.get('type') if isinstance(st, dict) else '') or '').lower()
+            m = BL_PREFIX.match(title)
+            if not m: continue
+            if stype not in BL_READY_TYPES: backlog_skipped += 1; continue
+            _due = future_date(it.get('dueDate'))
+            # o corpo só conta para card COM data futura (card sem data segue a regra do título; achado da revisão isolada)
+            if WAIT_TITLE.search(title) or (_due and WAIT_DECL.search(str(it.get('description') or ''))):
+                backlog_wait += 1; continue
+            if _due: ADV[str(it.get('identifier') or it.get('id') or '?')] = _due
+            try: CARD_PRIO[str(it.get('identifier') or it.get('id') or '?')] = int(it.get('priority') or 0)
+            except (TypeError, ValueError): pass
+            for own in {o.strip().lower() for o in re.split(r'[/,]', m.group(1)) if o.strip()}:
+                BACKLOG.setdefault(own, []).append((str(it.get('identifier') or it.get('id') or '?'), title))
+    except Exception as e:
+        bl_src = f'ilegível: {e}'
+backlog_measured = backlog_ok
+if bl_err: bl_warns.append(f'backlog: stderr do tm.sh: {mask_secret(bl_err)}')
+def git(*a, cwd=None, timeout=None):
+    # timeout=None (o default de toda chamada) = sem teto, comportamento inalterado; só a varredura de cwd dos peers
+    # passa um teto curto (cwd em mount travado pendura o pulso inteiro). Estouro → (None, '') e quem chamou nomeia a LACUNA.
+    try:
+        r = subprocess.run(['git', '-C', cwd or repo, *a], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, ''
+    return r.returncode, r.stdout.strip()
 def real(p):
     try: return os.path.realpath(p)
     except Exception: return p
+def tilde(x): return re.sub(r'^/home/[^/]+|^/root(?=/|$)', '~', x or '')
 def mins(sec): return None if sec is None else max(0, sec) // 60
 
 gaps, warns = [], []
+warns.extend(bl_warns)   # o backlog é lido antes desta linha (warns ainda não existia: medido no pré-voo)
 if ovr: warns.append(f'override ativo, esta NÃO é a medição de produção: {ovr}')
 _, common = git('rev-parse', '--path-format=absolute', '--git-common-dir')
 main_checkout = real(os.path.dirname(common)) if common else real(repo)
@@ -195,17 +656,20 @@ S = {}   # sid → dict
 def sess(sid):
     return S.setdefault(sid, {'sid': sid, 'name': '', 'cwd': '', 'pid': None, 'status': '', 'state': '', 'kind': '',
                               'beacon': '', 'branch': '', 'started': None, 'act': None, 'act_src': '', 'src': []})
-peers_ok = False
+peers_ok = False; PROCS = []
+def in_peers(s):   # a lista padrão ('peers') ou a de uma pasta de config declarada ('peers@<pasta>')
+    return any(x == 'peers' or x.startswith('peers@') for x in s['src'])
 if peers_file and not peers_src.startswith(('falhou', 'ausente', 'desligada')):
     try:
         data = json.load(open(peers_file, encoding='utf-8'))
         if not isinstance(data, list): raise ValueError('não é lista')
         peers_ok = True
+        PROCS = [x for x in data if isinstance(x, dict)]
         for x in data:
             sid = str(x.get('sessionId') or x.get('id') or '')
             if not sid: continue
             s = sess(sid); s['src'].append('peers')
-            s['name'] = str(x.get('name') or ''); s['cwd'] = real(str(x.get('cwd') or ''))
+            s['name'] = str(x.get('name') or ''); s['cwd'] = real(str(x['cwd'])) if x.get('cwd') else ''
             s['pid'] = x.get('pid'); s['status'] = str(x.get('status') or ''); s['state'] = str(x.get('state') or '')
             s['kind'] = str(x.get('kind') or '')
             if x.get('startedAt'): s['started'] = int(x['startedAt']) // (1000 if int(x['startedAt']) > 10**11 else 1)
@@ -213,6 +677,41 @@ if peers_file and not peers_src.startswith(('falhou', 'ausente', 'desligada')):
         gaps.append(f'lista de peers ilegível ({peers_file}): {e}'); peers_src = f'ilegível: {e}'
 else:
     gaps.append(f'lista de peers NÃO MEDIDA ({peers_src}): na sessão, a ferramenta ListAgents a dá; salve-a em JSON e passe --peers <arquivo>')
+
+# ── pastas de config declaradas (SAC-484): peers de cada uma e o diretório de transcripts dela (só stat) ──────
+CFG = []   # (pasta, rótulo, projects ou None)
+if cfg_src.startswith('ilegível'): gaps.append(f'pastas de config declaradas NÃO MEDIDAS: {cfg_src}')
+for ln in open(cfg_file, encoding='utf-8', errors='replace').read().splitlines():
+    cd, cf, cs = (ln.split('\t') + ['', ''])[:3]
+    cdr = real(cd); lab = tilde(cdr)   # o caminho, não o basename: /a/.claude e /b/.claude não se confundem
+    if cdr in (real(default_cfg), real(os.path.dirname(proj_dir))): continue   # a pasta padrão já é medida
+    if not os.path.isdir(cdr): gaps.append(f'pasta de config declarada {tilde(cd)} {cs}: as sessões dela ficam invisíveis, não «zero»'); continue
+    pj = os.path.join(cdr, 'projects')
+    CFG.append((cdr, lab, pj if os.path.isdir(pj) else None))
+    if not os.path.isdir(pj): gaps.append(f'transcripts de {tilde(cd)} não medidos: {tilde(pj)} ausente (a atividade cai na lista de peers)')
+    if not cf:
+        gaps.append(f'lista de peers de {tilde(cd)} NÃO MEDIDA ({cs}): as sessões dessa pasta ficam invisíveis, não «zero»'); continue
+    try:
+        data = json.load(open(cf, encoding='utf-8'))
+        if not isinstance(data, list): raise ValueError('não é lista')
+    except Exception as e:
+        gaps.append(f'lista de peers de {tilde(cd)} ilegível: {e}'); continue
+    seen_proc = {(str(p.get('pid')), str(p.get('sessionId') or p.get('id') or '')) for p in PROCS}
+    for x in data:
+        if not isinstance(x, dict): continue
+        # o mesmo processo visto por duas listas (pulso rodando com CLAUDE_CONFIG_DIR igual a uma pasta declarada) entra
+        # UMA vez: senão a higiene acusa «mesmo checkout» e «dois terminais» para um processo só (achado da revisão)
+        k = (str(x.get('pid')), str(x.get('sessionId') or x.get('id') or ''))
+        if k not in seen_proc: PROCS.append(x); seen_proc.add(k)
+        sid = str(x.get('sessionId') or x.get('id') or '')
+        if not sid: continue
+        fresh = sid not in S
+        s = sess(sid); s['src'].append(f'peers@{lab}')
+        if fresh or not s['name']:
+            s['name'] = str(x.get('name') or ''); s['cwd'] = real(str(x['cwd'])) if x.get('cwd') else ''
+            s['pid'] = x.get('pid'); s['status'] = str(x.get('status') or ''); s['state'] = str(x.get('state') or '')
+            s['kind'] = str(x.get('kind') or '')
+            if x.get('startedAt'): s['started'] = int(x['startedAt']) // (1000 if int(x['startedAt']) > 10**11 else 1)
 
 # ── faróis: este repo e a família ───────────────────────────────────────────────────────
 beacon_tool = os.path.join(here, 'session-beacon.sh')
@@ -259,21 +758,14 @@ else:
 # ── atividade pelo transcript (só stat) ─────────────────────────────────────────────────
 proj_ok = os.path.isdir(proj_dir)
 if not proj_ok: gaps.append(f'transcripts não medidos: {proj_dir} ausente (a atividade cai só no farol)')
+# as pastas de config declaradas entram SÓ aqui (stat do transcript), nunca na leitura de subagentes adiante
+stat_dirs = ([proj_dir] if proj_ok else []) + [pj for _, _, pj in CFG if pj]
 for s in S.values():
-    if proj_ok:
-        fs = glob.glob(os.path.join(glob.escape(proj_dir), '*', glob.escape(s['sid']) + '.jsonl'))
+    if stat_dirs:
+        fs = [f for d in stat_dirs for f in glob.glob(os.path.join(glob.escape(d), '*', glob.escape(s['sid']) + '.jsonl'))]
         if fs:
             t = int(max(os.path.getmtime(f) for f in fs))
             if s['act'] is None or t > s['act']: s['act'], s['act_src'] = t, 'transcript.mtime'
-
-def pid_alive(pid):
-    try: pid = int(pid)
-    except (TypeError, ValueError): return None
-    if pid <= 0: return False
-    try: os.kill(pid, 0); return True
-    except ProcessLookupError: return False
-    except PermissionError: return True
-    except OverflowError: return False
 
 # ── decide-census: PRs, worktrees, sinais, perguntas, selo, checkpoints ─────────────────
 dc = []
@@ -320,19 +812,101 @@ elif os.path.lexists(ask_dir):
     asks_measured = False; gaps.append(f'perguntas reservadas NÃO MEDIDAS: {ask_dir} não é diretório')
 # o diretório que não existe é «ninguém reservou ainda»: o maestro-ask.sh o cria na 1ª reserva
 
+# ── alarmes locais (SAC-615): a pasta ~/.local/state/onion/alarms/ pelo contrato do onion-vps-vaultwarden
+# (docs/alarms/README.md, SAC-894). Só lê: nunca apaga nem edita (quem limpa é a rodada que passa). Nome com ponto é
+# temporário e se ignora. Por fonte ESPERADA: <fonte>.json presente = falha aberta (vale qualquer que seja o .last-ok);
+# .json ilegível ou fora do contrato = falha aberta também (nunca se ignora); .last-ok com mais de ALARM_DEADMAN_H = homem-morto;
+# nenhum dos dois = «sem sucesso registrado». Fonte que não está na lista = «não declarada». Espelha o b_alarmes() do
+# gerador do painel da vps-ops (tools/panel/gen-panel.py), leitor irmão do mesmo contrato.
+# As FONTES ESPERADAS são da máquina, não do framework: vêm de ops/alarm-sources.txt do checkout medido (core-only)
+# — ops/ não viaja. No adotante e na porta não há o arquivo, e a lista é vazia: o pulso só acusa o que estiver na pasta
+# (fonte não declarada), nunca um «sem sucesso» de uma fonte que aquela máquina não tem (achado do revisor do SAC-615).
+def alarm_sources_file(rp):
+    f = os.path.join(rp, 'ops', 'alarm-sources.txt')
+    try:
+        with open(f, encoding='utf-8') as fh: return [l.strip() for l in fh if l.strip() and not l.lstrip().startswith('#')], f
+    except FileNotFoundError: return [], ''
+    except OSError as e: gaps.append(f'fontes de alarme esperadas NÃO LIDAS ({f}): {e}'); return [], ''
+_rtop = git('rev-parse', '--show-toplevel')[1].strip() or repo
+ALARM_SOURCES, alarm_src_file = alarm_sources_file(_rtop)
+ALARM_DEADMAN_H = 26
+ALARM_NAME = re.compile(r'^([a-z0-9-]+)\.(json|last-ok)$')
+ALARM_ISO = re.compile(r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$')
+alarm_dir = os.environ.get('BATON_ALARM_DIR') or os.path.join(os.environ.get('XDG_STATE_HOME') or os.path.join(home, '.local/state'), 'onion/alarms')
+if os.environ.get('BATON_ALARM_SOURCES') is not None:
+    ALARM_SOURCES = [x for x in os.environ['BATON_ALARM_SOURCES'].split(',') if x]
+ALARMS = []   # (fonte, classe, detalhe); classe OK não acorda a batida
+def alarm_iso_epoch(t): return int(datetime.datetime.strptime(t, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=datetime.timezone.utc).timestamp())
+def one_line(x): return re.sub(r'\s+', ' ', str(x))[:200]
+alarms_measured = True
+if os.path.isdir(alarm_dir) and not os.access(alarm_dir, os.R_OK | os.X_OK):
+    alarms_measured = False; gaps.append(f'alarmes locais NÃO MEDIDOS: {alarm_dir} ilegível (não é «nenhum»)')
+elif os.path.lexists(alarm_dir) and not os.path.isdir(alarm_dir):
+    alarms_measured = False; gaps.append(f'alarmes locais NÃO MEDIDOS: {alarm_dir} não é diretório')
+if alarms_measured:
+    _seen, _odd = {}, []
+    try: _ls = sorted(os.listdir(alarm_dir)) if os.path.isdir(alarm_dir) else []
+    except OSError as e: _ls = []; alarms_measured = False; gaps.append(f'alarmes locais NÃO MEDIDOS: {alarm_dir}: {e}')
+    for f in _ls:
+        if f.startswith('.'): continue   # temporário do contrato (mktemp com ponto)
+        m = ALARM_NAME.match(f)
+        if m: _seen.setdefault(m.group(1), set()).add(m.group(2))
+        elif f.endswith(('.json', '.last-ok')): _odd.append(f)
+    for src in ALARM_SOURCES:
+        kinds = _seen.get(src, set())
+        if 'json' in kinds:
+            try:
+                _jp = os.path.join(alarm_dir, f'{src}.json')
+                if not os.path.isfile(_jp): raise ValueError('não é arquivo regular')   # FIFO ou diretório travariam/derrubariam o open
+                with open(_jp, encoding='utf-8') as fh: a = json.load(fh)
+                ok = (isinstance(a, dict) and sorted(a) == ['cure', 'rc', 'source', 'stage', 'ts'] and a['source'] == src
+                      and type(a['rc']) is int and isinstance(a['ts'], str) and bool(ALARM_ISO.match(a['ts']))
+                      and isinstance(a['stage'], str) and isinstance(a['cure'], str))
+                if ok: ALARMS.append((src, 'OPEN_FAILURE', f'falha aberta: etapa {one_line(a["stage"])}, rc {a["rc"]}, em {a["ts"]} · cura: {one_line(a["cure"])}'))
+                else: ALARMS.append((src, 'UNREADABLE', 'falha aberta: alarme fora do contrato (chaves ou tipos)'))
+            except (OSError, ValueError):
+                ALARMS.append((src, 'UNREADABLE', 'falha aberta: alarme ilegível'))
+            continue
+        if 'last-ok' in kinds:
+            try:
+                _lp = os.path.join(alarm_dir, f'{src}.last-ok')
+                if not os.path.isfile(_lp): raise ValueError('não é arquivo regular')
+                with open(_lp, encoding='utf-8') as fh: t = fh.read(200).strip()
+                if not ALARM_ISO.match(t): raise ValueError(t)
+                age_h = (now - alarm_iso_epoch(t)) / 3600
+            except (OSError, ValueError):
+                ALARMS.append((src, 'UNREADABLE', 'last-ok ilegível')); continue
+            if age_h < -5 / 60: ALARMS.append((src, 'FUTURE', f'last-ok no futuro ({t}): relógio ou gravação errada'))
+            elif age_h > ALARM_DEADMAN_H: ALARMS.append((src, 'DEADMAN', f'homem-morto: último sucesso há {age_h:.0f} h ({t}), limite {ALARM_DEADMAN_H} h'))
+            else: ALARMS.append((src, 'OK', f'último sucesso há {age_h:.1f} h ({t})'))
+            continue
+        ALARMS.append((src, 'NO_SUCCESS', 'sem sucesso registrado (nem alarme nem last-ok), acusado como homem-morto'
+                       + ('' if os.path.isdir(alarm_dir) else f' · a pasta {tilde(alarm_dir)} não existe (nenhuma fonte gravou ainda)')))
+    for src in sorted(set(_seen) - set(ALARM_SOURCES)): ALARMS.append((src, 'UNDECLARED', 'fonte não declarada na lista de esperadas (entra por PR)'))
+    for f in _odd: ALARMS.append((f, 'UNDECLARED', 'arquivo fora do contrato de nome'))
+ALARM_ACT = [x for x in ALARMS if x[1] != 'OK']
+def aline(x): return f'ALARME: {x[0]} · {x[1]} · {x[2]}'
+
 # ── fila de dono declarado: nós open com owner: em todo grafo rastreado ─────────────────
 _, ls = git('-c', 'core.quotePath=false', 'ls-files', '--', '*.kg.yaml')
 owned = {}   # owner → [(grafo, id, impact)]
+node_wait = 0; NODE_LABEL = {}
 for g in ls.splitlines():
     if not g or 'fixtures' in g.split('/') or 'vendor' in g.split('/'): continue
     p = os.path.join(repo, g)
     try: txt = open(p, encoding='utf-8').read()
     except OSError: continue
     if 'owner:' not in txt: continue
-    try: d = yaml.safe_load(txt) or {}
+    # CSafeLoader (libyaml) quando existe: mesmo construtor seguro, parser em C (SAC-827, a mesma troca do decide-census)
+    try: d = yaml.load(txt, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
     except Exception: warns.append(f'grafo que não parseia (fila dele não lida): {g}'); continue
     for n in (d.get('nodes') or []):
         if isinstance(n, dict) and n.get('status') == 'open' and n.get('owner'):
+            _due = future_date(n.get('x_due'))
+            if _due:
+                if n.get('x_wait') or WAIT_TITLE.search(str(n.get('label') or '')): node_wait += 1; continue
+                ADV[str(n.get('id'))] = _due
+            NODE_LABEL[str(n.get('id'))] = str(n.get('label') or '')
             owned.setdefault(str(n['owner']), []).append((g, str(n.get('id')), n.get('impact') or 0))
 
 # ── rótulo e parada por ordem (estado declarado pelo maestro, lido) ─────────────────────
@@ -349,12 +923,19 @@ def read_tsv(name):
     except (OSError, UnicodeDecodeError) as e: return None, p, f'unreadable ({type(e).__name__})'
 own_rows, own_p, own_st = read_tsv('owners.tsv')
 park_rows, park_p, park_st = read_tsv('parked.tsv')
+grant_rows, grant_p, grant_st = read_tsv('grants.tsv')
+child_rows, child_p, child_st = read_tsv('children.tsv')
+if child_st.startswith('unreadable'):
+    gaps.append(f'sessões filhas NÃO LIDAS: {child_p} {child_st} — a posse das filhas e o vencimento das temporárias ficam sem medida')
 park_unknown = park_st.startswith('unreadable')
 if park_unknown:
     gaps.append(f'parada por ordem NÃO MEDIDA: {park_p} {park_st} — fail-closed: nenhuma sessão alcançável é classificada '
                 'ociosa nem recebe oferta (classe PARK_UNMEASURED) até o arquivo voltar a ser legível')
 if own_st.startswith('unreadable'):
     gaps.append(f'rótulos declarados NÃO lidos: {own_p} {own_st} — os rótulos caem nos derivados (nome, pasta)')
+if grant_st.startswith('unreadable'):
+    gaps.append(f'concessões de batuta-de-projeto NÃO LIDAS: {grant_p} {grant_st} — a batuta-de-projeto de cada sessão fica '
+                'DESCONHECIDA (não «nenhuma»); o nível 0 segue, mas a concessão não é medida até o arquivo voltar a ser legível')
 owners_map = {r[0]: r[1] for r in (own_rows or []) if len(r) >= 2}
 def labels_of(s):
     for k in (s['sid'], s['name'], s['cwd']):
@@ -375,6 +956,20 @@ def parked_of(s, labels):
         if ut > now: return True, f'{why} (até {iso(ut)})', None
         return False, '', f'parada de {key} venceu em {iso(ut)} ({why}): não vale mais'
     return False, '', None
+def grant_of(s, labels):
+    """A batuta-de-projeto DECLARADA da sessão (grants.tsv, escrita pelo core por delegação do maestro — NUNCA por este
+    pulso: o nível 0 LÊ e reporta a concessão, não concede nem despacha). Casa a chave da linha contra o id, o nome, a
+    pasta e os rótulos da sessão. → (camada, tem_batuta, por) | None (sessão sem concessão declarada)."""
+    for r in (grant_rows or []):
+        key = r[0].strip()
+        if not key: continue   # linha sem chave não casa ninguém (uma chave vazia casaria a pasta de um cwd com barra final)
+        if key not in (s['sid'], s['name'], os.path.basename(s['cwd'] or ''), *labels): continue
+        camada = r[1] if len(r) > 1 else '?'
+        # fail-closed: a coluna da concessão AUSENTE (linha truncada) não concede — só «sim» escrito concede
+        tem = (r[2].strip().lower() if len(r) > 2 else '') in ('sim', 'yes', 'true', '1')
+        por = r[3] if len(r) > 3 else '?'
+        return (camada, tem, por)
+    return None
 
 # PR ↔ sessão: branch do farol, ou a worktree da branch é o cwd da sessão
 _, wtl = git('worktree', 'list', '--porcelain')
@@ -383,13 +978,47 @@ for ln in wtl.splitlines():
     if ln.startswith('worktree '): cur = real(ln[9:])
     elif ln.startswith('branch refs/heads/') and cur: wt_branch[ln[18:]] = cur
 
+# ── «viva» tem UMA regra (2026-11-24): .claude/utils/orchestration/session-liveness.sh, a mesma do ops/session-open.sh (core-only).
+# Viva = interativa listada, ou de fundo COM pid vivo (kill -0); pid listado e morto = morta. O `state` do registro não
+# decide. Antes daqui o pulso tinha a regra dele e o abridor outra: o mesmo registro de fundo (blocked, sem pid) era
+# UNREACHABLE aqui e «viva neste checkout» lá. Regra ilegível com a lista de peers lida = entrada quebrada (rc 2): não
+# se classifica sessão às cegas. BATON_LIVENESS troca o caminho (bancada).
+liv_tool = os.environ.get('BATON_LIVENESS') or os.path.normpath(os.path.join(here, '..', 'utils', 'orchestration', 'session-liveness.sh'))
+LIVE = {}   # sid → (viva, motivo, id curto)
+if PROCS:
+    try:
+        _r = subprocess.run(['bash', liv_tool, 'classify', '-'], input=json.dumps(PROCS), capture_output=True, text=True, timeout=30)
+        if _r.returncode != 0: raise RuntimeError(f'rc {_r.returncode}: {_r.stderr.strip()[:160]}')
+        for ln in _r.stdout.splitlines():
+            f = ln.split('\t')
+            if len(f) < 9: continue
+            prev = LIVE.get(f[0])
+            if prev and prev[0]: continue   # o mesmo sid em dois processos: basta um vivo
+            LIVE[f[0]] = (f[6] == 'live', f[8], f[7], f[1], None if f[3] == '-' else f[3], '' if f[4] == '-' else f[4], '' if f[5] == '-' else f[5])
+    except Exception as e:
+        print(f'baton-pulse: a regra de «viva» não se leu ({liv_tool}: {type(e).__name__}: {e}): não classifico sessão às cegas', file=sys.stderr)
+        sys.exit(2)
+# o mesmo sessionId em DUAS linhas (o registro de fundo morto e a interativa viva que o retomou no tmux): os campos da
+# sessão saem da linha do VEREDITO (a viva, quando há), nunca da última lida, senão a viva herdava o kind do morto.
+for _sid, _v in LIVE.items():
+    if _sid in S and _v[0]:
+        S[_sid]['kind'] = _v[3]
+        S[_sid]['pid'] = int(_v[4]) if str(_v[4] or '').isdigit() else _v[4]
+        S[_sid]['name'] = _v[5]   # o rótulo (derivado do nome e da pasta) também sai da linha viva
+        S[_sid]['cwd'] = real(_v[6]) if _v[6] else ''
+def peer_dead(s): return in_peers(s) and s['sid'] in LIVE and not LIVE[s['sid']][0]
+
 claimed_owner = set(); claimed_pr = set()
+def l_ok_labels(labels): return bool(labels) and backlog_ok
 for s in S.values():
     labels, lab_src = labels_of(s); s['labels'], s['lab_src'] = labels, lab_src
+    s['grant'] = grant_of(s, labels)
     q = []
     for l in labels:
         if l == 'maestro': continue
-        for (g, nid, imp) in owned.get(l, []): q.append(f'nó {nid} ({os.path.basename(g)}, owner {l})'); claimed_owner.add(l)
+        for (g, nid, imp) in owned.get(l, []):
+            q.append(f'nó {nid} ({os.path.basename(g)}, owner {l})' + (f' · adiantável, prevista {ADV[nid]}' if nid in ADV else '')); claimed_owner.add(l)
+            if nid in ADV: s.setdefault('adv_nodes', []).append(nid)
     for a in asks:
         if a['sid'] == s['sid'] and a['live']: q.append(f'pergunta reservada {a["key"]}')
     for pr in prs:
@@ -397,29 +1026,28 @@ for s in S.values():
            (pr['branch'] in wt_branch and s['cwd'] and wt_branch[pr['branch']] == s['cwd'] and s['cwd'] != main_checkout):
             q.append(f'{pr["ref"]} (CI {pr["ci"]})'); claimed_pr.add(pr['ref'])
     s['queue'] = q
+    s['backlog'] = [c for l in labels for c in BACKLOG.get(str(l).lower(), [])] if l_ok_labels(labels) else []
     pk, why, warn = parked_of(s, labels)
     if warn: warns.append(warn)
-    alive = pid_alive(s['pid']) if s['pid'] is not None else None
+    dead = peer_dead(s)
     idle_for = None if s['act'] is None else now - s['act']
     s['idle_for'] = idle_for
     if pk: cls, note = 'PARKED', why
-    elif park_unknown and not (s['pid'] is not None and alive is False) and not ('peers' not in s['src'] and s['beacon'] in ('orphan', 'stale')):
+    elif park_unknown and not dead and not (not in_peers(s) and s['beacon'] in ('orphan', 'stale')):
         cls, note = 'PARK_UNMEASURED', f'estado de parada não medido ({park_st}): sem oferta'
-    elif s['pid'] is not None and alive is False: cls, note = 'UNREACHABLE', f'pid {s["pid"]} morto'
-    elif 'peers' in s['src'] and s['pid'] is None and s['kind'] == 'background' and s['state'] != 'working':
-        cls, note = 'UNREACHABLE', f'sessão de fundo sem processo (state {s["state"] or "?"})'
-    elif 'peers' not in s['src'] and s['beacon'] in ('orphan', 'stale'): cls, note = 'UNREACHABLE', f'farol {s["beacon"]}'
-    elif 'peers' not in s['src'] and peers_ok: cls, note = 'UNREACHABLE', f'farol {s["beacon"]}, mas fora da lista de peers do harness (que foi lida)'
+    elif dead: cls, note = 'UNREACHABLE', LIVE[s['sid']][1]
+    elif not in_peers(s) and s['beacon'] in ('orphan', 'stale'): cls, note = 'UNREACHABLE', f'farol {s["beacon"]}'
+    elif not in_peers(s) and peers_ok: cls, note = 'UNREACHABLE', f'farol {s["beacon"]}, mas fora da lista de peers do harness (que foi lida)'
     elif s['status'] == 'busy': cls, note = 'ACTIVE', 'harness: busy'
     elif idle_for is not None and idle_for < idle_s: cls, note = 'ACTIVE', f'atividade há {mins(idle_for)}min ({s["act_src"]})'
     else:
-        cls = 'IDLE_WITH_QUEUE' if q else 'IDLE_NO_QUEUE'
+        cls = 'IDLE_WITH_QUEUE' if q else ('IDLE_WITH_BACKLOG' if s['backlog'] else 'IDLE_NO_QUEUE')
         note = (f'sem atividade há {mins(idle_for)}min ({s["act_src"]})' if idle_for is not None else 'ociosa pelo harness; duração NÃO medida')
         if s['state'] == 'blocked' or s['status'] == 'waiting': note += ' · espera o maestro'
     s['cls'], s['note'] = cls, note
 
 # farol STALE sem peer é rastro velho (fora do TTL do farol), não sessão: sai da tabela e da contagem, e vira uma linha
-stale_traces = sorted(s['sid'] for s in S.values() if 'peers' not in s['src'] and s['beacon'] == 'stale' and s['cls'] == 'UNREACHABLE')
+stale_traces = sorted(s['sid'] for s in S.values() if not in_peers(s) and s['beacon'] == 'stale' and s['cls'] == 'UNREACHABLE')
 for sid in stale_traces: del S[sid]
 # ── subagentes das sessões vivas: o SINTOMA do agente parado num tool_use sem resultado (SAC-421) ──
 # Medido em 2026-11-12: o transcript do subagente mora em <projects>/<projeto>/<sessionId>/subagents/agent-<id>.jsonl
@@ -447,13 +1075,9 @@ def md_code(s):
 # ferramentas cujo resultado ENCERRA o agente: o subagente entrega por SubagentHandback; o agente da ferramenta Workflow
 # entrega por StructuredOutput (medido em 2026-11-12: 4744 dos 4851 transcripts de workflow da máquina terminam assim)
 FINAL_TOOLS = ('SubagentHandback', 'StructuredOutput')
-def agent_state(path):
-    """→ (classe, nota, comando pendente). Classe pelo FIM do transcript, nunca pela prosa.
-    Pendente = tool_use cujo id não teve tool_result. Só o tool_result do MESMO id fecha, nunca uma linha user de texto:
-    a cutucada do líder («The coordinator sent a message while you were working») chega no meio da ferramenta e não a
-    resolve (achado do refutador, 2026-11-12). Nada ABANDONA uma pendência: depois da cutucada o harness roda dois fluxos
-    do assistente ao mesmo tempo, e em 12 de 14 «abandonos» medidos o resultado chegou depois (re-revisão, 2026-11-12).
-    Pendência aberta nunca é DONE, nem com texto final; o abandono legítimo fica STALLED, falha ruidosa."""
+def _agent_parse(path):
+    """O que do transcript depende SÓ do arquivo (o parse inteiro, a parte cara): a classe, que depende de «agora», sai
+    de agent_state. → dict serializável em JSON, ou {'err': nota} (SAC-855: o parse cabe no cache entre batidas)."""
     pend, last, n, handback, last_res, last_ts = {}, None, 0, '', '', None
     try:
         with open(path, encoding='utf-8') as fh:
@@ -476,30 +1100,86 @@ def agent_state(path):
                         rc = b.get('content'); last_res = rc if isinstance(rc, str) else json.dumps(rc, ensure_ascii=False)
                         # entrega com is_error não é fim: o agente tenta de novo (65 casos reais, refutador 2026-11-12)
                         if hit and hit[1].get('name') in FINAL_TOOLS and not b.get('is_error'): handback = hit[1]['name']
+        mtime = int(os.path.getmtime(path))
     except (OSError, UnicodeDecodeError) as e:
-        return 'AGENT_UNMEASURED', f'transcript ilegível ({type(e).__name__}): NÃO medido', ''
-    if not n: return 'AGENT_UNMEASURED', 'transcript sem entrada user/assistant legível: NÃO medido', ''
-    # a idade é a da última entrada user/assistant (o carimbo dela), não o mtime: a linha `attachment` que o harness grava
-    # depois do fim não é atividade (medido: 66 agentes de Workflow terminam em StructuredOutput + attachment). Sem carimbo, mtime.
-    age = None
-    if last_ts:
-        try: age = now - int(datetime.datetime.fromisoformat(str(last_ts).replace('Z', '+00:00')).timestamp())
-        except ValueError: age = None
-    if age is None or age < 0: age = now - int(os.path.getmtime(path))   # carimbo no futuro não é idade: cai no mtime
-    if pend:
-        pl = [b for _, b in pend.values()]
-        cmd = agent_cmd(pl[0]) + (f' (+{len(pl) - 1} pendente(s))' if len(pl) > 1 else '')   # o 1º da leva é o que segura os outros
-        if age > stall_s: return 'AGENT_STALLED', f'tool_use sem tool_result há {mins(age)}min', cmd
-        return 'AGENT_RUNNING', f'tool_use em curso há {mins(age)}min', cmd
-    if handback: return 'AGENT_DONE', f'relatório entregue ({handback}) há {mins(age)}min', ''
+        return {'err': f'transcript ilegível ({type(e).__name__}): NÃO medido'}
+    if not n: return {'err': 'transcript sem entrada user/assistant legível: NÃO medido'}
+    pl = [b for _, b in pend.values()]
+    # o 1º da leva é o que segura os outros
+    cmd = (agent_cmd(pl[0]) + (f' (+{len(pl) - 1} pendente(s))' if len(pl) > 1 else '')) if pl else ''
     c = (last.get('message') or {}).get('content')
     blocks = c if isinstance(c, list) else [{'type': 'text', 'text': c}]
     txt = ' '.join(str(b.get('text') or '') for b in blocks if isinstance(b, dict) and b.get('type') == 'text')
+    return {'pend': bool(pl), 'cmd': cmd, 'handback': handback, 'last_ts': last_ts, 'mtime': mtime, 'last_type': last['type'],
+            'txt_final': bool(txt.strip()) and (last.get('message') or {}).get('stop_reason') != 'tool_use',
+            'interrupted': txt.startswith('[Request interrupted'), 'k137': 'Exit code 137' in last_res}
+
+# CACHE DO PARSE ENTRE BATIDAS (SAC-855): medido em 06/12, o parse integral de 2.979 transcripts custava 64 s de 196 s
+# por batida, e quase todos são de agente que já terminou (o arquivo não muda). A chave é (st_size, st_mtime_ns): o
+# transcript só cresce por append, que muda os dois. O cache leva o sha do próprio medidor (BATON_SELF_SHA): mudou o
+# código do parse, o cache inteiro se descarta (sem o sha, não há cache). Fica só o que a batida viu; BATON_AGENT_CACHE=0 desliga.
+agent_cache_ver = os.environ.get('BATON_SELF_SHA') or ''
+AGENT_CACHE_ON = os.environ.get('BATON_AGENT_CACHE', '1') != '0' and bool(agent_cache_ver)
+agent_cache_path = os.path.join(state_dir, 'agent-parse-cache.json')
+AGENT_CACHE, AGENT_CACHE_SEEN, agent_cache_hits, agent_cache_calls = {}, {}, 0, 0
+# a entrada só vale com TODAS as chaves que o agent_state lê, cada uma do tipo dela: cache truncado ou adulterado relê,
+# nunca derruba o pulso (refutador isolado: a chave presente com tipo errado quebrava em md_code e no now - mtime)
+AGENT_P_TYPES = {'pend': bool, 'cmd': str, 'handback': str, 'last_ts': (str, type(None)), 'mtime': (int, float),
+                 'last_type': str, 'txt_final': bool, 'interrupted': bool, 'k137': bool}
+def agent_p_ok(p): return isinstance(p, dict) and (isinstance(p.get('err'), str) or all(k in p and isinstance(p[k], t) for k, t in AGENT_P_TYPES.items()))
+if AGENT_CACHE_ON:
+    try:
+        with open(agent_cache_path, encoding='utf-8') as _fh: _c = json.load(_fh)
+        if isinstance(_c, dict) and _c.get('v') == agent_cache_ver and isinstance(_c.get('e'), dict): AGENT_CACHE = _c['e']
+    except (OSError, ValueError): AGENT_CACHE = {}
+def agent_parse_cached(path):
+    global agent_cache_hits, agent_cache_calls
+    agent_cache_calls += 1
+    try: st = os.stat(path); key = [st.st_size, st.st_mtime_ns]
+    except OSError: return _agent_parse(path)   # sumiu: o parse diz «ilegível», sem cache
+    hit = AGENT_CACHE.get(path) if AGENT_CACHE_ON else None
+    if isinstance(hit, dict) and hit.get('key') == key and agent_p_ok(hit.get('p')):
+        agent_cache_hits += 1; AGENT_CACHE_SEEN[path] = hit; return hit['p']
+    p = _agent_parse(path)
+    if AGENT_CACHE_ON: AGENT_CACHE_SEEN[path] = {'key': key, 'p': p}
+    return p
+def agent_cache_save():
+    if not AGENT_CACHE_ON: return
+    tmp = f'{agent_cache_path}.tmp.{os.getpid()}'
+    try:
+        os.makedirs(state_dir, exist_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600); os.fchmod(fd, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh: json.dump({'v': agent_cache_ver, 'e': AGENT_CACHE_SEEN}, fh, ensure_ascii=False)
+        os.replace(tmp, agent_cache_path)
+    except OSError:
+        try: os.unlink(tmp)
+        except OSError: pass
+
+def agent_state(path):
+    """→ (classe, nota, comando pendente). Classe pelo FIM do transcript, nunca pela prosa.
+    Pendente = tool_use cujo id não teve tool_result. Só o tool_result do MESMO id fecha, nunca uma linha user de texto:
+    a cutucada do líder («The coordinator sent a message while you were working») chega no meio da ferramenta e não a
+    resolve (achado do refutador, 2026-11-12). Nada ABANDONA uma pendência: depois da cutucada o harness roda dois fluxos
+    do assistente ao mesmo tempo, e em 12 de 14 «abandonos» medidos o resultado chegou depois (re-revisão, 2026-11-12).
+    Pendência aberta nunca é DONE, nem com texto final; o abandono legítimo fica STALLED, falha ruidosa."""
+    p = agent_parse_cached(path)
+    if 'err' in p: return 'AGENT_UNMEASURED', p['err'], ''
+    # a idade é a da última entrada user/assistant (o carimbo dela), não o mtime: a linha `attachment` que o harness grava
+    # depois do fim não é atividade (medido: 66 agentes de Workflow terminam em StructuredOutput + attachment). Sem carimbo, mtime.
+    age = None
+    if p['last_ts']:
+        try: age = now - int(datetime.datetime.fromisoformat(str(p['last_ts']).replace('Z', '+00:00')).timestamp())
+        except ValueError: age = None
+    if age is None or age < 0: age = now - p['mtime']   # carimbo no futuro não é idade: cai no mtime
+    if p['pend']:
+        if age > stall_s: return 'AGENT_STALLED', f'tool_use sem tool_result há {mins(age)}min', p['cmd']
+        return 'AGENT_RUNNING', f'tool_use em curso há {mins(age)}min', p['cmd']
+    if p['handback']: return 'AGENT_DONE', f'relatório entregue ({p["handback"]}) há {mins(age)}min', ''
     # o bloco de texto do meio de um turno tem stop_reason tool_use (blocos gravados um por linha): não é o fim
-    if last['type'] == 'assistant' and txt.strip() and (last.get('message') or {}).get('stop_reason') != 'tool_use': return 'AGENT_DONE', f'texto final do assistente há {mins(age)}min', ''
-    if last['type'] == 'user' and txt.startswith('[Request interrupted'): return 'AGENT_DONE', f'interrompido pelo humano há {mins(age)}min', ''
+    if p['last_type'] == 'assistant' and p['txt_final']: return 'AGENT_DONE', f'texto final do assistente há {mins(age)}min', ''
+    if p['last_type'] == 'user' and p['interrupted']: return 'AGENT_DONE', f'interrompido pelo humano há {mins(age)}min', ''
     if age > stall_s:   # sem pendência, sem fim e sem escrita: não é «rodando» (achado do refutador: RUNNING eterno)
-        k137 = ' · último tool_result: Exit code 137 (processo morto)' if 'Exit code 137' in last_res else ''
+        k137 = ' · último tool_result: Exit code 137 (processo morto)' if p['k137'] else ''
         return 'AGENT_SILENT', f'sem pendência, sem texto final e sem escrita há {mins(age)}min{k137}', ''
     return 'AGENT_RUNNING', f'última escrita há {mins(age)}min, sem tool_use pendente', ''
 AG = []   # subagentes das sessões vivas (não UNREACHABLE) e desta sessão
@@ -518,18 +1198,517 @@ if agents_measured:
             cls_a, note_a, cmd_a = agent_state(f)
             AG.append({'sid': sid, 'aid': aid, 'cls': cls_a, 'note': note_a, 'cmd': cmd_a, 'desc': redact(desc),
                        'rel': f[f.rindex('/subagents/') + 1:]})
+    agent_cache_save()
 else: gaps.append(f'subagentes NÃO MEDIDOS: {proj_dir} ' + ('ilegível' if proj_ok else 'ausente') + ' (não é «nenhum parado»)')
 AORD = {c: i for i, c in enumerate(('AGENT_STALLED', 'AGENT_UNMEASURED', 'AGENT_SILENT', 'AGENT_RUNNING', 'AGENT_DONE'))}
 AG.sort(key=lambda a: (AORD[a['cls']], a['sid'], a['aid']))
 acnt = {c: sum(1 for a in AG if a['cls'] == c) for c in AORD}
 AG_ALERT = ('AGENT_STALLED', 'AGENT_SILENT', 'AGENT_UNMEASURED')   # só estes entram no sha: RUNNING e DONE mudam toda batida
 
+# ── peças: a sessão dona de cada peça estratégica (D_BACKBONE_OWNER_1112, cláusula 8 da doutrina) ──────────
+# A peça é o membro com `piece: true` no members.yaml (o `kind:` segue sendo a NATUREZA, validada por enum). O dono se
+# resolve em ORDEM FIXA, parando na 1ª que responde (a forma do Spotify Portal AI Explorer): (1) `owner_session` do
+# members.yaml; (2) owners.tsv, a linha cujo rótulo é o id da peça (a chave é o NOME da sessão); (3) a sessão do core,
+# último recurso. Casa pelo NOME da sessão, nunca pelo ref/sessionId: a retomada troca o ref e mantém o nome.
+# Peça sem dono é AVISO, nunca bloqueio, e cada aviso traz o card de arranque como TEXTO: o pulso nunca abre sessão.
+def card_of(lp, name):
+    import shlex
+    where = re.sub(r'^/home/[^/]+|^/root(?=/|$)', '~', lp) if isinstance(lp, str) and lp.startswith('/') else '<local_path>'
+    return f'cd {where} && claude --name {shlex.quote(name)}'
+PIECES = []; pieces_src = ''
+try:
+    _members = (yaml.safe_load(open(os.path.join(repo, 'docs/evolution/federation/members.yaml'), encoding='utf-8')) or {}).get('members') or []
+    pieces_src = 'members.yaml'
+except OSError: _members, pieces_src = [], 'sem members.yaml neste papel'
+except Exception as e:
+    _members, pieces_src = [], 'NÃO MEDIDAS'; gaps.append(f'peças NÃO MEDIDAS: members.yaml ilegível ({e})')
+_live = [s for s in S.values() if s['cls'] != 'UNREACHABLE']
+# O 1º degrau é o LEITOR ÚNICO de posse (D_SESSION_ONE_OWNERSHIP_REGISTRY_BY_NAME_1120, 2026-11-20):
+# .claude/utils/orchestration/ownership.sh, o mesmo que o ops/session-open.sh (core-only) lê, sobre o members.yaml deste papel (e a
+# lista privada de sessões donas). O pulso não relê a owner_session por conta própria: leitor ausente ou falho deixa o
+# 1º degrau NÃO MEDIDO (a peça sai PIECE_UNMEASURED), nunca cai calado no owners.tsv ou no core.
+own_reader = os.environ.get('BATON_OWNERSHIP') or os.path.normpath(os.path.join(here, '..', 'utils', 'orchestration', 'ownership.sh'))
+own_map, own_err = None, ''
+own_dirs = set()   # a pasta de cada sessão dona (o 3º campo do `ownership.sh list`)
+if _members:
+    try:
+        _r = subprocess.run(['bash', own_reader, 'list', '--members', os.path.join(repo, 'docs/evolution/federation/members.yaml')],
+                            capture_output=True, text=True, timeout=30)
+        if _r.returncode != 0: raise RuntimeError(f'rc {_r.returncode}: {_r.stderr.strip()[:160]}')
+        own_map = {}
+        for ln in _r.stdout.splitlines():
+            f = ln.split('\t')
+            if len(f) >= 4 and f[0]:
+                own_map[f[0]] = (f[1], 'lista privada' if f[3] == 'privada' else f[3])
+                if f[1] not in ('', '-') and f[2].startswith('/'): own_dirs.add(real(f[2]))
+    except Exception as e:
+        own_err = f'{type(e).__name__}: {e}'
+        gaps.append(f'leitor de posse NÃO lido ({own_reader}: {own_err}): o dono pela owner_session fica NÃO MEDIDO')
+for m in _members:
+    if not isinstance(m, dict) or m.get('piece') is not True: continue
+    pc = {'id': str(m.get('id')), 'lp': m.get('local_path'), 'sponsor': str(m.get('sponsor') or '')}
+    lp_r = real(pc['lp']) if isinstance(pc['lp'], str) and pc['lp'].startswith('/') else ''
+    hit = next((r[0] for r in (own_rows or []) if len(r) >= 2 and r[1] == pc['id']), None)
+    if own_map is None:
+        pc['owner'], pc['osrc'] = '?', 'leitor de posse falhou'
+    elif pc['id'] in own_map: pc['owner'], pc['osrc'] = own_map[pc['id']]
+    elif hit: pc['owner'], pc['osrc'] = hit, 'owners.tsv'
+    else: pc['owner'], pc['osrc'] = 'core', 'core (último recurso)'
+    if pc['osrc'].startswith('core'):   # o core se reconhece pelo checkout da fonte, como no rótulo derivado
+        match = [s for s in _live if 'core' in s['labels']]
+    else: match = [s for s in _live if s['name'] == pc['owner']]
+    in_repo = [s for s in _live if lp_r and s['cwd'] and (real(s['cwd']) == lp_r or real(s['cwd']).startswith(lp_r + '/'))]
+    pc['card'] = ''
+    if not peers_ok:
+        pc['cls'], pc['note'] = 'PIECE_UNMEASURED', 'sem a lista de peers não há nome de sessão a casar: NÃO medido, nunca «sem dono»'
+    elif own_map is None:   # o 1º degrau não se leu: cair no owners.tsv ou no core seria palpite
+        pc['cls'], pc['note'] = 'PIECE_UNMEASURED', f'o leitor de posse falhou ({own_err[:120]}): o 1º degrau NÃO medido, nunca «sem dono»'
+    elif pc['osrc'].startswith('core') and own_st.startswith('unreadable'):   # o 2º degrau não se leu: cair no core seria palpite
+        pc['cls'], pc['note'] = 'PIECE_UNMEASURED', f'sem owner_session e o owners.tsv {own_st}: a ordem parou no 2º degrau, NÃO medido'
+    elif match:
+        pc['cls'], pc['note'] = 'PIECE_OWNED', 'dono vivo: ' + ', '.join(f'{s["name"] or "core"} ({s["cls"]})' for s in match)
+    elif in_repo:
+        pc['cls'] = 'PIECE_OWNER_NAME_MISMATCH'
+        pc['note'] = 'há sessão viva no repo da peça com outro nome: ' + ', '.join(f'«{s["name"] or "sem nome"}» ({s["cls"]})' for s in in_repo) + \
+                     f'; o dono declarado é «{pc["owner"]}» (retomada troca ref e nome: não é dono ausente)'
+        pc['card'] = f'na sessão viva, /rename {pc["owner"]}; ou abra: {card_of(pc["lp"], pc["owner"])}'
+    else:
+        pc['cls'], pc['note'] = 'PIECE_UNOWNED', f'nenhuma sessão viva com o nome «{pc["owner"]}»'
+        pc['card'] = card_of(pc['lp'], pc['owner'] if not pc['osrc'].startswith('core') else pc['id'])
+    if pc['osrc'].startswith('core') and pc['cls'] != 'PIECE_UNMEASURED': warns.append(f'peça {pc["id"]} sem owner_session nem linha no owners.tsv: o dono caiu no core (último recurso)')
+    PIECES.append(pc)
+PORD = {c: i for i, c in enumerate(('PIECE_UNOWNED', 'PIECE_OWNER_NAME_MISMATCH', 'PIECE_UNMEASURED', 'PIECE_OWNED'))}
+PIECES.sort(key=lambda p: (PORD[p['cls']], p['id']))
+PIECE_ALERT = ('PIECE_UNOWNED', 'PIECE_OWNER_NAME_MISMATCH', 'PIECE_UNMEASURED')
+pc_line = ('peças: ' + ' · '.join(f'{c} {sum(1 for p in PIECES if p["cls"] == c)}' for c in PORD)) if PIECES else f'peças: nenhuma declarada ({pieces_src})'
+
+# ── higiene das sessões (D_SESSION_HYGIENE_TMUX_WORKTREE_1114, cláusula 9 da doutrina) ──────────────────
+# Por PROCESSO dos peers (o mesmo sessionId aparece em dois pids quando a sessão foi retomada em dois terminais: S funde
+# por sid, aqui não). Só processo interativo e vivo. Aviso, nunca bloqueio. Lê de <proc> (BATON_PROC, padrão /proc):
+#   stat    o estado (3º campo DEPOIS do último ')': o comm pode ter espaço e parêntese, «tmux: server» quebra o awk) e o ppid;
+#   comm    o nome, para subir a árvore e para conferir que o pid é `claude` ANTES de abrir o environ;
+#   environ SÓ do processo claude, e dele SÓ a chave TMUX (presença; o valor e o resto nunca saem: pode haver segredo).
+#   SESSION_STOPPED       estado T|t: a sessão suspensa (Ctrl+Z, SIGSTOP) é invisível ao harness, que a lista como idle.
+#   SESSION_NOT_IN_TMUX   sem TMUX no environ e sem ancestral tmux: fora do tmux não há como reanexar nem sobreviver a
+#                         reboot ou ao fim do processo do terminal (ssh puro cai com a conexão; mosh sobrevive à queda de rede, não a isto).
+#   SESSION_SAME_CHECKOUT duas interativas vivas no mesmo checkout git (topo git do cwd, não a worktree): a 2ª vai de --worktree.
+#                         SÓ dentro de repo git: fora dele o remédio --worktree não existe, então não se classifica. O rev-parse por
+#                         cwd tem teto curto (BATON_TOPLEVEL_TIMEOUT_S, padrão 5s); estouro vira HYGIENE_UNMEASURED, nunca «mesmo checkout» por palpite.
+#   SESSION_CAP           SESSÕES interativas distintas (dedupe por sid) acima de --max-interactive (padrão SESSION_CAP_DEFAULT, da decisão SESSION_CAP_DECISION).
+#   Ilegível nunca é limpo: estado ou árvore que não se leem saem como lacuna nomeada (HYGIENE_UNMEASURED), não «em tmux».
+proc_root = os.environ.get('BATON_PROC') or '/proc'
+try: toplevel_timeout = float(os.environ.get('BATON_TOPLEVEL_TIMEOUT_S') or 5)
+except ValueError: toplevel_timeout = 5.0
+def proc_stat(pid):
+    """→ (estado, ppid) ou None. O comm entre parênteses pode ter espaço e ')': corta no ÚLTIMO ')'."""
+    try: raw = open(os.path.join(proc_root, str(pid), 'stat'), encoding='utf-8', errors='replace').read()
+    except OSError: return None
+    i = raw.rfind(')'); f = raw[i + 2:].split() if i >= 0 else []
+    return (f[0], int(f[1])) if len(f) >= 2 and f[1].isdigit() else None
+def proc_comm(pid):
+    try: return open(os.path.join(proc_root, str(pid), 'comm'), encoding='utf-8', errors='replace').read().strip()
+    except OSError: return None
+def has_tmux_key(pid):
+    """True|False|None (não lido). SÓ a chave: o valor e as outras variáveis nunca entram em memória além do split."""
+    try: raw = open(os.path.join(proc_root, str(pid), 'environ'), 'rb').read()
+    except OSError: return None
+    return any(e.startswith(b'TMUX=') for e in raw.split(b'\0'))
+def tmux_name(x): return re.sub(r'[^A-Za-z0-9_-]+', '-', x or 'sessao').strip('-') or 'sessao'
+home_dir = real(os.environ.get('HOME') or os.path.expanduser('~'))
+def opener_name(cwd):
+    """O abridor ops/session-open.sh (core-only) resolve ~/<nome> e EXIGE repo: a cura por ele só vale quando o cwd é a
+    RAIZ de um repo em ~/<basename> — então o nome a imprimir é esse basename, nunca o `name` do harness (que pode ser
+    vazio → «sessao» rc 2) nem o de uma worktree (cujo cwd não fica em ~/<nome>, abriria o checkout principal). Fora
+    disso → None, e o pulso imprime só a forma `tmux new -s`. Retorna o basename do repo, ou None."""
+    if not cwd or os.path.dirname(cwd) != home_dir: return None
+    rc_t, top = git('rev-parse', '--show-toplevel', cwd=cwd, timeout=toplevel_timeout)
+    return os.path.basename(cwd) if rc_t == 0 and top and real(top) == cwd else None
+HY, hy_gaps = [], []
+inter = []
+for x in PROCS:
+    pid = x.get('pid')
+    # vivo = existe <proc>/<pid>/stat (a mesma fonte que se lê a seguir; com o /proc real é o kill -0 sem sinal)
+    if x.get('kind') != 'interactive' or not str(pid or '').isdigit() or not os.path.exists(os.path.join(proc_root, str(pid), 'stat')): continue
+    inter.append({'pid': int(pid), 'sid': str(x.get('sessionId') or ''), 'name': str(x.get('name') or ''), 'cwd': real(str(x.get('cwd') or ''))})
+if peers_ok:
+    for p in inter:
+        tag = f'{p["name"] or p["sid"][:8]} (pid {p["pid"]})'
+        st = proc_stat(p['pid'])
+        if st is None: hy_gaps.append(f'{tag}: {proc_root}/{p["pid"]}/stat ilegível, estado e árvore NÃO medidos'); continue
+        if st[0] in ('T', 't'):
+            HY.append(('SESSION_STOPPED', p, f'{tag} está suspensa (estado {st[0]}): o harness a lista, mas ela não anda',
+                       f'kill -CONT {p["pid"]}  (ou `fg` no shell que a suspendeu)'))
+        comm = proc_comm(p['pid'])
+        key = has_tmux_key(p['pid']) if comm == 'claude' else None   # environ só de processo claude conferido
+        chain, q, seen_tmux, broken = [], st[1], False, False
+        for _ in range(32):
+            if q in (0, 1): break
+            c = proc_comm(q); nx = proc_stat(q)
+            if c is None or nx is None: broken = True; break
+            chain.append(c)
+            if c.startswith('tmux'): seen_tmux = True; break
+            q = nx[1]
+        if key or seen_tmux: continue
+        if key is None and broken:
+            hy_gaps.append(f'{tag}: sem chave TMUX legível e árvore cortada em {"→".join(chain) or "?"}: tmux NÃO medido'); continue
+        _repo = opener_name(p['cwd'])
+        _tmux_form = f'tmux new -s {tmux_name(p["name"])} -c {tilde(p["cwd"])} \'claude --resume {p["sid"]}\''
+        if _repo:
+            _cura = f'na sessão, /exit; depois: bash ops/session-open.sh {_repo} --resume {p["sid"]} (ou, sem o abridor: {_tmux_form})'  # (core-only): cita ops/session-open.sh (REGRA 100); só quando o cwd é raiz de repo em ~/<nome>, com a forma tmux como alternativa
+        else:
+            _cura = f'na sessão, /exit; depois: {_tmux_form}'
+        HY.append(('SESSION_NOT_IN_TMUX', p, f'{tag} roda fora do tmux (sem TMUX no ambiente; árvore {"→".join(chain) or "—"}): sem reanexar e sem sobreviver a reboot ou ao fim do processo do terminal (ssh puro cai com a conexão; mosh não)',
+                   _cura))
+    tops = {}
+    for p in inter:
+        git_top = None
+        if p['cwd'] and os.path.isdir(p['cwd']):
+            rc_t, top = git('rev-parse', '--show-toplevel', cwd=p['cwd'], timeout=toplevel_timeout)
+            if rc_t is None:   # o rev-parse pendurou (cwd em mount travado): LACUNA nomeada, nunca «mesmo checkout» por palpite
+                hy_gaps.append(f'{p["name"] or p["sid"][:8]} (pid {p["pid"]}): git rev-parse --show-toplevel em {tilde(p["cwd"])} '
+                               f'pendurou (>{toplevel_timeout:g}s, mount travado?): checkout NÃO medido'); continue
+            if rc_t == 0 and top: git_top = real(top)
+        if git_top is None: continue   # fora de repo git (ou sem cwd): o remédio --worktree não se aplica, não é «mesmo checkout»
+        tops.setdefault(git_top, []).append(p)
+    for top, ps in sorted(tops.items()):
+        if len(ps) < 2 or not top: continue
+        same_sid = len({p['sid'] for p in ps}) < len(ps)
+        who = ', '.join(f'{p["name"] or p["sid"][:8]} (pid {p["pid"]})' for p in ps)
+        for p in ps[1:]:
+            HY.append(('SESSION_SAME_CHECKOUT', p, f'{len(ps)} sessões interativas no mesmo checkout {os.path.basename(top)}: {who}'
+                       + (' · o mesmo sessionId em dois processos (retomada em dois terminais)' if same_sid else ''),
+                       (f'a mesma sessão em dois processos: feche o terminal de um deles (pids {", ".join(str(q["pid"]) for q in ps)}); '
+                        f'trabalho paralelo abre com: cd {tilde(top)} && claude --worktree {tmux_name(p["name"])}-2') if same_sid else
+                       f'feche a 2ª e reabra isolada: cd {tilde(top)} && claude --worktree {tmux_name(p["name"])}-2'))
+    # o TETO conta SESSÕES distintas, não processos: a sessão retomada em dois terminais (mesmo sid, dois pids) conta uma
+    # vez (a contagem por processo fica onde é intencional: SESSION_SAME_CHECKOUT). Sid vazio não deduplica (conta por processo).
+    inter_sessions = len({p['sid'] for p in inter if p['sid']}) + sum(1 for p in inter if not p['sid'])
+    if inter_sessions > int(max_inter):
+        proc_note = f' ({len(inter)} processo(s))' if len(inter) != inter_sessions else ''
+        HY.append(('SESSION_CAP', None, f'{inter_sessions} sessão(ões) interativa(s) distinta(s){proc_note} acima do teto de {max_inter} ({cap_decision})',
+                   'feche ou estacione (parked.tsv) a ociosa sem fila; agente em vez de sessão para trabalho curto'))
+    # ── fundo nativo (2026-11-24, Claude Code 2.1.331): a tecla ← manda a sessão ao fundo como CÓPIA de id novo, nascida de
+    # um `claude bg-spare` genérico SEM a flag do canal da campainha; o daemon de fundo é transitório (sai sem clientes) e
+    # aposenta sessão ociosa («retire … idle 8h» no ~/.claude/daemon.log). Para serviço longo a durabilidade é do tmux.
+    #   SESSION_NATIVE_BG_LONG_DUTY  sessão de fundo VIVA que é dona de peça ou de batuta: owner_session do registro de posse
+    #                                (members.yaml/lista privada, pelo nome sem o sufixo « (N)» do harness ou pela pasta), dona
+    #                                de peça, rótulo no owners.tsv, concessão no grants.tsv, ou a sessão do core (o checkout da
+    #                                fonte, que segura a batuta). Cura: o par de comandos do abridor, como texto.
+    #   SESSION_STALE_BG_RECORD      registro de fundo MORTO (a regra única) cuja última prova de vida (o mais novo entre
+    #                                startedAt e o mtime do transcript) passou de 24 h. Cura proposta: `claude rm <id>`, ATO
+    #                                DO MAESTRO: o pulso só oferece, nunca roda.
+    _owner_sessions = {v[0] for v in (own_map or {}).values() if v[0] not in ('', '-')}
+    _piece_owners = {pc['owner'] for pc in PIECES if pc.get('owner') not in (None, '', '?')}
+    for s in sorted(S.values(), key=lambda x: x['sid']):
+        if not in_peers(s) or s['kind'] != 'background' or s['sid'] not in LIVE: continue
+        _live, _why, _short = LIVE[s['sid']][:3]
+        _base = re.sub(r' \(\d+\)$', '', s['name'] or '')
+        p = {'pid': int(s['pid']) if str(s['pid'] or '').isdigit() else 0, 'sid': s['sid'], 'name': s['name'], 'cwd': s['cwd']}
+        tag = f'{s["name"] or s["sid"][:8]} ({_short})'
+        if _live:
+            duty = []
+            if _base and _base in _owner_sessions: duty.append(f'owner_session «{_base}» no registro de posse')
+            # own_dirs só tem caminho absoluto: a sessão sem pasta ('') nunca casa
+            elif s['cwd'] in own_dirs: duty.append('roda na pasta de uma sessão dona do registro de posse')
+            if _base and _base in _piece_owners: duty.append('dona de peça')
+            if s.get('lab_src') == 'owners.tsv': duty.append(f'rótulo {",".join(s["labels"])} no owners.tsv')
+            if s.get('grant') and s['grant'][1]: duty.append(f'batuta-de-projeto no grants.tsv ({s["grant"][0]})')
+            if 'core' in (s.get('labels') or []) and role == 'source': duty.append('a sessão do core (segura a batuta)')
+            if not duty: continue
+            _nm = _base if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', _base or '') else '<nome>'
+            HY.append(('SESSION_NATIVE_BG_LONG_DUTY', p, f'{tag} roda no fundo nativo com dever longo ({"; ".join(duty)}): '
+                       'a cópia de fundo nasce sem o canal da campainha e o daemon de fundo é transitório (aposenta sessão ociosa)',
+                       f'claude stop {_short} && bash ops/session-open.sh {_nm} --resume {s["sid"]}  (volta ao tmux com o canal; só entrar: claude attach {_short})'))  # (core-only): cita ops/session-open.sh (REGRA 100)
+        else:
+            _last = max([t for t in (s.get('started'), s.get('act')) if t is not None], default=None)
+            if _last is None or now - _last <= 24 * 3600: continue
+            HY.append(('SESSION_STALE_BG_RECORD', p, f'{tag}: registro de fundo sem processo ({_why}), sem sinal de vida há {(now - _last) // 3600} h',
+                       f'claude rm {_short}  (ato do maestro: a conversa fica, e o pulso só oferece, nunca roda)'))
+else: hy_gaps.append('lista de peers não lida: sem pid não há processo a medir')
+# ── sessões filhas (2026-11-29): a dona declara a filha no children.tsv e responde por ela; a temporária vencida e viva
+# sai aviso para a DONA encerrar. Casa pelo NOME ou pelo id da sessão viva (interativa medida ou de fundo viva).
+if peers_ok and child_rows:
+    _alive = {}
+    for p in inter:
+        for k in (p['name'], p['sid']):
+            if k: _alive.setdefault(k, p)
+    for s in S.values():
+        if s['sid'] in LIVE and LIVE[s['sid']][0]:
+            p = {'pid': int(s['pid']) if str(s['pid'] or '').isdigit() else 0, 'sid': s['sid'], 'name': s['name'], 'cwd': s['cwd']}
+            for k in (s['name'], s['sid']):
+                if k: _alive.setdefault(k, p)
+    for row in child_rows:
+        row = [c.strip() for c in row] + [''] * 5
+        child, owner, kind, until, ref = row[:5]
+        if not child or not owner or kind not in ('permanent', 'temporary'): continue
+        p = _alive.get(child)
+        if not p: continue
+        if kind == 'temporary' and re.fullmatch(r'\d{4}-\d{2}-\d{2}', until or '') and until < today_iso:
+            HY.append(('SESSION_TEMP_EXPIRED', p, f'{child}: sessão filha TEMPORÁRIA da dona {owner}, viva, com o prazo {until} vencido{(" (" + ref + ")") if ref else ""}',
+                       f'a dona {owner} encerra: claude stop {p["sid"][:8] or child}, e tira a linha de {tilde(child_p)}'))
+        else:
+            HY.append(('SESSION_CHILD', p, f'{child}: sessão filha {"permanente" if kind == "permanent" else "temporária até " + until} da dona {owner}{(" (" + ref + ")") if ref else ""}, conta no teto',
+                       f'a dona {owner} responde por ela' + ('' if kind == 'permanent' else ' e a encerra no prazo')))
+HORD = {c: i for i, c in enumerate(('SESSION_STOPPED', 'SESSION_NOT_IN_TMUX', 'SESSION_SAME_CHECKOUT', 'SESSION_CAP', 'SESSION_NATIVE_BG_LONG_DUTY', 'SESSION_STALE_BG_RECORD', 'SESSION_TEMP_EXPIRED', 'SESSION_CHILD'))}
+HY.sort(key=lambda h: (HORD[h[0]], h[1]['pid'] if h[1] else 0))
+for g in hy_gaps: gaps.append(f'higiene das sessões NÃO MEDIDA (HYGIENE_UNMEASURED): {g}')
+hy_line = f'higiene: {len(inter)} interativa(s) viva(s) · ' + (' · '.join(f'{c} {sum(1 for h in HY if h[0] == c)}' for c in HORD) if peers_ok else 'NÃO MEDIDA')
+
 orphan_queue = {o: v for o, v in owned.items() if o != 'maestro' and o not in claimed_owner}
-CLASSES = ('ACTIVE', 'IDLE_WITH_QUEUE', 'IDLE_NO_QUEUE', 'PARKED', 'UNREACHABLE', 'PARK_UNMEASURED')
+CLASSES = ('ACTIVE', 'IDLE_WITH_QUEUE', 'IDLE_WITH_BACKLOG', 'IDLE_NO_QUEUE', 'PARKED', 'UNREACHABLE', 'PARK_UNMEASURED')
 cnt = {c: sum(1 for s in S.values() if s['cls'] == c) for c in CLASSES}
 sessions_measured = peers_ok or beacons_n > 0 or (os.path.isfile(beacon_tool) and 'NÃO MEDIDO' not in beacon_desc)
-ORD = {c: i for i, c in enumerate(('IDLE_WITH_QUEUE', 'IDLE_NO_QUEUE', 'ACTIVE', 'PARK_UNMEASURED', 'PARKED', 'UNREACHABLE'))}
+ORD = {c: i for i, c in enumerate(('IDLE_WITH_QUEUE', 'IDLE_WITH_BACKLOG', 'IDLE_NO_QUEUE', 'ACTIVE', 'PARK_UNMEASURED', 'PARKED', 'UNREACHABLE'))}
 sess_sorted = sorted(S.values(), key=lambda s: (ORD[s['cls']], s['cwd'], s['name'], s['sid']))
+
+# ── reinício gracioso (restart-drain.sh, 2026-11-21): o marcador «sem despacho novo» e o bilhete de retomada ──────────
+# Escritos pelo .claude/utils/orchestration/restart-drain.sh em ONION_RESTART_DIR (padrão: o irmão `restart/` do diretório
+# de estado da batuta). Só LÊ e avisa (nível 0): quem apaga o marcador e arquiva o bilhete é o `--resume-check`.
+restart_dir = os.environ.get('ONION_RESTART_DIR') or os.path.join(os.path.dirname(state_dir.rstrip('/')), 'restart')
+RS = []
+for f in sorted(glob.glob(os.path.join(glob.escape(restart_dir), '*.draining'))):
+    k = os.path.basename(f)[:-len('.draining')]
+    try: since_m, nm = (open(f, encoding='utf-8').readline().rstrip('\n').split('\t') + ['?', '?'])[:2]
+    except OSError: since_m, nm = '?', '?'
+    RS.append(('draining', k)); warns.append(f'sessão {nm} ({k[:8]}) em drenagem para reinício desde {since_m}: SEM DESPACHO NOVO para ela')
+for f in sorted(glob.glob(os.path.join(glob.escape(restart_dir), '*.tsv'))):
+    if '.resumed.' in os.path.basename(f): continue
+    k = os.path.basename(f)[:-len('.tsv')]
+    try: n_ag = sum(1 for l in open(f, encoding='utf-8') if l.startswith('agent\t'))
+    except OSError: n_ag = '?'
+    RS.append(('ticket', k)); warns.append(f'bilhete de retomada pendente de {k[:8]} ({n_ag} agente(s) a retomar): '
+                                           f'bash .claude/utils/orchestration/restart-drain.sh --resume-check --session {k}')
+
+# ── ofertas (fase 2, SAC-507/508): informação, nunca despacho ───────────────────────────────────────────
+# (1) sessão IDLE_WITH_BACKLOG: os cards prontos dela. (2) vagas de agente desta sessão (--self): teto AGENT_CAP_DEFAULT
+# menos os AGENT_RUNNING desta sessão. O STALLED NÃO conta: medido em 2026-11-21, a sessão do core tinha parados de dias
+# atrás, que zerariam as vagas para sempre; o parado sai no aviso dele, não na conta da vaga.
+# Vaga com card pronto da própria sessão é oferta; sem --self ou sem transcripts, as vagas são LACUNA, nunca «5 livres».
+if not backlog_ok: gaps.append(f'backlog do task manager NÃO MEDIDO ({bl_src}): nenhuma sessão sai IDLE_WITH_BACKLOG por isso, não por falta de card')
+OFFERS = []   # (sessão, dono, card, título, via, sid). Um card sai UMA vez: a sessão ociosa vem antes da vaga de agente
+offered_cards = set()
+def stag(s): return f'{s["name"] or "—"}·{s["sid"][:8]}'   # nome E sid: duas sessões com o mesmo nome não se confundem
+for s in sess_sorted:
+    if s['cls'] == 'IDLE_WITH_BACKLOG':
+        for cid, title in s['backlog']:
+            if cid in offered_cards: continue
+            offered_cards.add(cid); OFFERS.append((stag(s), '/'.join(s['labels']), cid, title, 'IDLE_WITH_BACKLOG', s['sid'], ADV.get(cid, '')))
+    if s['cls'] == 'IDLE_WITH_QUEUE':   # nó com data futura e sem espera declarada: adiantável, então é oferta (o pulso não cala)
+        for nid in s.get('adv_nodes', []):
+            if nid in offered_cards: continue
+            offered_cards.add(nid); OFFERS.append((stag(s), '/'.join(s['labels']), nid, NODE_LABEL.get(nid, ''), 'IDLE_WITH_QUEUE', s['sid'], ADV[nid]))
+slots, slots_note = None, ''
+self_s = S.get(self_sid) if self_sid else None
+if not self_sid: slots_note = 'vagas de agente NÃO MEDIDAS: sem --self (nem CLAUDE_CODE_SESSION_ID), não sei de que sessão contar'
+elif not agents_measured: slots_note = 'vagas de agente NÃO MEDIDAS: transcripts de subagente ilegíveis'
+else:
+    busy_ag = sum(1 for a in AG if a['sid'] == self_sid and a['cls'] in ('AGENT_RUNNING',))
+    # COLEGAS DE TIME (SAC-584, medido em 29/11): o Agent com nome roda como PROCESSO próprio, num painel, e não deixa
+    # transcript em subagents/. O pulso dizia «5 de 5 livres» com 3 colegas rodando, e o DESPACHAR mandaria abrir acima
+    # do teto. Conta cada processo vivo com `--agent-id <nome>@session-<prefixo do sid>` em <proc> (BATON_PROC), por nome
+    # distinto. <proc> ilegível = colegas NÃO MEDIDOS: as vagas viram lacuna (nunca «5 livres» por falta de leitura).
+    mates, mates_ok = set(), os.path.isdir(proc_root)
+    if mates_ok:
+        for _pd in glob.glob(os.path.join(glob.escape(proc_root), '[0-9]*')):
+            try: _argv = open(os.path.join(_pd, 'cmdline'), 'rb').read().split(b'\0')
+            except OSError: continue
+            for _i, _a in enumerate(_argv[:-1]):
+                if _a == b'--agent-id':
+                    _m = re.fullmatch(r'([A-Za-z0-9][A-Za-z0-9_-]{0,63})@session-([A-Za-z0-9_-]{4,128})', _argv[_i + 1].decode('utf-8', 'replace'))
+                    if _m and self_sid.startswith(_m.group(2)): mates.add(_m.group(1))
+    if not mates_ok:
+        slots_note = f'vagas de agente NÃO MEDIDAS: colegas de time não lidos ({proc_root} ilegível)'
+    else:
+        slots = max(0, int(agent_cap) - busy_ag - len(mates))
+        slots_note = (f'vagas de agente desta sessão: {slots} de {agent_cap} ({busy_ag} ocupada(s) por AGENT_RUNNING, {len(mates)} por colega(s) de time vivo(s)'
+                      + (f': {", ".join(sorted(mates))}' if mates else '') + '; teto AGENT_CAP_DEFAULT)')
+    if slots is not None and slots > 0 and self_s is not None and self_s['cls'] not in ('IDLE_WITH_BACKLOG', 'PARKED', 'PARK_UNMEASURED', 'UNREACHABLE'):
+        # a vaga própria vai ao card de MAIOR prioridade (o backlog vem na ordem do task manager, não da prioridade): sem
+        # isto um P4 tomava a vaga e o P1 subia à escada (2ª passada do refutador isolado do SAC-599, 30/11)
+        for cid, title in sorted([c for c in self_s.get('backlog', []) if c[0] not in offered_cards],
+                                 key=lambda c: (CARD_PRIO.get(c[0], 0) or 9))[:slots]:
+            offered_cards.add(cid); OFFERS.append((stag(self_s), '/'.join(self_s['labels']), cid, title, 'vaga de agente', self_sid, ADV.get(cid, '')))
+if slots_note.startswith('vagas de agente NÃO'): gaps.append(slots_note)
+# ── DESPACHAR (SAC-584): oferta + vaga livre + carga abaixo do RESUME = linha de ação exigida ──────────────
+# SÓ da sessão que roda o pulso (--self): é ela quem despacha, e o hook de fim de turno cobra dela. A oferta para uma
+# sessão vizinha ociosa segue oferta (repassar à dona é a escada de escalada, card filho); exigir que ESTA sessão abra
+# agente para o card de outra duplicaria o despacho em toda sessão que roda o pulso (achado do refutador isolado, 29/11).
+# A vaga livre é a da via da oferta: IDLE_WITH_BACKLOG/IDLE_WITH_QUEUE = a própria sessão ociosa é a vaga; «vaga de
+# agente» = slots > 0. Sessão em DRENAGEM para reinício (marcador .draining) não recebe despacho novo. Carga não medida
+# não despacha e vira lacuna.
+DISPATCH = []
+try: _l1 = float(load1) if load1 else None
+except ValueError: _l1 = None
+_res = float(resume_rule)
+_mine = [o for o in OFFERS if self_sid and o[5] == self_sid]
+_draining = bool(self_sid) and ('draining', self_sid) in RS
+if _mine and _draining:
+    warns.append('DESPACHAR suspenso: esta sessão está em drenagem para reinício (sem despacho novo); as ofertas seguem só como oferta')
+elif _l1 is None:
+    if _mine: gaps.append('DESPACHAR NÃO MEDIDO: load de 1 min ilegível; as ofertas seguem só como oferta')
+elif _l1 < _res:
+    for o in _mine:
+        if o[4] in ('IDLE_WITH_BACKLOG', 'IDLE_WITH_QUEUE') or (o[4] == 'vaga de agente' and (slots or 0) > 0):
+            DISPATCH.append(o)
+dispatch_note = (f'carga {load1} < RESUME {resume_rule}' if _l1 is not None and _l1 < _res else
+                 (f'carga {load1} ≥ RESUME {resume_rule}: sem despacho' if _l1 is not None else 'carga não medida'))
+# ── ESCADA DE ESCALADA (SAC-599, 2026-11-29; palavra do maestro: «faça isso ser maquinaria também e não sorte») ─────────
+# Cada card pronto da sessão que roda o pulso (--self), em ordem de prioridade, desce os degraus. A CARGA decide primeiro
+# (a medida da vaga de carga); a contagem de agentes sozinha nunca decide:
+#   1. vaga de agente própria livre        → DESPACHAR (a linha de sempre, via «vaga de agente»);
+#   2. vagas cheias, e há sessão PAR ociosa que é dona do card (o rótulo dela casa o prefixo do título) → ESCALATE_PEER,
+#      com a mensagem pronta e o pedido de retorno; uma par recebe no máximo um card por batida;
+#   3. nenhuma par dona ociosa, card P1 ou P2 e as interativas abaixo do teto de sessões → ESCALATE_NEW_SESSION, com o
+#      comando exato. O abridor não tem --temp, e o `--dir` só vale com --resume: o equivalente medido em 2026-11-30 é a
+#      worktree em ~/<card> e `session-open.sh <card> --new`, que abre ali (nome fora do registro abre em ~/<nome>);
+#   4. carga ≥ RESUME, teto de sessões, card abaixo de P2 sem par, ou sessões não medidas → ESCALATE_WAIT com a causa.
+# Card já OFERTADO a uma par ociosa (IDLE_WITH_BACKLOG) é dela: vai ao degrau 2 com ESSA par, nunca ao 1 desta sessão
+# (despacho duplicado, achado do refutador isolado em 30/11). A sessão PARKED, PARK_UNMEASURED ou UNREACHABLE não sobe
+# escada, e vaga de agente NÃO MEDIDA vira espera dita, nunca «cheia».
+# Os degraus 2 e 3 são linha de ação exigida (como o DESPACHAR): saem no topo, não deixam o --quiet calar e vão ao
+# carimbo, que o hook de fim de turno cobra. O 4 é dito e entra no sha, sem acordar a batida sozinho.
+LADDER = []   # (classe, card, título, prioridade, alvo, detalhe)
+_IDLE = ('IDLE_WITH_BACKLOG', 'IDLE_NO_QUEUE', 'IDLE_WITH_QUEUE')
+def _owners_of(title):
+    m = BL_PREFIX.match(title or '')
+    return {o.strip().lower() for o in re.split(r'[/,]', m.group(1)) if o.strip()} if m else set()
+_offered_to = {o[2]: o[5] for o in OFFERS if o[4] == 'IDLE_WITH_BACKLOG' and o[5] != self_sid}   # card → sid da par que o tem
+ladder_note = ('NÃO MEDIDA (sem --self)' if not self_sid else 'NÃO MEDIDA (backlog ilegível)' if not backlog_ok else
+               'NÃO MEDIDA (esta sessão não está nas fontes)' if self_s is None else 'suspensa (sessão em drenagem)' if _draining else
+               f'suspensa (sessão {self_s["cls"]})' if self_s['cls'] in ('PARKED', 'PARK_UNMEASURED', 'UNREACHABLE') else '')
+if not ladder_note:
+    _load_ok = _l1 is not None and _l1 < _res
+    _disp = {o[2] for o in DISPATCH}
+    _cap_left = (slots or 0) - sum(1 for o in DISPATCH if o[4] == 'vaga de agente') if slots is not None else 0
+    try: _inter_n = inter_sessions
+    except NameError: _inter_n = None
+    _used_peers, _n_new = set(), 0
+    _pr = lambda c: (CARD_PRIO.get(c[0], 0) or 9)   # sem prioridade vai por último
+    for cid, title in sorted(self_s.get('backlog', []), key=lambda c: (_pr(c), c[0])):
+        prio = CARD_PRIO.get(cid, 0); own = _owners_of(title)
+        _ok_peer = lambda p: (p['sid'] != self_sid and p['cls'] in _IDLE and p['sid'] not in _used_peers and p['name']
+                              and ('draining', p['sid']) not in RS)
+        if cid in _offered_to:
+            peer = next((p for p in sess_sorted if p['sid'] == _offered_to[cid] and _ok_peer(p)), None)
+        else:
+            peer = next((p for p in sess_sorted if _ok_peer(p) and own & {str(x).lower() for x in p.get('labels', [])}), None)
+        can_new = prio in (1, 2) and _inter_n is not None and _inter_n + _n_new < int(max_inter)
+        free = cid not in _offered_to and _cap_left > 0
+        step = (1 if (cid in _disp or (_load_ok and free)) else 2 if _load_ok and peer and (cid in _offered_to or slots is not None) else
+                4 if slots is None or cid in _offered_to else 3 if _load_ok and can_new else 4)
+        if step == 1:
+            if cid in _disp: continue   # já despachado pela oferta de vaga (o degrau 1 de sempre)
+            _cap_left -= 1
+            DISPATCH.append((stag(self_s), '/'.join(self_s['labels']), cid, title, 'vaga de agente', self_sid, ADV.get(cid, '')))
+        elif step == 2:
+            _used_peers.add(peer['sid']); pn = peer['name'] or peer['sid'][:8]
+            LADDER.append(('ESCALATE_PEER', cid, title, prio, pn,
+                           f'SendMessage para «{pn}»: «Assuma o card {cid} «{title}» (repasse da sessão {stag(self_s)}: o card é '
+                           f'da sua fila e você está ociosa). Responda com o estado em 3 linhas quando pegar e quando terminar.»'))
+        elif step == 3:
+            _n_new += 1; slug = 'card-' + re.sub(r'[^a-z0-9-]', '-', cid.lower())
+            LADDER.append(('ESCALATE_NEW_SESSION', cid, title, prio, slug,
+                           f'git fetch -q origin && {{ [ -d ~/{slug} ] || git worktree add ~/{slug} origin/main; }} && '
+                           f'bash ops/session-open.sh {slug} --new --no-attach'  # (core-only): cita ops/session-open.sh (REGRA 100)
+                           f'  (sessão temporária para o card; feche ao terminar e remova a worktree)'))
+        else:
+            why = ('carga ' + (f'{load1} ≥ RESUME {resume_rule}' if _l1 is not None else 'não medida') if not _load_ok else
+                   'vagas de agente NÃO MEDIDAS' if slots is None else
+                   (lambda o: f'o card é da par {(o["name"] if o else "") or _offered_to[cid][:8]}, que ' +
+                    ('está em drenagem para reinício' if ('draining', _offered_to[cid]) in RS else
+                     'já recebeu um card nesta batida' if _offered_to[cid] in _used_peers else 'não pode receber repasse agora'))
+                   (next((p for p in sess_sorted if p['sid'] == _offered_to[cid]), None)) if cid in _offered_to else
+                   'sessões interativas não medidas' if _inter_n is None and prio in (1, 2) else
+                   f'teto de {max_inter} sessões interativas' if prio in (1, 2) else
+                   f'sem sessão par dona ociosa, e o card é P{prio or "-"} (sessão nova só para P1 ou P2)')
+            LADDER.append(('ESCALATE_WAIT', cid, title, prio, '-', f'espera declarada: {why}'))
+LADDER_ACT = [x for x in LADDER if x[0] != 'ESCALATE_WAIT']
+def lline(x): return f'{x[0]}: {x[1]} «{x[2]}» · P{x[3] or "-"} · {x[5]}'
+def dline(o): return (f'DESPACHAR: {o[2]} «{o[3]}» · dono {o[1]} · sessão {o[0]} · via {o[4]} · {dispatch_note}'
+                      + (f' · adiantável (prevista {o[6]})' if o[6] else ''))
+# ── CARIMBO DO ÚLTIMO PULSO (SAC-584 (c), 2026-11-29): o hook de fim de turno (.claude/hooks/stop-baton-dispatch-guard.sh)
+# lê o que o pulso desta sessão exigiu. Medido na noite de 29/11: o /loop rodava e a sessão não fazia nada. Uma linha
+# `pulse <epoch real> <sha>` e uma `dispatch <card>` por DESPACHAR, em <estado>/last-pulse-<sessão>.tsv (0600, escrita
+# atômica). Sem sessão (--self nem CLAUDE_CODE_SESSION_ID) não há de quem carimbar: lacuna dita. O carimbo sem
+# DESPACHAR também se grava: a batida nova apaga a exigência da velha.
+def stamp_pulse(sha_v):
+    if not self_sid:   # sem DESPACHAR não há exigência a carimbar; com ele, a falta é dita
+        if DISPATCH or LADDER_ACT: gaps.append('carimbo do pulso NÃO gravado: sem --self (nem CLAUDE_CODE_SESSION_ID), o hook de fim de turno não lê o DESPACHAR nem a escada')
+        return
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', self_sid): gaps.append('carimbo do pulso NÃO gravado: id de sessão fora do formato'); return
+    sp = os.path.join(state_dir, f'last-pulse-{self_sid}.tsv'); tmp = f'{sp}.tmp.{os.getpid()}'
+    try:
+        os.makedirs(state_dir, exist_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600); os.fchmod(fd, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            fh.write(f'pulse\t{int(time.time())}\t{sha_v}\n')
+            for o in DISPATCH: fh.write(f'dispatch\t{o[2]}\t{str(o[3]).replace(chr(9), " ").replace(chr(10), " ")}\n')
+            for x in LADDER_ACT: fh.write(f'escalate\t{x[0]}\t{x[1]}\t{x[4]}\n')
+        os.replace(tmp, sp)
+    except OSError as e:
+        gaps.append(f'carimbo do pulso NÃO gravado ({tilde(sp)}): {e}')
+        try: os.unlink(tmp)
+        except OSError: pass
+backlog_orphan = sorted(l for l in BACKLOG if not any(l in [str(x).lower() for x in s.get('labels', [])] for s in S.values()))
+
+# ── trava do ciclo (SAC-577, peça A = SAC-589): o veredito do cycle-classify.sh por worktree; aviso, nunca bloqueio ──
+cyc_tool = os.environ.get('BATON_CYCLE') or os.path.join(here, 'cycle-classify.sh')
+try: cyc_age = int(os.environ.get('BATON_CYCLE_AGE_DAYS') or 7)
+except ValueError: cyc_age = 7
+# teto TOTAL da varredura (o refutador mediu 24,8 s nas 69 worktrees com carga ~10): passou dele, o resto é lacuna nomeada
+cyc_deadline = time.monotonic() + 90
+CYC, cyc_old, cyc_gone, cyc_n, cyc_measured, cyc_skip = [], 0, 0, 0, True, 0
+if not os.path.isfile(cyc_tool):
+    cyc_measured = False; gaps.append(f'trava do ciclo NÃO MEDIDA: {tilde(cyc_tool)} ausente — não é «ciclo ok»')
+else:
+    _wts = [real(ln[9:]) for ln in wtl.splitlines() if ln.startswith('worktree ')]
+    # PARALELISMO LIMITADO (SAC-855): em série, 79 worktrees custavam 87-92 s (06/12) e o teto estourava. BATON_CYCLE_JOBS
+    # workers (padrão 4: a máquina é compartilhada); o veredito se lê na ORDEM das worktrees, e o teto de 90 s vale para a
+    # varredura inteira: a que não ficou pronta no prazo é lacuna nomeada, como antes.
+    import concurrent.futures
+    try: cyc_jobs = max(1, int(os.environ.get('BATON_CYCLE_JOBS') or 4))
+    except ValueError: cyc_jobs = 4
+    # PRÉ-FILTRO DE IDADE (SAC-855): a worktree sem sujeira com HEAD ≥ BATON_CYCLE_AGE_DAYS sairia do aviso de qualquer
+    # jeito («por idade», abaixo). Medido em 06/12: 57 de 79. Duas leituras baratas (o %ct do HEAD, o mesmo carimbo do
+    # critério, e o status com untracked=all, a mesma sujeira dele) poupam o critério inteiro; nada se descarta às cegas:
+    # leitura falha = roda o critério. O preço declarado: a velha limpa cujo critério falharia não vira CYCLE_UNMEASURED.
+    def _cyc_old_clean(_w):
+        try:
+            _ct = subprocess.run(['git', '-C', _w, 'log', '-1', '--format=%ct', 'HEAD'], capture_output=True, text=True, timeout=10)
+            if _ct.returncode != 0 or not _ct.stdout.strip().isdigit() or (now - int(_ct.stdout.strip())) // 86400 < cyc_age: return False
+            _st = subprocess.run(['git', '--no-optional-locks', '-C', _w, 'status', '--porcelain', '-z', '--untracked-files=all'], capture_output=True, timeout=10)
+            return _st.returncode == 0 and not _st.stdout
+        except (OSError, subprocess.TimeoutExpired): return False
+    def _cyc_one(_w):
+        if time.monotonic() > cyc_deadline: return 'late'
+        if _cyc_old_clean(_w): return 'old-clean'
+        try: return subprocess.run(['bash', cyc_tool, 'worktree', _w], capture_output=True, text=True, timeout=30)
+        except subprocess.TimeoutExpired: return None
+    _pool = concurrent.futures.ThreadPoolExecutor(max_workers=cyc_jobs)
+    _futs = [_pool.submit(_cyc_one, _w) for _w in _wts]
+    for _i, (_w, _fu) in enumerate(zip(_wts, _futs)):
+        try: _r = _fu.result(timeout=max(0.0, cyc_deadline - time.monotonic()))
+        except concurrent.futures.TimeoutError: _r = 'late'
+        if _r == 'old-clean': cyc_skip += 1; continue
+        if isinstance(_r, str):
+            cyc_measured = False; gaps.append(f'trava do ciclo: teto de 90 s da varredura estourado, {len(_wts) - _i} worktree(s) NÃO medida(s) — não é «ciclo ok»')
+            for _f2 in _futs[_i:]: _f2.cancel()
+            break
+        _f = _r.stdout.rstrip('\n').split('\t') if _r is not None and _r.returncode == 0 else []
+        if len(_f) < 10:
+            CYC.append(('CYCLE_UNMEASURED', _w, '-', f'critério rc {"timeout" if _r is None else _r.returncode}: não medido, não é «ciclo ok»')); continue
+        cyc_n += 1
+        v, _top, _br, _cls, _card, _sess, _he, _dirty, _ups, _why = _f[:10]
+        if v == 'CYCLE_UNMEASURED': CYC.append((v, _w, _br, _why)); continue
+        if v != 'CYCLE_IMPORTANT_NO_SESSION': continue
+        try: _age_d = (now - int(_he)) // 86400
+        except ValueError: _age_d = None
+        if _dirty != 'yes' and _ups in ('gone', 'in-base'): cyc_gone += 1; continue   # já na base ou branch remota apagada: resíduo de worktree (decide-census), não frente
+        if _dirty != 'yes' and _age_d is not None and _age_d >= cyc_age: cyc_old += 1; continue
+        CYC.append((v, _w, _br, f'{_why} · card {_card} · HEAD há {"?" if _age_d is None else _age_d} d{" · com sujeira" if _dirty == "yes" else ""}'
+                    f' · cura: /engineer:start <card> nesta worktree (ou `Trivial: <motivo>` no PR, se for leve)'))
+    try: _pool.shutdown(wait=False, cancel_futures=True)
+    except TypeError: _pool.shutdown(wait=False)   # Python < 3.9 não tem cancel_futures
 
 # ── o que mudou: eventos datados depois de --since, e o sha do estado ───────────────────
 events = []
@@ -547,62 +1726,131 @@ state = {'s': sorted((s['sid'], s['cls'], len(s['queue'])) for s in S.values()),
          'pr': sorted((p['ref'], p['ci'], p['stopped']) for p in prs), 'wt': sorted((t['ref'], t['path'], t['stopped']) for t in threads),
          'sig': sorted(f"{r.get('ref')}|{r.get('label')}" for r in signals), 'ask': sorted(a['key'] for a in asks if a['live']), 'busy': 'OCUPADO' in load_line,
          'measured': [prs_measured, signals_measured, asks_measured, park_st],
-         'cp': len(checkpoints), 'gaps': sorted(gaps),
-         'ag': sorted((a['sid'], a['aid'], a['cls']) for a in AG if a['cls'] in AG_ALERT), 'ag_n': [acnt[c] for c in AG_ALERT]}
+         'cp': len(checkpoints), 'gaps': sorted(gaps), 'cfg': sorted(c for c, _, _ in CFG),
+         'ag': sorted((a['sid'], a['aid'], a['cls']) for a in AG if a['cls'] in AG_ALERT), 'ag_n': [acnt[c] for c in AG_ALERT],
+         'pc': sorted((p['id'], p['cls'], p['owner']) for p in PIECES), 'rs': sorted(RS),
+         'hy': sorted((h[0], h[1]['sid'] if h[1] else '', h[1]['name'] if h[1] else '') for h in HY),
+         'of': sorted((o[0], o[2], o[4], o[6]) for o in OFFERS), 'dp': sorted((o[0], o[2]) for o in DISPATCH),
+         'esc': sorted((x[0], x[1], x[4]) for x in LADDER),
+         'cyc': sorted((c[0], c[1], c[2]) for c in CYC), 'cyc_m': cyc_measured,
+         'al': sorted((x[0], x[1]) for x in ALARM_ACT), 'al_m': alarms_measured}
 sha = hashlib.sha256(json.dumps(state, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+stamp_pulse(sha)   # depois do sha: a lacuna do carimbo sai na saída, mas não muda o sha (não cala nem acorda a batida sozinha)
 # «sem mudança» só quando o sha BATE (achado do refutador, 2026-11-12): com só --since, uma sessão que caiu ou um PR que
 # ficou vermelho sem evento datado passava calado. Sem --last-sha não há base, e a batida fala.
-changed = (not last_sha) or last_sha != sha or bool(events)
+# oferta pendente NÃO deixa a batida calar (SAC-508): sessão ociosa com card pronto é exatamente o que o /loop quer ver
+changed = (not last_sha) or last_sha != sha or bool(events) or bool(OFFERS) or bool(LADDER_ACT)   # a escada exigida acorda a batida como a oferta
+# alarme local aberto também não deixa a batida calar (SAC-615): enquanto ele existir, a batida fala, também no --quiet
+changed = changed or bool(ALARM_ACT)
+
+# ── --record (SAC-509, desligado por padrão): uma linha por sessão medida em <estado>/pulses.tsv ─────────
+if record == '1':
+    rec_p = os.path.join(state_dir, 'pulses.tsv'); offered = {o[5] for o in OFFERS}
+    try:
+        os.makedirs(state_dir, exist_ok=True)
+        new = not os.path.exists(rec_p)
+        fd = os.open(rec_p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        os.fchmod(fd, 0o600)   # a ACL padrão do diretório vence o modo do open (medido no cache do backlog)
+        with os.fdopen(fd, 'a', encoding='utf-8') as fh:
+            # fila (grafo/perguntas/PRs) e backlog (cards) em colunas separadas: a grandeza «horas ociosas com trabalho
+            # pronto» não pode somar o backlog de quem não pode pegá-lo (PARKED, UNREACHABLE saem com backlog 0)
+            if new: fh.write('epoch\tsha\tsession\tclass\tidle_min\tqueue\tbacklog\toffer\taccepted\n')
+            for s in sess_sorted:
+                reach = s['cls'] not in ('PARKED', 'UNREACHABLE', 'PARK_UNMEASURED')
+                fh.write('\t'.join(str(x).replace('\t', ' ') for x in (now, sha, stag(s), s['cls'], '' if s['idle_for'] is None else mins(s['idle_for']),
+                         len(s['queue']), len(s.get('backlog', [])) if reach else 0, 'yes' if s['sid'] in offered else 'no', '-')) + '\n')
+        warns.append(f'--record: {len(sess_sorted)} linha(s) em {tilde(rec_p)} («accepted» sai «-»: o pulso não vê a aceitação)')
+    except OSError as e:
+        gaps.append(f'--record NÃO gravou ({tilde(rec_p)}): {e}')
 
 def tsvc(x): return str(x).replace('\t', ' ').replace('\n', ' ')
 if fmt == '--tsv':
     print('kind\tref\tclass\trepo\tidle_min\tqueue\tsource\tdetail')
+    for o in DISPATCH: print('\t'.join(tsvc(x) for x in ('dispatch', o[2], o[4], o[0], '', '', o[1], dline(o))))
+    for x in LADDER: print('\t'.join(tsvc(v) for v in ('escalate', x[1], x[0], x[4], '', '', f'P{x[3] or "-"}', lline(x))))
     for s in sess_sorted:
         print('\t'.join(tsvc(x) for x in ('session', s['sid'], s['cls'], os.path.basename(s['cwd']), '' if s['idle_for'] is None else mins(s['idle_for']),
-              len(s['queue']), '+'.join(s['src']), f'{s["name"]} · {s["note"]} · rótulo {"/".join(s["labels"]) or "—"} · fila: {"; ".join(s["queue"]) or "—"}')))
+              len(s['queue']), '+'.join(s['src']), f'{s["name"]} · {s["note"]} · rótulo {"/".join(s["labels"]) or "—"}' + (f' · batuta-de-projeto: {"sim" if s["grant"][1] else "não"} ({s["grant"][0]}, por {s["grant"][2]})' if s.get('grant') else '') + f' · fila: {"; ".join(s["queue"]) or "—"}' + f' · backlog: {"; ".join(c for c, _ in s.get("backlog", [])) or "—"}')))
     for o, v in sorted(orphan_queue.items()): print(f'orphan_queue\t{tsvc(o)}\t-\t-\t\t{len(v)}\tgrafo\t' + tsvc('; '.join(n for _, n, _ in v)))
     for p in prs: print('\t'.join(tsvc(x) for x in ('pr', p['ref'], 'CI_' + p['ci'].upper().replace(' ', '_'), p['branch'], '' if p['age'] is None else mins(p['age']), '', 'decide-census', p['state'])))
     for t in threads: print('\t'.join(tsvc(x) for x in ('thread', t['ref'], 'STOPPED' if t['stopped'] else 'MOVING', t['path'], '', '', 'decide-census', f'{t["label"]} · {t["state"]} · {t["actor"]}')))
     for a in AG: print('\t'.join(tsvc(x) for x in ('agent', a['aid'], a['cls'], a['sid'], '', '', a['rel'], f'{a["desc"] or "—"} · {a["note"]} · pendente: {a["cmd"] or "—"}')))
+    for p in PIECES: print('\t'.join(tsvc(x) for x in ('piece', p['id'], p['cls'], os.path.basename(str(p['lp'] or '')), '', '', p['osrc'],
+              f'dono {p["owner"]} · sponsor {p["sponsor"] or "—"} · {p["note"]}' + (f' · arranque: {p["card"]}' if p['card'] else ''))))
+    for c, p, note, cure in HY: print('\t'.join(tsvc(x) for x in ('hygiene', p['sid'] if p else '-', c, os.path.basename(p['cwd']) if p else '-', '', '', '/proc',
+              f'{note} · cura: {cure}')))
+    for c, w, b, note in CYC: print('\t'.join(tsvc(x) for x in ('cycle', b, c, w, '', '', 'cycle-classify', note)))
     for r in signals: print(f'signal\t{tsvc(r.get("ref"))}\t-\t-\t\t\tdecide-census\t{tsvc(r.get("label"))}')
+    for x in ALARMS: print('\t'.join(tsvc(v) for v in ('alarm', x[0], x[1], '-', '', '', 'alarms', x[2])))
+    if not alarms_measured: print('alarm\t-\tUNMEASURED\t-\t\t\talarms\t' + tsvc(alarm_dir))
     print(f'maestro\tasks\t-\t-\t\t{sum(1 for a in asks if a["live"])}\tmaestro-ask\tvencidas {sum(1 for a in asks if not a["live"])}')
     print(f'maestro\tseal_candidates\t-\t-\t\t{len(seals)}\tdecide-census\tcheckpoints {len(checkpoints)} · nós open owner:maestro {len(owned.get("maestro", []))}')
     print(f'load\t-\t-\t-\t\t\t/proc/loadavg+lease\t{tsvc(load_line)}')
+    print(f'config_dirs\t-\t-\t-\t\t{len(CFG)}\t{tsvc(cfg_src)}\t' + tsvc(', '.join(tilde(c) for c, _, _ in CFG) or '—'))
+    print(f'backlog\t-\t{"MEASURED" if backlog_ok else "UNMEASURED"}\t-\t\t{sum(len(v) for v in BACKLOG.values())}\t{tsvc(bl_src)}\t'
+          + tsvc(f'prontos por dono: {", ".join(f"{k} {len(v)}" for k, v in sorted(BACKLOG.items())) or "—"} · fora de estado pronto: {backlog_skipped} · espera declarada: cards {backlog_wait}, nós {node_wait} · adiantáveis: {len(ADV)} · dono sem sessão: {", ".join(backlog_orphan) or "—"}'))
+    print(f'agent_slots\t{tsvc(self_sid[:8] if self_sid else "-")}\t{"MEASURED" if slots is not None else "UNMEASURED"}\t-\t\t{"" if slots is None else slots}\tAGENT_CAP_DEFAULT\t{tsvc(slots_note)}')
+    for o in OFFERS: print('\t'.join(tsvc(x) for x in ('offer', o[2], o[4], o[0], '', '', o[1], o[3] + (f' · adiantável (prevista {o[6]})' if o[6] else ''))))
     print(f'stale_beacons\t-\t-\t-\t\t{len(stale_traces)}\tfarol\trastro fora do TTL, sem peer')
     for e in events: print(f'change\t-\t-\t-\t\t\tsince\t{tsvc(e)}')
     for g in gaps: print(f'gap\t-\t-\t-\t\t\t-\t{tsvc(g)}')
     for w in warns: print(f'warn\t-\t-\t-\t\t\t-\t{tsvc(w)}')
+    # a medida das sessões como DADO de máquina (SAC-615): o --snapshot lê esta linha (nunca a prosa das lacunas) para
+    # gravar o retrato degradado (rc=3). DEGRADED = sem a lista de peers do harness ou com a parada por ordem ilegível.
+    _sm_why = [w for w, bad in (('lista de peers não lida', not peers_ok), ('parada por ordem ilegível', park_unknown)) if bad]
+    print(f'measure\tsessions\t{"DEGRADED" if _sm_why else "MEASURED"}\t-\t\t\t-\t' + tsvc('; '.join(_sm_why) or '—'))
     print(f'sha\t{sha}\t-\t-\t\t\t-\t{"changed" if changed else "unchanged"}')
     sys.exit(0)
 
 head = f'baton-pulse · {iso(now)} · sha {sha}'
 cls_line = (' · '.join(f'{c} {cnt[c]}' for c in CLASSES)) if sessions_measured else 'sessões NÃO MEDIDAS (nenhuma fonte legível): não é zero'
+# DESPACHAR vem ANTES de tudo, em todo formato: no --quiet e no relatório a 1ª linha é a ação exigida (SAC-584)
+if fmt != '--tsv':
+    for o in DISPATCH: print(dline(o))
+    for x in LADDER_ACT: print(lline(x))
 ag_line = ('subagentes: ' + ' · '.join(f'{c} {acnt[c]}' for c in AORD)) if agents_measured else 'subagentes NÃO MEDIDOS'
 if quiet and not changed:
     unm = ' · '.join(x for x, ok in (('⚠️ PRs NÃO medidos', prs_measured), ('⚠️ sinais NÃO medidos', signals_measured),
                                        ('⚠️ perguntas NÃO medidas', asks_measured), ('⚠️ parada NÃO medida', not park_unknown)) if not ok)
-    print(f'{head} · sem mudança (sha igual ao --last-sha' + (f', nenhum evento desde {iso(since_ts)}' if since_ts is not None else '') + f') · {cls_line} · {ag_line}' + (f' · {unm}' if unm else ''))
+    if not backlog_ok: unm = (unm + ' · ' if unm else '') + '⚠️ backlog NÃO medido'
+    print(f'{head} · sem mudança (sha igual ao --last-sha' + (f', nenhum evento desde {iso(since_ts)}' if since_ts is not None else '') + f') · {cls_line} · {ag_line} · {pc_line} · {hy_line}' + (f' · {unm}' if unm else ''))
     sys.exit(0)
 print(f'# {head}')
 print(f'fontes: peers={peers_src} · farol={beacon_desc} · repos={len(repos)} · transcript={"stat de " + proj_dir if proj_ok else "não medido"} · '
       f'em voo=decide-census rc {dc_rc} · perguntas={ask_dir} · parked={park_p}{" (" + str(len(park_rows)) + " linha(s))" if park_rows is not None else (" (ausente: ninguém parado por ordem)" if park_st == "absent" else " (" + park_st + ": NÃO MEDIDO)")} · '
       f'rótulos={own_p if own_rows is not None else ("derivados" if own_st == "absent" else "derivados (" + own_st + ")")} · ociosa após {idle_min}min · papel={role or "?"}')
+print(f'backlog: {sum(len(v) for v in BACKLOG.values())} card(s) pronto(s) com dono ({bl_src}) · espera declarada: cards {backlog_wait}, nós {node_wait} · adiantáveis: {len(ADV)}' if backlog_ok else f'backlog: NÃO MEDIDO ({bl_src}) · espera declarada nos nós: {node_wait} · nós adiantáveis: {len(ADV)}')
+print(slots_note)
+print(f'pastas de config extras: {len(CFG)} ({cfg_src})' + (': ' + ', '.join(tilde(c) for c, _, _ in CFG) + ' · delas só a lista de peers e o stat dos transcripts; subagentes delas NÃO lidos (conteúdo)' if CFG else ''))
 print(f'classes: {cls_line}')
 print(ag_line)
+print(pc_line)
+_gr = [s for s in S.values() if s.get('grant') and s['grant'][1]]
+grant_src = grant_p if grant_rows is not None else ('ausente' if grant_st == 'absent' else grant_st + ': NÃO MEDIDO')
+print(f'batutas-de-projeto: {len(_gr)} concedida(s)' + (f' · {sum(1 for s in _gr if s["cls"] == "ACTIVE")} ACTIVE (tocando o próprio fio)' if _gr else '') + f' · fonte={grant_src}')
+print(hy_line)
 for w in warns: print(f'⚠️ {w}')
 for g in gaps: print(f'🕳️ lacuna: {g}')
 if quiet:
     print('\n## O que mudou' + (f' desde {iso(since_ts)}' if since_ts is not None else ''))
     for e in events: print(f'- {e}')
+    for x in ALARM_ACT: print(f'- {aline(x)}')
     if not last_sha: print('- sem --last-sha: não há base de comparação, a batida fala (guarde o sha abaixo)')
     elif last_sha != sha: print(f'- o estado mudou (sha {last_sha} → {sha})')
     print(f'- sha do estado: {sha}')
     for s in sess_sorted:
         if s['cls'] == 'IDLE_WITH_QUEUE': print(f'- IDLE_WITH_QUEUE: {s["name"] or s["sid"][:8]} ({os.path.basename(s["cwd"])}) · {len(s["queue"])} item(ns) de fila')
+    for x in LADDER:
+        if x[0] == 'ESCALATE_WAIT': print(f'- {lline(x)}')
+    if OFFERS: print(f'- oferta pendente: {len(OFFERS)} (a batida não cala enquanto houver; oferta é informação, não despacho)')
+    for o in OFFERS: print(f'- OFERTA ({o[4]}): {o[2]} «{o[3]}» · dono {o[1]} · sessão {o[0]}' + (f' · adiantável (prevista {o[6]})' if o[6] else ''))
     for p in prs:
         if p['ci'] == 'RED': print(f'- {p["ref"]} com CI vermelho ({p["branch"]})')
     for a in AG:
         if a['cls'] in AG_ALERT: print(f'- {a["cls"]}: {a["aid"]} da sessão {a["sid"][:8]} ({a["desc"] or "—"}) · {a["note"]}' + (f' · pendente: {md_code(a["cmd"])}' if a['cmd'] else ''))
+    for c, p, note, cure in HY: print(f'- {c}: {note} · cura: {md_code(cure)}')
+    for p in PIECES:
+        if p['cls'] in PIECE_ALERT: print(f'- {p["cls"]}: {p["id"]} · dono {p["owner"]} ({p["osrc"]}) · {p["note"]}' + (f' · arranque: {md_code(p["card"])}' if p['card'] else ''))
     sys.exit(0)
 print('\n## Sessões')
 print('| classe | sessão | repo | estado medido | fila pronta (dono declarado) | fonte |')
@@ -610,13 +1858,40 @@ print('|---|---|---|---|---|---|')
 for s in sess_sorted:
     me = ' (esta sessão)' if self_sid and s['sid'] == self_sid else ''
     qd = (f'{len(s["queue"])}: ' + '; '.join(s['queue'][:4]) + (f'; +{len(s["queue"]) - 4}' if len(s['queue']) > 4 else '')) if s['queue'] else '—'
-    print(f'| {s["cls"]} | {s["name"] or "—"} `{s["sid"][:8]}`{me} | {os.path.basename(s["cwd"]) or "—"} | {s["note"]} | {qd} | {"+".join(s["src"])} · rótulo {"/".join(s["labels"]) or "—"} |')
+    gr = f' · batuta-de-projeto: {"sim" if s["grant"][1] else "não"} ({s["grant"][0]}, por {s["grant"][2]})' if s.get('grant') else ''
+    print(f'| {s["cls"]} | {s["name"] or "—"} `{s["sid"][:8]}`{me} | {os.path.basename(s["cwd"]) or "—"} | {s["note"]} | {qd} | {"+".join(s["src"])} · rótulo {"/".join(s["labels"]) or "—"}{gr} |')
 if not S: print('| — | nenhuma sessão nas fontes medidas | | | | |')
+print('\n## Ofertas (fase 2: card pronto de dono declarado no título; informação, nunca despacho)')
+for o in OFFERS: print(f'- {o[4]} · sessão {o[0]} · dono {o[1]} · {o[2]} «{o[3]}»' + (f' · adiantável (prevista {o[6]})' if o[6] else ''))
+if not OFFERS: print('- nenhuma' if backlog_ok else '- NÃO MEDIDO (backlog ilegível): não é «nenhuma»')
+print('\n## Escada de escalada (cards desta sessão: vaga própria → par dona ociosa → sessão nova P1/P2 → espera dita)')
+for x in LADDER: print(f'- {lline(x)}')
+if not LADDER: print(f'- {ladder_note}' if ladder_note else '- nenhum degrau além do DESPACHAR')
+if backlog_orphan: print(f'- dono com card pronto e sem sessão medida: {", ".join(backlog_orphan)}')
+# cláusula 11: ao terminar uma tarefa, a sessão revisa item a item o que tem data futura e pode ser adiantado
+print('\n## Adiantáveis (data é previsão: ao terminar uma tarefa, revise item a item se faz sentido adiantar)')
+for k, v in sorted(ADV.items(), key=lambda kv: (kv[1], kv[0])): print(f'- {k} · prevista {v}' + (f' · «{NODE_LABEL[k]}»' if k in NODE_LABEL else ''))
+if not ADV: print('- nenhum item com data futura sem espera declarada')
 print('\n## Subagentes das sessões vivas (transcript em <projects>/*/<sessão>/subagents/ e subagents/workflows/<run>/)')
 if not agents_measured: print('- NÃO MEDIDO (sem diretório de transcripts): não é «nenhum parado»')
 for a in AG:
     if a['cls'] != 'AGENT_DONE': print(f'- {a["cls"]} `{a["aid"]}` · sessão `{a["sid"][:8]}` · {a["desc"] or "—"} · {a["note"]}' + (f' · pendente: {md_code(a["cmd"])}' if a['cmd'] else ''))
+if agents_measured:
+    if AGENT_CACHE_ON: print(f'- cache do parse: {agent_cache_hits}/{agent_cache_calls} acertos ({tilde(agent_cache_path)})')
+    else: print('- cache do parse: desligado (' + ('BATON_AGENT_CACHE=0' if os.environ.get('BATON_AGENT_CACHE', '1') == '0' else 'sem BATON_SELF_SHA') + '): relê todos os transcripts')
 if agents_measured: print(f'- AGENT_DONE: {acnt["AGENT_DONE"]} (terminados, não listados; --tsv lista todos)' + ('' if AG else ' · nenhum transcript de subagente nas sessões vivas'))
+print('\n## Peças (sessão dona por peça: owner_session → owners.tsv → core; aviso, nunca bloqueio)')
+for p in PIECES:
+    print(f'- {p["cls"]} `{p["id"]}` · dono «{p["owner"]}» ({p["osrc"]}) · sponsor {p["sponsor"] or "—"} · {p["note"]}' + (f' · arranque: {md_code(p["card"])}' if p['card'] else ''))
+if not PIECES: print(f'- nenhuma peça declarada ({pieces_src})')
+print('\n## Higiene das sessões (tmux nomeado, --worktree, teto; aviso, nunca bloqueio)')
+for c, p, note, cure in HY: print(f'- {c} · {note} · cura: {md_code(cure)}')
+if not HY: print('- nenhum aviso' if peers_ok else '- NÃO MEDIDA (sem lista de peers)')
+print('\n## Trava do ciclo (worktree com trabalho importante e sem sessão de feature; aviso, nunca bloqueio)')
+for c, w, b, note in CYC[:8]: print(f'- {c} `{b}` {tilde(w)} · {note}')
+if len(CYC) > 8: print(f'- … +{len(CYC) - 8} aviso(s) (--tsv lista todos, kind `cycle`)')
+if not CYC: print('- nenhum aviso' if cyc_measured else '- NÃO MEDIDA por inteiro (ver as lacunas): não é «nenhum aviso»')
+if cyc_measured: print(f'- medidas {cyc_n} worktree(s); fora do aviso: {cyc_gone} já na base ou com a branch remota apagada (resíduo, sem sujeira), {cyc_old} por idade (HEAD ≥ {cyc_age} d, sem sujeira); {cyc_skip} sem rodar o critério (HEAD ≥ {cyc_age} d e sem sujeira, pré-filtro)')
 print('\n## Fila declarada sem sessão casada')
 if orphan_queue:
     for o, v in sorted(orphan_queue.items()):
@@ -631,6 +1906,8 @@ print('\n## Worktrees com pendência (decide-census)')
 for t in threads: print(f'- `{t["ref"]}` {t["path"]} · {t["label"]} · {t["state"]} · {t["actor"]}')
 if not threads: print('- nenhuma' if dc_rc in ('0', 'override') else '- NÃO MEDIDO')
 print('\n## Com o maestro')
+for x in ALARM_ACT: print(f'- {aline(x)}')
+print(f'- alarmes locais ({tilde(alarm_dir)}): ' + (f'{len(ALARM_ACT)} aberto(s) · fontes esperadas: {", ".join(ALARM_SOURCES) or "—"}' + (f' ({tilde(alarm_src_file)})' if alarm_src_file else ' (nenhum ops/alarm-sources.txt neste checkout)') if alarms_measured else 'NÃO MEDIDOS'))   # (core-only) o arquivo só existe no core
 la = [a for a in asks if a['live']]
 print((f'- perguntas reservadas vivas: {len(la)} (vencidas: {len(asks) - len(la)})' if asks_measured else '- perguntas reservadas: NÃO MEDIDAS') + (': ' + ', '.join(a['key'].split('#')[-1] for a in la[:8]) if la else ''))
 print(f'- candidatas a selo (decide-census, janela/citação): {len(seals)} · checkpoints pendentes: {len(checkpoints)} · nós open com `owner: maestro`: {len(owned.get("maestro", []))}')
@@ -643,3 +1920,4 @@ if since_ts is not None:
     if not events: print('- nenhum evento datado')
 print(f'\nsha do estado: `{sha}` (passe --last-sha {sha} na próxima batida)')
 PY
+_rc=$?; if [ "${FMT}" = "--markdown" ] && [ -f "${HERE}/memory-mechanism-check.sh" ]; then _mma=(--summary); [ "${QUIET}" = "1" ] && _mma+=(--if-changed "${_bsd}/memory-check.last"); _mm="$(bash "${HERE}/memory-mechanism-check.sh" "${_mma[@]}" 2>&1 | head -1)"; [ -n "${_mm}" ] && printf '\n## Memória que vira mecanismo (informativo, nunca bloqueio)\n- %s\n' "${_mm}"; fi; _pr_queue_section; _linear_archive_section; exit "${_rc}"  # SAC-597: a batida testa o grafo dos princípios; no --quiet do /loop, só quando o resumo muda

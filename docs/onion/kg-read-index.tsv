@@ -1,7 +1,11 @@
 .claude/commands/common/prompts/dissect-doctrine.md	C_FAMILIES_REGISTRY_V1	.claude/validation/dissect-families.kg.yaml
+.claude/commands/common/prompts/dissect-doctrine.md	C_PATTERN_THRESHOLD_CONTESTED	.claude/validation/dissect-families.kg.yaml
+.claude/commands/common/prompts/dissect-doctrine.md	Q_MEDIA_N2_LOCAL_RUN	.claude/validation/dissect-families.kg.yaml
 .claude/commands/common/prompts/dissect-doctrine.md	T_FAMILY_APP	.claude/validation/dissect-families.kg.yaml
 .claude/commands/common/prompts/dissect-doctrine.md	T_FAMILY_ATOR	.claude/validation/dissect-families.kg.yaml
 .claude/commands/common/prompts/dissect-doctrine.md	T_FAMILY_CATEGORIA	.claude/validation/dissect-families.kg.yaml
 .claude/commands/common/prompts/dissect-doctrine.md	T_FAMILY_FERRAMENTA	.claude/validation/dissect-families.kg.yaml
 .claude/commands/common/prompts/dissect-doctrine.md	T_FAMILY_IDEIA	.claude/validation/dissect-families.kg.yaml
+.claude/commands/common/prompts/dissect-doctrine.md	T_FAMILY_MIDIA	.claude/validation/dissect-families.kg.yaml
+.claude/commands/common/prompts/dissect-doctrine.md	T_FAMILY_PADRAO	.claude/validation/dissect-families.kg.yaml
 .claude/commands/common/prompts/dissect-doctrine.md	T_FAMILY_PRATICA	.claude/validation/dissect-families.kg.yaml

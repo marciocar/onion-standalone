@@ -31,7 +31,15 @@ yaml.lone-surrogate e yaml.depth-over-128.
 somado à cadência já passou na data, o que tem cadência e não tem carimbo, e o que só tem reverify_on (por evento,
 sem data). Vence o que vence na data ou antes. Nunca muda o veredito nem julga o grafo: o rc é 0, ou 2 com entrada
 quebrada; um arquivo que não parseia sai no relatório (NÃO LIDO, broken no JSON). Com --format json, o relatório sai no
-formato kg-ssot.due/1 (spec/due.schema.json).
+formato kg-ssot.due/1 (spec/due.schema.json). Desde o v4.23, o relatório lista também o prazo de expurgo do grafo
+inteiro (meta.x_dispose_by): o vencido, o suspenso por um x_hold vigente e, num grafo com x_dispose_by, todo nó com
+retain_for como conflito a decidir pelo dono, sem calcular vigência. O vencimento abre o procedimento; nada é apagado.
+--rituals QUANDO troca o veredito pelo relatório do ritmo (kg_rituals.py): por dono, o ritual (o nó com x_ritual) com
+falha aberta, nunca executado, atrasado (pela cadência ou pelo calendário), só por evento ou em dia. QUANDO é uma data
+AAAA-MM-DD (o fim do dia, no fuso de cada ritual) ou um instante RFC 3339 com fuso. --runs ARQ (repetível) lê o
+registro de execuções do executor (CloudEvents 1.0, um por execução), e --grace PT30M dá a folga do executor. O
+calendário só se expande com o extra rituals (python-dateutil). Nunca muda o veredito: o rc é 0, ou 2 com entrada
+quebrada. Com --format json, o relatório sai no formato kg-ssot.rituals/1 (spec/rituals.schema.json).
 --where acrescenta, por arquivo, uma linha por ocorrência com o nó ou a aresta (where()); a saída padrão não muda.
 --spike troca a saída humana e o rc pelos do spike (check() e classify(), perfil Yaml12BoolLoader), para
 reproduzir a medição do spike. --json OUT grava SEMPRE o formato do spike ({summary, results}),
@@ -44,6 +52,7 @@ Uso:
   kg_validate.py [--schema S [--should-schema S2]] [--stdin-format yaml|json] FILE...
   kg_validate.py --schema S --git REPO --rev SHA --list LISTFILE [--json OUT] [--spike]
   kg_validate.py --due AAAA-MM-DD [--format json] FILE...
+  kg_validate.py --rituals AAAA-MM-DD|INSTANTE [--runs ARQ]... [--grace PT30M] [--format json] FILE...
 """
 import argparse
 import bisect
@@ -55,6 +64,7 @@ import functools
 import hashlib
 import json
 import math
+import os
 import pathlib
 import subprocess
 import sys
@@ -90,7 +100,7 @@ CONTRACT_SHOULD = _ROOT / "spec" / "kg-contract-v4.should.schema.json"
 # A versão do contrato que este leitor julga. Uma regra que só o leitor vê (o perfil YAML, a quebra de linha) não muda
 # os bytes dos schemas sozinha: a higiene cobra que a descrição de um deles declare "No v<versão>", e é isso que
 # move o sha256 que o gate guarda como identidade.
-CONTRACT_VERSION = "4.21"
+CONTRACT_VERSION = "4.33"
 
 
 class Yaml12BoolLoader(yaml.SafeLoader):
@@ -1271,6 +1281,11 @@ METHOD_ALIASES = {"medição": "measurement", "leitura": "reading", "juízes": "
                   "testemunho": "testimony"}
 
 
+# v4.30, o candidato 7 da decisão da v5: os tipos de afirmação que não apoiam uma evidence. É o conjunto da medição
+# pré-registrada (o ASSERT do v5_measure.py), sem o hypothesis, que não está no enum de node_type do contrato.
+INVERTED_SUPPORTS_FROM = ("claim", "decision", "rule", "policy")
+
+
 def coherence_located(doc, corpus=None):
     """Os avisos SHOULD que o schema não exprime, porque cruzam campos ou arestas:
 
@@ -1286,12 +1301,32 @@ def coherence_located(doc, corpus=None):
       (from externo, to local); sem ele, a ponta externa não foi conferida e a aresta não conta.
     - desde o v4.12, os avisos do critério pré-registrado entre nós do mesmo grafo (criterion_located);
     - desde o v4.14, a notation repetida no mesmo esquema do vocabulário (term_located);
+    - desde o v4.27, o field repetido no scope.when de um sinônimo condicional (term_condition_located);
+    - desde o v4.28, a data do fato (valid_from_located): integrity.web-evidence-without-valid-from (evidence de impacto 4
+      ou mais, com provenance.locality web, sem valid_from e sem x_valid_from_status), integrity.valid-from-status-conflict
+      (x_valid_from_status unknown ou none junto com valid_from) e integrity.valid-from-status-none-on-evidence (none
+      numa evidence: um fato quase sempre tem data);
     - desde o v4.19, integrity.bare-decision: decision done sem narrative com texto e sem SUPPORTS chegando a ela (a
       fechada que não diz por que nem no que se apoia);
     - desde o v4.19, integrity.superseded-without-successor: nó superseded sem SUPERSEDES chegando a ele (o substituto
       não está dito). Nas duas, conta a aresta declarada neste grafo: a local (to = o nó) e a external_edges com from
       externo e to = o nó, com ou sem o corpus, porque é a declaração que falta que o aviso aponta; uma aresta que só
       outro grafo declara não é lida aqui.
+    - desde o v4.29, integrity.answered-question-open (o candidato 8 da decisão da v5): question pendente (nem done, nem
+      superseded, nem refuted) que um nó deste grafo já respondeu, por uma de duas formas: a do radar, SUPERSEDES de um
+      nó assentado (nem open, nem refuted, nem superseded), que é a mesma regra do aviso «pergunta RESPONDIDA» dele; ou
+      SUPPORTS ou TRACES_TO de uma decision done. Só a aresta da lista edges conta: o nó de outro grafo não tem o status
+      lido aqui. Não há tipo de aresta novo (o enum de edge_type é fechado): o conserto é a forma de hoje.
+    - desde o v4.29, integrity.trace-not-a-path (o candidato 14): trace que não é âncora (trace_is_anchor).
+    - desde o v4.30, integrity.inverted-supports (o candidato 7): aresta SUPPORTS da lista edges que sai de uma
+      afirmação (node_type em INVERTED_SUPPORTS_FROM: claim, decision, rule ou policy) e chega a uma evidence deste
+      grafo. A direção do contrato é a evidência apoiar a afirmação (evidence SUPPORTS claim). O aviso sai uma vez por
+      aresta, no lugar da aresta, porque é ela que se conserta (trocar from e to). Limite declarado: a aresta entre
+      grafos (external_edges, ou o alvo em outro arquivo) não é julgada, porque o validador lê um arquivo só e não
+      conhece o node_type do nó em outro grafo.
+    - desde o v4.31, os avisos do nó de medição (measurement_located).
+    - desde o v4.32, integrity.decision-theme-without-supersedes (decision_theme_located).
+    - desde o v4.33, os avisos do perfil de verificação (verification_located).
     Um campo de tipo errado (from ou id em lista ou mapa) já reprova no MUST: aqui ele é ignorado, nunca quebra.
     """
     out = []
@@ -1312,6 +1347,22 @@ def coherence_located(doc, corpus=None):
         return got
 
     supported, superseded_in = incoming("SUPPORTS"), incoming("SUPERSEDES")
+    node_list = [n for n, _place in _located(doc, "nodes")]
+    status_of = {}
+    for n in node_list:  # o id repetido já reprova no MUST; aqui vale o primeiro, como no kg.mjs
+        if isinstance(n.get("id"), str):
+            status_of.setdefault(n["id"], n)
+
+    def answers(e):  # v4.29: a aresta deste grafo pela qual um nó já respondeu a pergunta
+        a = status_of.get(e.get("from")) if isinstance(e.get("from"), str) else None
+        if a is None or not isinstance(e.get("to"), str):
+            return False
+        if e.get("edge_type") == "SUPERSEDES":  # a forma do radar: o superseder assentado
+            return a.get("status") not in ("open", "refuted", "superseded")
+        return (e.get("edge_type") in ("SUPPORTS", "TRACES_TO") and a.get("node_type") == "decision"
+                and a.get("status") == "done")
+
+    answered = {e["to"] for e in edges if isinstance(e, dict) and answers(e)}
     if corpus is not None:
         ext = doc.get("external_edges") if isinstance(doc.get("external_edges"), list) else []
         refuted |= {e.get("to") for e in ext
@@ -1344,7 +1395,281 @@ def coherence_located(doc, corpus=None):
             out.append(("integrity.bare-decision", place))
         if status == "superseded" and nid not in superseded_in:
             out.append(("integrity.superseded-without-successor", place))
-    return out + criterion_located(doc) + term_located(doc)
+        if (n.get("node_type") == "question" and status not in ("done", "superseded", "refuted")
+                and nid in answered):
+            out.append(("integrity.answered-question-open", place))
+        if isinstance(trace, str) and trace.strip() and not trace_is_anchor(trace):
+            out.append(("integrity.trace-not-a-path", place))
+    for e, place in _located(doc, "edges"):  # v4.30: a seta invertida, só entre nós deste grafo
+        a = status_of.get(e.get("from")) if isinstance(e.get("from"), str) else None
+        b = status_of.get(e.get("to")) if isinstance(e.get("to"), str) else None
+        if (e.get("edge_type") == "SUPPORTS" and a is not None and b is not None
+                and a.get("node_type") in INVERTED_SUPPORTS_FROM and b.get("node_type") == "evidence"):
+            out.append(("integrity.inverted-supports", place))
+    return (out + criterion_located(doc) + term_located(doc) + term_condition_located(doc) + valid_from_located(doc)
+            + measurement_located(doc) + decision_theme_located(doc) + verification_located(doc))
+
+
+# v4.29, o candidato 14 da decisão da v5: o trace é âncora, e o como-foi-medido vai em provenance (method e locator)
+TRACE_SHELL_MARK = re.compile(r"[|`]|\$\(")  # o cano, a crase e a substituição de comando, fora de URL, antes do #
+TRACE_SHELL_WORD = re.compile(r"(?:^|\s)(?:grep|rg|bash|python3?|curl|jq|sed|awk|WebFetch|WebSearch)\s")
+TRACE_SEPARATOR = re.compile(r"\s*\u00b7\s*|\s+")  # a lista de âncoras: · ou espaço; vírgula e ; dentro do pedaço
+TRACE_SUBLIST = re.compile(r"[,;]")  # a lista sem espaço (a.md,b.md) e a vírgula ou o ; que fecham um pedaço
+TRACE_PATH_PUNCT = "_./@+-"
+TRACE_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
+
+
+def _trace_unwrap(piece):
+    p = piece.strip().strip("\"'<>").strip()
+    if p[:10].casefold() == "kg-node://":
+        p = p[10:].lstrip("/")
+    return p
+
+
+TRACE_HTTP = re.compile(r"[Hh][Tt][Tt][Pp][Ss]?://")  # sem IGNORECASE: o re do Python e o /i do JS dobram caixa diferente
+
+
+def _trace_is_url(piece):
+    """Só a URL http(s) fica isenta da marca de comando: o caminho absoluto e o private-cite: não (/var/log/x|sort)."""
+    return bool(TRACE_HTTP.match(_trace_unwrap(piece)))
+
+
+def _trace_path_ok(p):
+    """A parte antes de #, : ou ? (a linha, a lista de linhas e faixas, a seção, a âncora e a query ficam fora, como no
+    cut_ref do kg_trace.py), com letra ou dígito de qualquer escrita (str.isalnum; no kg.mjs, as classes L e N do Unicode) ou um de
+    TRACE_PATH_PUNCT, e com barra ou ponto."""
+    if not p:
+        return False
+    if p.startswith(("private-cite:", "/")) or TRACE_URL.match(p):
+        return True  # a citação privada, o caminho absoluto e a URL: âncoras que o kg_trace conta à parte
+    path = re.split(r"[#:?]", p, maxsplit=1)[0].strip().strip("\"'<>").strip()
+    if not path or not all(c.isalnum() or c in TRACE_PATH_PUNCT for c in path):
+        return False
+    return "/" in path or "." in path
+
+
+def _trace_piece_is_anchor(piece):
+    if _trace_path_ok(_trace_unwrap(piece)):
+        return True  # caminho:257,330 e caminho:232-233,310-314 entram aqui, inteiros
+    subs = [s for s in TRACE_SUBLIST.split(piece) if s.strip()]
+    return len(subs) > 1 and all(_trace_path_ok(_trace_unwrap(s)) for s in subs) or (
+        len(subs) == 1 and piece.rstrip().endswith((",", ";")) and _trace_path_ok(_trace_unwrap(subs[0])))
+
+
+def trace_is_anchor(trace):
+    """O trace é âncora (v4.29): um caminho, uma URL, um nó (kg-node://<caminho>#<id>) ou uma lista deles, separada por
+    espaço ou ·, ou por vírgula ou ponto e vírgula. Cada pedaço é julgado inteiro primeiro, pela parte antes de #, : ou ?
+    (então caminho:257,330 é um caminho com uma lista de linhas), e só se não passar é partido na vírgula e no ponto e
+    vírgula. Não é âncora o trace com comando (cano, crase ou $( antes do primeiro # num pedaço que não é URL, ou um dos
+    comandos de TRACE_SHELL_WORD entre espaços) nem o que tem prosa (uma palavra fora da forma). A URL com | na query é
+    URL. Sem disco: o kg_trace.py é quem confere se o caminho existe. Só lê o próprio trace (um id solto não é conferido
+    contra os nós do grafo), para o código ser local ao nó, como a dívida herdada do kg_gate pede. Limites declarados: o
+    arquivo sem ponto na raiz (LICENSE), o id solto, a expansão de chaves (docs/x-{a,b}.md), o prefixo de repositório
+    (repo:docs/x.md, lido como caminho «repo»), o til da pasta pessoal, o caminho do Windows (C: e barra invertida) e o nome com parêntese são lidos como
+    palavra; o caminho com espaço passa por acaso, quando os dois pedaços têm barra ou ponto. Depois do primeiro : de um
+    pedaço nada é julgado, como no cut_ref (docs/a.md:qualquer-coisa passa). O acento decomposto (NFD, a letra seguida da
+    marca combinante) é lido como prosa: a marca não é letra nem dígito. A vírgula ou o ponto e vírgula soltos entre
+    espaços (docs/a.md , docs/b.md) são separador da lista, e o pedaço feito só deles é descartado."""
+    text = trace.strip()
+    pieces = [x for x in TRACE_SEPARATOR.split(text) if x and not all(c in ",;" for c in x)]
+    if TRACE_SHELL_WORD.search(" " + text + " "):
+        return False
+    if any(TRACE_SHELL_MARK.search(x.split("#", 1)[0]) for x in pieces if not _trace_is_url(x)):
+        return False
+    return bool(pieces) and all(_trace_piece_is_anchor(x) for x in pieces)
+
+
+VALID_FROM_STATUS = ("unknown", "none")
+
+
+def valid_from_located(doc):
+    """A data do fato (v4.28, candidato 13 da decisão da v5). Três avisos, em qualquer nó:
+    - integrity.web-evidence-without-valid-from: evidence com impact 4 ou mais e provenance.locality web, sem valid_from
+      e sem x_valid_from_status em unknown ou none. É a regra 4b da medição da v5 (v5_measure.py): web é a locality, não a
+      forma do source. O x_valid_from_status declarado cala o aviso no nó: a ausência fica dita, em vez de calada.
+    - integrity.valid-from-status-conflict: x_valid_from_status em unknown ou none junto com valid_from: ou a data é
+      conhecida, ou não é. É a guarda (a) do selo, e o kg_gate.py --touched a cobra como erro no nó tocado.
+    - integrity.valid-from-status-none-on-evidence: x_valid_from_status none numa evidence: um fato observado quase
+      sempre tem data; none é para regra, definição ou política. Guarda (c) do selo.
+    O valor fora de unknown e none já alerta pelo schema (form.enum.node.x_valid_from_status) e não cala nada aqui. O
+    impact que não é número não conta como 4 ou mais."""
+    out = []
+    for n, place in _located(doc, "nodes"):
+        status = n.get("x_valid_from_status")
+        declared = status in VALID_FROM_STATUS
+        has_date = "valid_from" in n and n.get("valid_from") is not None
+        prov = n.get("provenance") if isinstance(n.get("provenance"), dict) else {}
+        impact = n.get("impact")
+        high = isinstance(impact, (int, float)) and not isinstance(impact, bool) and impact >= 4
+        if (n.get("node_type") == "evidence" and prov.get("locality") == "web" and high and not has_date
+                and not declared):
+            out.append(("integrity.web-evidence-without-valid-from", place))
+        if declared and has_date:
+            out.append(("integrity.valid-from-status-conflict", place))
+        if status == "none" and n.get("node_type") == "evidence":
+            out.append(("integrity.valid-from-status-none-on-evidence", place))
+    return out
+
+
+def measurement_located(doc):
+    """O nó de medição (v4.31, pedido do primeiro adotante para a aderência medida da esteira dele): o perfil x_measurement torna a
+    medida um fato datado e refazível por um refutador. Três avisos, em qualquer nó com x_measurement em mapa:
+    - integrity.measurement-without-rule: sem x_measured_under com ao menos um critério (a lista criteria com um item
+      ou mais): a medida sem a régua versionada sob a qual foi feita. A régua e a citação seguem as do v4.12; a
+      citação quebrada já alerta pelos avisos do critério, e aqui só conta que ela existe;
+    - integrity.measurement-window-inverted: window.from depois de window.to, só quando a ordem é certa, pela regra do
+      measured_order (o to medido como o measured_at e o from como o registered_at): as duas com hora, o instante; as
+      duas só data, o dia escrito; uma só data, o fuso desconhecido dá um dia de folga e nada é acusado. O mesmo dia
+      não é janela invertida. Fora da forma, ou num dia que não existe, nada é comparado (o schema já alerta);
+    - integrity.measurement-fp-exceeds-sample: fp_sample.false_positives maior que fp_sample.n, os dois inteiros (o
+      booleano não é número aqui, como no schema); a amostra não tem mais falsos positivos que itens.
+    Valor de tipo errado já alerta no perfil e aqui é ignorado."""
+    out = []
+    for n, place in _located(doc, "nodes"):
+        meas = n.get("x_measurement")
+        if not isinstance(meas, dict):
+            continue
+        under = n.get("x_measured_under")
+        crit = under.get("criteria") if isinstance(under, dict) else None
+        if not (isinstance(crit, list) and crit):
+            out.append(("integrity.measurement-without-rule", place))
+        window = meas.get("window")
+        if isinstance(window, dict) and measured_order(window.get("to"), window.get("from")) == "post-hoc":
+            out.append(("integrity.measurement-window-inverted", place))
+        sample = meas.get("fp_sample")
+        if isinstance(sample, dict):
+            size, fps = sample.get("n"), sample.get("false_positives")
+            if _whole(size) and _whole(fps) and fps > size:
+                out.append(("integrity.measurement-fp-exceeds-sample", place))
+    return out
+
+
+# v4.32: o tema do x_decision, na forma de slug do meta.slug e do x_classification (fullmatch: o $ do re aceitaria a
+# quebra de linha no fim)
+DECISION_THEME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+
+
+def decision_theme_located(doc):
+    """integrity.decision-theme-without-supersedes (v4.32, o ledger de decisões, pedido do primeiro adotante): duas
+    decisions done do mesmo grafo com o mesmo x_decision.theme e sem caminho de SUPERSEDES entre elas, num sentido ou no
+    outro. A troca de uma regra que não deixa a aresta no grafo é a decisão nova que não diz qual substituiu.
+    - Entram só a decision com status done, x_decision em mapa, theme na forma de slug (comparado exato) e id em
+      texto. A superseded ou refuted já saiu de cena, e a open ainda não decidiu; o theme fora da forma já alerta no
+      perfil e não é comparado.
+    - O caminho é contado só na lista edges, como o v4.29 e o v4.30, e é transitivo: A SUPERSEDES B e B SUPERSEDES C
+      cobrem o par A e C, por qualquer nó do grafo no meio. Duas setas que chegam ao mesmo nó (A -> B <- C) não cobrem:
+      são duas decisões que trocaram a mesma, e não uma a outra.
+    - Um aviso por par, no nó mais novo: o de verified_at posterior quando a ordem é certa, pela regra do
+      measured_order (as duas com hora, o instante; as duas só data, o dia escrito; uma só data, um dia de folga); sem
+      ordem certa (sem verified_at, fora da forma, o mesmo dia, a dúvida do fuso), o declarado depois na lista nodes.
+      Três decisões do mesmo tema sem aresta dão três pares e três avisos.
+    Limite declarado: a aresta das external_edges não conta, e o leitor lê um arquivo só (o mesmo tema em dois grafos
+    do mesmo mês não é comparado)."""
+    cands = []
+    for n, place in _located(doc, "nodes"):
+        dec, nid = n.get("x_decision"), n.get("id")
+        theme = dec.get("theme") if isinstance(dec, dict) else None
+        if (n.get("node_type") == "decision" and n.get("status") == "done" and isinstance(nid, str) and nid
+                and isinstance(theme, str) and DECISION_THEME.fullmatch(theme)):
+            cands.append((n, place, nid, theme))
+    if len(cands) < 2:
+        return []
+    succ = {}
+    for e, _ in _located(doc, "edges"):
+        a, b = e.get("from"), e.get("to")
+        if e.get("edge_type") == "SUPERSEDES" and isinstance(a, str) and isinstance(b, str):
+            succ.setdefault(a, set()).add(b)
+
+    def reaches(src, dst):
+        seen, stack = {src}, [src]
+        while stack:
+            for nxt in succ.get(stack.pop(), ()):
+                if nxt == dst:
+                    return True
+                if nxt not in seen:
+                    seen.add(nxt)
+                    stack.append(nxt)
+        return False
+
+    out = []
+    for i, (na, pa, ida, ta) in enumerate(cands):
+        for nb, pb, idb, tb in cands[i + 1:]:
+            if ta != tb or ida == idb or reaches(ida, idb) or reaches(idb, ida):
+                continue
+            # b foi declarado depois; a é o mais novo só quando o verified_at de b é certamente anterior ao de a
+            newer = pa if measured_order(nb.get("verified_at"), na.get("verified_at")) == "post-hoc" else pb
+            out.append(("integrity.decision-theme-without-supersedes", newer))
+    return out
+
+
+# v4.33: o perfil de verificação. A aresta da verificação para a entrega, pelo verdict: SUPPORTS com confirmed, REFUTES
+# com diverged e TRACES_TO com unverifiable (tipos que o contrato já tem)
+VERIFICATION_DELIVERY = ("SUPPORTS", "REFUTES", "TRACES_TO")
+
+
+def verification_located(doc):
+    """O perfil de verificação (v4.33, a pedido de um adotante que confere por um caminho independente toda inferência
+    sobre um conjunto de dados): dois avisos, num nó evidence vivo (nem superseded nem refuted) com x_verification em
+    mapa e id em texto, pelas arestas que saem dele (from = o id) na lista edges e nas external_edges:
+    - integrity.verification-without-delivery: nenhuma SUPPORTS, REFUTES ou TRACES_TO sai dele; a conferência que não
+      diz o que conferiu. O alvo não é procurado: a aresta para outro grafo ou para um nó que falta conta, e a ponta
+      solta já é dos avisos de integridade;
+    - integrity.verification-verdict-edge-mismatch: com alguma dessas arestas, a seta contradiz o verdict: confirmed
+      com REFUTES saindo, diverged sem REFUTES ou com SUPPORTS saindo, unverifiable com SUPPORTS ou REFUTES saindo. O
+      verdict fora do enum já alerta no perfil e não é comparado.
+    Um aviso por nó, no nó. O nó que não é evidence já alerta como form.misplaced e fica fora. A entrega errada que a
+    REFUTES deixa viva já é do integrity.refutes-unreconciled, até a correção que a SUPERSEDES."""
+    nodes = [(n, place) for n, place in _located(doc, "nodes")
+             if n.get("node_type") == "evidence" and isinstance(n.get("x_verification"), dict)
+             and n.get("status") not in ("superseded", "refuted") and isinstance(n.get("id"), str) and n["id"]]
+    if not nodes:
+        return []
+    leaving = {}
+    for key in ("edges", "external_edges"):
+        for e, _ in _located(doc, key):
+            a, kind = e.get("from"), e.get("edge_type")
+            if isinstance(a, str) and kind in VERIFICATION_DELIVERY:
+                leaving.setdefault(a, set()).add(kind)
+    out = []
+    for n, place in nodes:
+        kinds = leaving.get(n["id"], set())
+        verdict = n["x_verification"].get("verdict")
+        if not kinds:
+            out.append(("integrity.verification-without-delivery", place))
+        elif ((verdict == "confirmed" and "REFUTES" in kinds)
+              or (verdict == "diverged" and ("REFUTES" not in kinds or "SUPPORTS" in kinds))
+              or (verdict == "unverifiable" and kinds & {"SUPPORTS", "REFUTES"})):
+            out.append(("integrity.verification-verdict-edge-mismatch", place))
+    return out
+
+
+def _whole(x):
+    """Inteiro do JSON Schema (o 3.0 também é), sem o booleano: o integer do perfil, no Python e no ajv."""
+    return (isinstance(x, int) and not isinstance(x, bool)) or (isinstance(x, float) and x.is_integer())
+
+
+def term_condition_located(doc):
+    """integrity.term-condition-field-duplicate (v4.27): o mesmo field duas vezes no scope.when de um sinônimo do x_term.
+    O uniqueItems do JSON Schema compara a condição inteira e não vê {field: a, equals: 1} com {field: a, equals: 2}, que
+    é um sinônimo morto (as condições valem todas juntas). Em qualquer nó, vivo ou não, e em qualquer level: é forma, não
+    vigência. O aviso cai uma vez por field repetido, a cada repetição depois da primeira. Só conta o field em texto; a
+    condição fora da forma já alerta pelo schema."""
+    out = []
+    for n, place in _located(doc, "nodes"):
+        term = n.get("x_term")
+        labels = term.get("labels") if isinstance(term, dict) else None
+        for lab in labels if isinstance(labels, list) else []:
+            scope = lab.get("scope") if isinstance(lab, dict) else None
+            when = scope.get("when") if isinstance(scope, dict) else None
+            seen = set()
+            for cond in when if isinstance(when, list) else []:
+                field = cond.get("field") if isinstance(cond, dict) else None
+                if not isinstance(field, str):
+                    continue
+                if field in seen:
+                    out.append(("integrity.term-condition-field-duplicate", place))
+                seen.add(field)
+    return out
 
 
 def term_located(doc):
@@ -1524,6 +1849,19 @@ def yaml_profile_warnings(text, raw):
 def coherence_warnings(doc, corpus=None):
     """Os avisos de coherence_located() contados por código (Counter)."""
     return collections.Counter(code for code, _ in coherence_located(doc, corpus))
+
+
+UNKNOWN_DATE_METRIC = "ratchet.valid-from-status-unknown"
+
+
+def unknown_date_count(text):
+    """Quantos nós declaram x_valid_from_status: unknown (v4.28, guarda (b) do selo da decisão da v5). Não é aviso: é a
+    contagem que as catracas (a do gate do adotante e a do kg_ratchet) somam à dívida, com a chave UNKNOWN_DATE_METRIC,
+    para o unknown não crescer em silêncio, nem virar mordaça escrita por script. 0 para o que não parseia."""
+    _, doc, parse_code = parse_v1(text)
+    if parse_code:
+        return 0
+    return sum(1 for n, _place in _located(doc, "nodes") if n.get("x_valid_from_status") == "unknown")
 
 
 def warning_counts(text, validator, should_validator, corpus=None):
@@ -1710,6 +2048,10 @@ MESSAGES = {
     "parse.root-not-mapping": "The root of the file is not a map (meta, nodes, edges).",
     "integrity.duplicate-id": "Two nodes have the same id.",
     "integrity.orphan-node": "The node has no edge: it stands alone in the graph.",
+    "integrity.dangling-from": "The edge starts at an id (from) that is not a node of this file.",
+    "integrity.dangling-to": "The edge ends at an id (to) that is not a node of this file.",
+    "integrity.dangling-trigger": "The trigger of the TRANSITIONS edge is an id that is not a node of this file.",
+    "integrity.dangling-on": "The legacy on key of the edge is an id that is not a node of this file.",
     "integrity.dangling-external": "The external end points to a file or an id that does not exist in the corpus.",
     "integrity.dangling-external-local": "The local end of the external edge does not exist in this file.",
     "integrity.testimony-in-prod": "The node is in PROD, but its only basis is testimony.",
@@ -1723,6 +2065,27 @@ MESSAGES = {
                                "and no SUPPORTS edge reaching it.",
     "integrity.superseded-without-successor": "The node is superseded, but no SUPERSEDES edge reaches it: the graph "
                                               "does not say what replaced it.",
+    "integrity.answered-question-open": "The question is still pending, but a node in this graph already answers it: "
+                                        "a settled node SUPERSEDES it, or a decision that is done SUPPORTS it or "
+                                        "TRACES_TO it.",
+    "integrity.inverted-supports": "The SUPPORTS edge goes from an assertion (claim, decision, rule or policy) to an "
+                                   "evidence node: the arrow is inverted, since the evidence is what supports the "
+                                   "assertion.",
+    "integrity.trace-not-a-path": "The node's trace: is not an anchor: it holds a command or prose instead of a path, "
+                                  "a URL or a node.",
+    "integrity.measurement-without-rule": "The node records a measurement (x_measurement) but cites no criterion it "
+                                          "was measured under: it has no x_measured_under with at least one "
+                                          "criterion.",
+    "integrity.measurement-window-inverted": "The window of the measurement ends before it starts: window.from is "
+                                             "after window.to.",
+    "integrity.measurement-fp-exceeds-sample": "The false-positive sample of the measurement has more false "
+                                               "positives than items: fp_sample.false_positives is greater than "
+                                               "fp_sample.n.",
+    "integrity.decision-theme-without-supersedes": "Two closed decisions of this graph share the same "
+                                                   "x_decision.theme, and no SUPERSEDES edge links one to the other.",
+    "integrity.verification-without-delivery": "The verification does not say what it checked: no SUPPORTS, REFUTES "
+                                               "or TRACES_TO edge leaves it.",
+    "integrity.verification-verdict-edge-mismatch": "The edge that leaves the verification contradicts its verdict.",
     "integrity.criterion-unknown": "The cited criterion is not a node with x_criterion in the graph it names.",
     "integrity.criterion-amends-mismatch": "The amendment points to a version of another criterion (a different "
                                            "x_criterion.id), or its chain of amends comes back to itself.",
@@ -1735,6 +2098,14 @@ MESSAGES = {
                                         "zone that a date alone does not give.",
     "integrity.term-notation-duplicate": "Two live terms have the same notation in the same scheme: a code names one "
                                          "concept per scheme.",
+    "integrity.term-condition-field-duplicate": "A conditional synonym names the same field twice in scope.when: with "
+                                                "two values it never resolves, and with one the second is noise.",
+    "integrity.web-evidence-without-valid-from": "The web evidence has impact 4 or more but does not say when the fact "
+                                                 "holds: no valid_from and no x_valid_from_status.",
+    "integrity.valid-from-status-conflict": "The node declares x_valid_from_status (unknown or none) and also has a "
+                                            "valid_from: the date is either known or it is not.",
+    "integrity.valid-from-status-none-on-evidence": "The evidence declares x_valid_from_status: none, but an observed "
+                                                    "fact almost always has a date.",
     "integrity.trace-target-missing": "The node's trace: points to a path that does not exist in the repository.",
     "integrity.trace-locator-missing": "The node's provenance.locator is a JSON Pointer that does not resolve inside "
                                        "the JSON file it names.",
@@ -1775,6 +2146,57 @@ JSON_MESSAGES = {
     "parse.root-not-mapping": "The root of the JSON file is not an object (meta, nodes, edges).",
 }
 HINTS = {
+    # v4.67 (SAC-970): o parse e as pontas soltas também dizem o conserto
+    "parse.yaml-error": "Fix the syntax at the line shown. In YAML, indent with spaces (never tabs), put a space after "
+                        "each colon, and quote text that has : or #. In JSON, drop comments, trailing commas, and "
+                        "single quotes.",
+    "parse.duplicate-key": "Keep the key once in that map: merge the two values, or rename one of them (an extension "
+                           "takes the x_ prefix).",
+    "parse.empty-document": "Write the graph: a map with meta (schema_version: \"1\" and id), nodes, and edges. The "
+                            "shape is in the kg-ssot manual, Format chapter (docs/manual/03-format.md in the full "
+                            "release).",
+    "parse.not-single-document": "Keep one graph per file: remove the extra --- separator, or move each document to a "
+                                 "file of its own.",
+    "parse.root-not-mapping": "Make the root a map with the keys meta, nodes, and edges, starting at column 0, not a "
+                              "list or a text.",
+    # os códigos cuja regra é condicional (if/then/else) ou negada (not): a dica por família não os cobre
+    "form.pattern.top.external_edges.from": (
+        "An external edge has exactly one end in this graph: when from is present, one of from and to is an "
+        "id of this file and the other is <path>#<id> of another graph (the path from the repository root, "
+        "ending in .kg.yaml or .kg.json). Without from, to is the external end, <path>#<id>, and the edge "
+        "stands for the whole graph."),
+    "form.pattern.top.external_edges.to": (
+        "An external edge has exactly one end in this graph: when from is present, one of from and to is an "
+        "id of this file and the other is <path>#<id> of another graph (the path from the repository root, "
+        "ending in .kg.yaml or .kg.json). Without from, to is the external end, <path>#<id>, and the edge "
+        "stands for the whole graph."),
+    "form.required.top.external_edges.to": "Add to. On an external edge, exactly one end is <path>#<id> of another "
+                                           "graph and the other is an id of this file; without from, to is the "
+                                           "external end.",
+    "form.pattern.node.provenance.locator": "The form of the locator depends on provenance.scheme: json-pointer /a/b; "
+                                            "text line=10 or char=5,9; csv row=4, col=2 or cell=4,2; pdf page=3; media "
+                                            "t=10,20; quote the exact text; html #id; kg-node #ID; receipt "
+                                            "receipt:<repo>/<session>/<file>. Fix the locator or the scheme. The table "
+                                            "is in the kg-ssot manual, Contract chapter, «Where in the source» "
+                                            "(docs/manual/04-contract.md in the full release).",
+    "form.const.node.provenance.scheme": "A provenance with node_sha256 cites a node of another graph: write scheme: "
+                                         "kg-node, or drop node_sha256.",
+    "form.pattern.node.reverify_every": 'Write reverify_every as an ISO 8601 duration greater than zero, in quotes, '
+                                        'such as "P30D", "P1W" or "P1Y"; a zero duration such as P0D is no cadence.',
+    "form.pattern.node.retain_for": 'Write retain_for as an ISO 8601 duration greater than zero, in quotes, such as '
+                                    '"P90D" or "P5Y"; a zero duration such as P0D keeps nothing.',
+    "integrity.dangling-from": "Point from to the id of a node in this file (ids are case-sensitive) or add that "
+                               "node; if the node lives in another graph, move the edge to external_edges, with from: "
+                               "<path>#<id>.",
+    "integrity.dangling-to": "Point to to the id of a node in this file (ids are case-sensitive) or add that node; "
+                             "if the node lives in another graph, move the edge to external_edges, with to: "
+                             "<path>#<id>.",
+    "integrity.dangling-trigger": "Point trigger to the id of the event node in this file that fires the transition, "
+                                  "add that node, or remove trigger.",
+    "integrity.dangling-external-local": "Point the local end (the one without #) to the id of a node in this file, "
+                                         "or add that node; the other end is the external one, <path>#<id>.",
+    "integrity.dangling-external": "Fix the path or the id of the external end (<path>#<id>, the path relative to the "
+                                   "repository root), or remove the edge if the target node is gone.",
     "yaml.unquoted-date": 'Put the date in quotes, for example verified_at: "2026-10-13".',
     "yaml.forbidden-key-on": "Replace on: with trigger:.",
     "yaml.unsafe-integer": "Write the number in quotes, as text, or use a value within ±9007199254740991.",
@@ -1797,6 +2219,35 @@ HINTS = {
     "integrity.superseded-without-successor": "Add a SUPERSEDES edge from the node that replaced it; if the successor "
                                               "lives in another graph, declare it here in external_edges "
                                               "(from: <path>#<id>, to: this node).",
+    "integrity.answered-question-open": "Close the question (status: done; answered is not superseded). If it really "
+                                        "stays open, the edge does not answer it: say why in the narrative and use "
+                                        "the edge that says what it is (the question TRACES_TO the decision it came "
+                                        "from, or CONSTRAINS when it only refines).",
+    "integrity.inverted-supports": "Swap from and to, so the evidence SUPPORTS the assertion. When the evidence "
+                                   "aggregates or restates the assertion (a round summary, a restated finding), do "
+                                   "not swap: the edge that fits is the evidence TRACES_TO the assertion. If the "
+                                   "assertion only led to the measurement, say so with the same edge (the evidence "
+                                   "TRACES_TO the assertion).",
+    "integrity.trace-not-a-path": "Leave in trace: only where to go back to (a path, a URL, a node), and move how it "
+                                  "was measured to provenance.method and the place inside the source to "
+                                  "provenance.locator.",
+    "integrity.measurement-without-rule": "Add x_measured_under with measured_at and criteria, citing the node of "
+                                          "the criterion version (x_criterion) and its sha256: a measurement that a "
+                                          "refuter can redo needs the rule it was measured under.",
+    "integrity.measurement-window-inverted": "Swap window.from and window.to, or fix the date that is wrong; give "
+                                             "both a time with a time zone when the window is shorter than a day.",
+    "integrity.measurement-fp-exceeds-sample": "Fix n (the number of items checked) or false_positives (how many of "
+                                               "them were false positives), which cannot exceed n.",
+    "integrity.decision-theme-without-supersedes": "If the newer decision replaces the older one, add the edge "
+                                                   "newer SUPERSEDES older and set the older one to superseded. If both "
+                                                   "stand, give them different themes: the theme names one rule that "
+                                                   "changes over time.",
+    "integrity.verification-without-delivery": "Add the edge from the verification to the delivery it checked: "
+                                               "SUPPORTS when the verdict is confirmed, REFUTES when it is diverged, "
+                                               "TRACES_TO when it is unverifiable.",
+    "integrity.verification-verdict-edge-mismatch": "Make the edge match the verdict: SUPPORTS for confirmed, REFUTES "
+                                                    "for diverged, TRACES_TO for unverifiable. When the delivery was "
+                                                    "wrong, the correction is a new delivery that SUPERSEDES it.",
     "integrity.criterion-unknown": "Cite the id of the node that holds the criterion version (x_criterion); a "
                                    "criterion in another graph is <path>#<id>, which kg_criterion.py check verifies.",
     "integrity.criterion-amends-mismatch": "Point amends to the previous version of the same criterion (never to itself "
@@ -1816,6 +2267,14 @@ HINTS = {
     "integrity.term-notation-duplicate": "Give one of them another notation, put them in different schemes "
                                          "(x_term.scheme), or retire the old term (status superseded, with SUPERSEDES "
                                          "from the new one).",
+    "integrity.term-condition-field-duplicate": "Keep one condition per field; for either of two values (OR), write "
+                                                "two synonyms with the same literal, one per value.",
+    "integrity.web-evidence-without-valid-from": "Write valid_from with the date of the fact (not the date you read "
+                                                 "it); if the source gives none, write x_valid_from_status: unknown.",
+    "integrity.valid-from-status-conflict": "Keep valid_from and remove x_valid_from_status if the date is known; if "
+                                            "not, remove valid_from (a date of access is not the date of the fact).",
+    "integrity.valid-from-status-none-on-evidence": "If the fact has a date nobody knows, write unknown; keep none for a "
+                                                    "rule, a definition, or a policy that has no date of fact.",
     "integrity.trace-target-missing": "Point trace: to where the file is now (it was moved or renamed?), or to the "
                                       "commit that had it.",
     "integrity.trace-locator-missing": "Point the locator to where the value is now (was the key renamed or moved?), "
@@ -1844,9 +2303,50 @@ HINTS = {
     "form.pattern.node.provenance.method": "Use the form '<class>: <detail>', with class measurement, reading, judges, "
                                            "derived, or testimony.",
     "form.deprecated.node.provenance.method": "Write the class in English: measurement, reading, judges, derived, or "
-                                              "testimony (v4.21). The Portuguese alias still passes and leaves in v5.",
+                                              "testimony (v4.21). The Portuguese alias still passes; the strict-1 profile fails "
+                                              "it on a touched node.",
     "form.pattern.node.provenance.source": "Write the source of truth (URL, path, command); with no recoverable source, "
                                            "remove provenance and change the status to unverifiable.",
+    # v4.25: o ritual do agente; as dicas do calendário e da cadência dizem a regra exata, e a do perfil (PROFILE_HINTS)
+    # ensina a forma inteira
+    "form.misplaced.node.x_ritual": "x_ritual goes on a rule or policy node (v4.25): the ritual is a recurring "
+                                    "obligation. A run is an evidence node with a TRACES_TO edge to the ritual, and "
+                                    "the script or agent that runs it is an artifact the ritual traces to.",
+    # v4.32: o ledger de decisões; a substituição é a aresta SUPERSEDES, não um campo
+    "form.misplaced.node.x_decision": "x_decision goes on a decision node (v4.32): it records who decided, where it "
+                                      "came from, what was rejected and the theme of a decision.",
+    # v4.33: o perfil de verificação; a verificação é uma evidence, e a entrega é o nó para o qual a aresta dela vai
+    "form.misplaced.node.x_verification": "x_verification goes on an evidence node (v4.33): the verification is a "
+                                          "fact observed by an independent path. The delivery it checks is another "
+                                          "node, linked by an edge from the verification.",
+    "form.exclusive.node.x_verification": "Drop external_truth or change the verdict (v4.33): with an external truth "
+                                          "at hand the check is confirmed or diverged; say in narrative what kept "
+                                          "the comparison from being made.",
+    "form.required.node.owner": "Add owner: the role that answers for the node, never a person's name.",
+    "form.required.node.x_ritual.cadence": "Give the ritual a cadence the contract judges (v4.25): reverify_every (the "
+                                           "longest gap between two runs, such as P1D, which kg_validate.py --due "
+                                           "checks) or reverify_on (the CloudEvents type of the triggering event). "
+                                           "calendar alone is not enough: it is not judged yet. cadence is not a key.",
+    "form.pattern.node.x_ritual.calendar.rrule": "Write the RFC 5545 RRULE value without the RRULE: prefix, in "
+                                                 "uppercase (v4.25): FREQ first and once, then NAME=VALUE parts "
+                                                 "separated by ; with no part repeated, never COUNT with UNTIL, "
+                                                 "values in range, a numbered BYDAY only in MONTHLY or YEARLY (and "
+                                                 "not with BYWEEKNO), BYWEEKNO only in YEARLY, BYMONTHDAY not in "
+                                                 "WEEKLY, BYYEARDAY not in DAILY, WEEKLY, or MONTHLY, BYSETPOS only "
+                                                 "with another BYxxx part, and UNTIL as a date-time in UTC (ending in "
+                                                 "Z) when dtstart has tz or is in UTC.",
+    "form.pattern.node.x_ritual.calendar.dtstart": "Write dtstart in the basic RFC 5545 form, in quotes: "
+                                                   "\"20261116T080000\" (local time, with tz) or \"20261116T110000Z\" "
+                                                   "(UTC, without tz), a real calendar date and time (v4.25).",
+    "form.pattern.node.x_ritual.calendar.tz": "Write tz as a name of the IANA time zone database, such as "
+                                              "America/Sao_Paulo or Etc/UTC (v4.25): parts of up to 14 ASCII letters, "
+                                              "digits, ., -, _, or + separated by /, each starting with a letter or _. "
+                                              "Only the form is judged.",
+    "form.required.node.x_ritual.calendar.tz": "Add tz, the IANA time zone of dtstart, such as America/Sao_Paulo "
+                                               "(v4.25): a local time without a time zone floats with the machine "
+                                               "that reads it. For UTC, end dtstart in Z.",
+    "form.exclusive.node.x_ritual.calendar": "Drop tz or the Z of dtstart (v4.25): a UTC time takes no time zone "
+                                             "(RFC 5545, §3.2.19).",
 }
 # v4.21: a dica de form.required.node.provenance pelo tipo do nó. Mandar uma decision done para unverifiable sugeriria
 # desfazer a decisão; o que falta nela é dizer em que se apoiou.
@@ -1857,6 +2357,16 @@ PROVENANCE_HINTS = {
     "evidence": "Add provenance with source, locator, and method: where this evidence was read or measured; with no "
                 "recoverable source, change the status to unverifiable.",
 }
+# v4.25: a dica de form.required.node.owner pelo contexto do nó, como a do provenance pelo tipo: no ritual, o dono é quem
+# aprova a mudança dele
+RITUAL_OWNER_HINT = ("Add owner: the role that approves a change to the ritual, never a person's name (v4.25, a node "
+                     "with x_ritual).")
+# v4.22: o mesmo código, no SHOULD, para o marcador de citação a nó privado fora da forma; a dica do placeholder ali
+# mandaria apagar a fonte
+PRIVATE_CITE_HINT = ("Write the marker as private-cite: followed by a random id of 22 to 43 base64url characters "
+                     "(A-Z, a-z, 0-9, - and _), one per citation, such as the output of kg_trace.py private-cite-id "
+                     "(v4.22). The repository, commit, and path go in the resolution table of the private repository, "
+                     "never in the graph.")
 # A frase montada de form.<tipo>.<escopo>.<campo>: {field} é o campo e {scope} vem de SCOPE_TEXT.
 KIND_TEXT = {"required": 'Missing required field "{field}" {scope}.',
              "enum": 'Value outside the allowed list in "{field}" {scope}.',
@@ -1874,7 +2384,10 @@ SCOPE_TEXT = {"node": "in the node", "edge": "in the edge", "meta": "in meta", "
 # A dica por perfil canônico (v4.11): o perfil é SHOULD, e o aviso de qualquer campo dele ensina a forma inteira.
 PROFILE_HINTS = {
     ("node", "x_term"): "x_term is the vocabulary profile (v4.11): pref is required; each item of labels needs literal, "
-                        "kind (alt or hidden), and source, and a label with reverify_every needs verified_at.",
+                        "kind (alt or hidden), and source, and a label with reverify_every needs verified_at; scope.level "
+                        "is domain, case (with case), or condition (v4.27), and only condition takes when, a list that is "
+                        "not empty of {field, equals} that must all hold, with equals as quoted text (the issuing body "
+                        "is field: issuer).",
     ("node", "x_mirror"): "x_mirror copies a record of another system (v4.11): system, ref, state, and synced_at are "
                           "required; resync_every is the cadence that the due report checks.",
     ("node", "x_doc_cycle"): "x_doc_cycle is the life cycle of an external document (v4.11): issuer and state are "
@@ -1891,6 +2404,25 @@ PROFILE_HINTS = {
     ("node", "x_measured_under"): "x_measured_under ties a result to the criteria it was measured under (v4.12): "
                                   "measured_at and criteria (a list of {criterion, sha256} that is not empty) are "
                                   "required; subject, verdict, and round are optional.",
+    # v4.31: o nó de medição, julgado só pela forma; a regra sob a qual se mediu segue no x_measured_under
+    ("node", "x_measurement"): "x_measurement records a measurement as a dated fact that a refuter can redo (v4.31): "
+                               "metric ({name, unit}, name required), window ({from, to}, dates or RFC 3339 date-times, "
+                               "both required), source (the command or file the refuter runs again), and "
+                               "contestable_by (the role that can contest it, never a person) are required; fp_sample "
+                               "({n, false_positives, method}, n an integer from 1 and false_positives from 0) is "
+                               "optional. The rule it was measured under goes in x_measured_under.",
+    # v4.32: o ledger de decisões, julgado só pela forma e só no nó decision
+    ("node", "x_decision"): "x_decision records a decision of the ledger, on a decision node (v4.32): decided_by (the "
+                            "role or person with the authority to decide), source_url (the thread it came from), "
+                            "rejected (a list of the options left out, one text per item, which can be empty), and "
+                            "theme (a slug, such as auth-token-ttl, the stable name of the rule) are all required. "
+                            "There is no field for what it replaces: that is the edge newer SUPERSEDES older.",
+    # v4.33: o perfil de verificação, julgado só pela forma e só no nó evidence
+    ("node", "x_verification"): "x_verification records a check of a delivery by an independent path, on an evidence "
+                                "node (v4.33): method (how it was checked), independent_path (the other query, source "
+                                "or clean-context verifier) and verdict (confirmed, diverged or unverifiable) are "
+                                "required; external_truth (what it was reconciled against) is optional, and divergence "
+                                "(the gap found) is required when the verdict is diverged. All are non-empty text.",
     ("edge", "x_confidence"): "x_confidence on an edge is a number from 0 to 1 (v4.11).",
     ("edge", "x_provisional"): "x_provisional on an edge is true or false (v4.11).",
     ("meta", "slug"): "slug is lowercase words joined by hyphens, like my-graph (v4.11).",
@@ -1899,7 +2431,71 @@ PROFILE_HINTS = {
                                   "organization's, in the policy of the server that serves the graph.",
     ("node", "x_classification"): "x_classification belongs in meta (v4.20): the unit is the graph, not the node. Move "
                                   "the node to a graph of its own and declare the level in that graph's meta.",
+    # v4.23: o prazo de expurgo do grafo inteiro, julgado só pela forma; o vencimento é do --due
+    ("meta", "x_dispose_by"): "x_dispose_by is the date by which the whole graph is to be disposed of (v4.23): a "
+                              "calendar date YYYY-MM-DD in quotes. Only its form is judged; the date coming due opens "
+                              "the disposal procedure, listed by kg_validate.py --due, and no tool deletes anything.",
+    ("meta", "x_dispose_basis"): "x_dispose_basis is the basis of the disposal deadline (v4.23): text that is not "
+                                 "empty, such as the law, the contract, or the decision.",
+    ("meta", "x_hold"): "x_hold suspends the disposal (v4.23): a map with reason (text that is not empty) and until "
+                        "(the date YYYY-MM-DD when the suspension lapses).",
+    ("node", "x_dispose_by"): "x_dispose_by belongs in meta (v4.23): the unit of disposal is the graph, not the node. "
+                              "Move the node to a graph of its own and declare the deadline in that graph's meta.",
+    ("node", "x_dispose_basis"): "x_dispose_basis belongs in meta (v4.23), next to x_dispose_by: the unit of disposal is "
+                                 "the graph, not the node.",
+    ("node", "x_hold"): "x_hold belongs in meta (v4.23), next to x_dispose_by: the unit of disposal is the graph, not "
+                        "the node.",
+    # v4.24: a trilha do rebaixamento de nível, julgada só pela forma; a queda e o aprovador são do gate
+    ("meta", "x_downgrade"): "x_downgrade is the trail of the level downgrades of the whole graph (v4.24): a list that "
+                             "is not empty, from the oldest to the newest, each entry a map with from and to (levels, "
+                             "as slugs), reason, approved_by and ref (text that is not empty) and date (YYYY-MM-DD in "
+                             "quotes). kg_gate.py --classification-downgrade asks for the entry when the level drops.",
+    ("node", "x_downgrade"): "x_downgrade belongs in meta (v4.24), next to x_classification: the unit is the graph, not "
+                             "the node.",
+    # v4.25: o ritual do agente, julgado só pela forma; a cadência é o reverify_every e o reverify_on do nó
+    ("node", "x_ritual"): "x_ritual is the agent ritual profile, on a rule or policy node (v4.25): purpose (text that is "
+                          "not empty), kind (deterministic or judgment), autonomy (notify or act), and emits (the "
+                          "CloudEvents type of each run, with a reverse-DNS prefix, such as "
+                          "com.example.ritual.briefing.completed) are required; sources and delivery are lists of "
+                          "{channel, ref} and {channel, to}, with channel a slug; promote is on_failure, on_change, or "
+                          "every_run; calendar is {rrule, dtstart, tz}.",
+    # v4.26: a finalidade do tratamento como ponteiro para vocabulário com versão fixada, julgada só pela forma
+    ("meta", "x_processing_purpose"): "x_processing_purpose is the purpose of processing of the data the graph holds "
+                                      "(v4.26): a list that is not empty of maps with ref (an https:// IRI, or the "
+                                      "<path>.kg.yaml#<id> form of a node in your own vocabulary) and scheme (a slug); "
+                                      "release (the https:// IRI of the dated release of the vocabulary) is required "
+                                      "when ref is an IRI; label is optional text, never personal data.",
+    ("node", "x_processing_purpose"): "x_processing_purpose belongs in meta (v4.26): the unit is the graph, not the "
+                                      "node.",
 }
+
+# v4.67 (SAC-970): a dica por família de form.<tipo>.<escopo>.<campo>, o último passo do hint_of(), depois dos mapas
+# escritos à mão. Ela lê do schema do contrato o que o campo espera (a lista do enum, o const, o tipo, os limites, o
+# pattern), para não envelhecer quando o contrato muda. FAMILY_KINDS são os tipos que o passo cobre.
+FAMILY_KINDS = ("required", "enum", "type", "pattern", "range", "const")
+# O valor esperado de um tipo do JSON Schema, como complemento das frases abaixo.
+TYPE_TEXT = {"string": "text", "integer": "a whole number", "number": "a finite number", "boolean": "true or false",
+             "object": "a map (key: value)", "array": "a list", "null": "null"}
+# A forma humana de um $defs do contrato com pattern: o nome do $defs é o do schema, e o texto diz a forma que o
+# pattern dele cobra. Um pattern sem entrada aqui sai cru na dica.
+REF_FORM = {"date": 'a real calendar date YYYY-MM-DD in quotes, such as "2026-12-08"',
+            "partialDate": 'a date in quotes: YYYY, YYYY-MM, or a real calendar date YYYY-MM-DD',
+            "nodeId": "a node id: a letter, then letters, digits, or _ (such as C_LOGIN_OK)",
+            "externalRef": "a reference to a node of another graph, <path>.kg.yaml#<id> (or .kg.json), with the path "
+                           "relative to the repository root"}
+# O capítulo do manual que explica os campos de cada escopo; external_edges é a seção da aresta externa.
+# O perfil gate do vendor não traz docs/ nem spec/examples/: a referência nomeia o capítulo e o caminho na release
+# completa.
+MANUAL_REF = {"node": "The node fields are in the kg-ssot manual, Format chapter, section Node "
+                      "(docs/manual/03-format.md in the full release).",
+              "edge": "The edge fields are in the kg-ssot manual, Format chapter, section Edge "
+                      "(docs/manual/03-format.md in the full release).",
+              "meta": "The meta fields are in the kg-ssot manual, Format chapter, section meta "
+                      "(docs/manual/03-format.md in the full release).",
+              "top": "The top-level keys are in the kg-ssot manual, Format chapter, section Top level "
+                     "(docs/manual/03-format.md in the full release).",
+              "external_edges": "The external edge fields are in the kg-ssot manual, Format chapter, section External "
+                                "edge (docs/manual/03-format.md in the full release)."}
 
 
 def message_of(code, json_text=False):
@@ -1918,6 +2514,24 @@ def message_of(code, json_text=False):
     return _("Violation {code}.").format(code=code)
 
 
+def _private_source_at(doc, path):
+    """O provenance.source do nó em nodes[i] começa pelo marcador private-cite: (v4.22)?"""
+    nodes = doc.get("nodes") if isinstance(doc, dict) and isinstance(doc.get("nodes"), list) else []
+    if (isinstance(path, (list, tuple)) and len(path) >= 2 and path[0] == "nodes" and isinstance(path[1], int)
+            and 0 <= path[1] < len(nodes) and isinstance(nodes[path[1]], dict)):
+        prov = nodes[path[1]].get("provenance")
+        source = prov.get("source") if isinstance(prov, dict) else None
+        return isinstance(source, str) and source.startswith("private-cite:")
+    return False
+
+
+def _ritual_at(doc, path):
+    """O nó em nodes[i] leva x_ritual (v4.25)?"""
+    nodes = doc.get("nodes") if isinstance(doc, dict) and isinstance(doc.get("nodes"), list) else []
+    return (isinstance(path, (list, tuple)) and len(path) >= 2 and path[0] == "nodes" and isinstance(path[1], int)
+            and 0 <= path[1] < len(nodes) and isinstance(nodes[path[1]], dict) and "x_ritual" in nodes[path[1]])
+
+
 def _node_type_at(doc, path):
     """O node_type do nó em nodes[i] (o caminho da ocorrência), ou None."""
     nodes = doc.get("nodes") if isinstance(doc, dict) and isinstance(doc.get("nodes"), list) else []
@@ -1928,15 +2542,296 @@ def _node_type_at(doc, path):
     return None
 
 
-def hint_of(code, place=None, doc=None, path=None):
+@functools.lru_cache(maxsize=1)
+def _contract_schemas():
+    """Os schemas do contrato vigente (MUST e SHOULD), para a dica por família quando quem chama não passa os seus."""
+    out = []
+    for path in (CONTRACT_MUST, CONTRACT_SHOULD):
+        try:
+            out.append(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            pass
+    return tuple(out)
+
+
+def _schema_branches(schema, root):
+    """O subschema e os que valem junto com ele: o $ref local resolvido e os ramos allOf, anyOf e oneOf. Ficam de fora
+    o if, o then e o else, cuja condição a dica não avalia (juntá-los dava ao external_edges.to a forma do ramo que não
+    vale), e o not, que diz o que o valor NÃO pode ser. Devolve (ramos, nomes dos $defs alcançados)."""
+    out, refs, seen, stack = [], [], set(), [schema]
+    while stack:
+        s = stack.pop()
+        if not isinstance(s, dict) or id(s) in seen:
+            continue
+        seen.add(id(s))
+        out.append(s)
+        ref = s.get("$ref")
+        if isinstance(ref, str) and ref.startswith("#/"):
+            target = root
+            for part in ref[2:].split("/"):
+                target = target.get(part) if isinstance(target, dict) else None
+            if ref.startswith("#/$defs/"):
+                refs.append(ref[len("#/$defs/"):])
+            stack.append(target)
+        for key in ("allOf", "anyOf", "oneOf"):
+            if isinstance(s.get(key), list):
+                stack.extend(reversed(s[key]))
+    return out, refs
+
+
+def _field_schemas(root, scope, names):
+    """Os ramos do schema que julgam o campo names (o caminho do código, sem o escopo) e os $defs alcançados. 'item' é
+    o item da lista anterior (ou o próprio nó, a aresta); 'key' é o nome de uma chave (o propertyNames)."""
+    props = root.get("properties") if isinstance(root.get("properties"), dict) else {}
+    lists = {"node": "nodes", "edge": "edges"}
+    if scope == "top":
+        current = [root]
+    elif scope == "meta":
+        current = [props.get("meta")]
+    elif scope in lists:
+        holder = props.get(lists[scope])
+        current = [holder.get("items")] if isinstance(holder, dict) else []
+        if names[:1] == ["item"]:  # form.type.node.item: o item da lista nodes é o próprio nó
+            names = names[1:]
+    else:
+        return [], []
+    if names == ["root"]:
+        names = []
+    refs = []
+    for name in names:
+        nxt = []
+        for s in current:
+            branches, _refs = _schema_branches(s, root)
+            for b in branches:
+                if name == "item":
+                    nxt.append(b.get("items"))
+                elif name == "key":
+                    nxt.append(b.get("propertyNames"))
+                else:
+                    # o caminho do código pula os índices: um campo de item de lista (x_term.labels.literal,
+                    # external_edges.to) vem dos ramos dos items
+                    holders = [b] + (_schema_branches(b["items"], root)[0] if isinstance(b.get("items"), dict) else [])
+                    for holder in holders:
+                        sub = holder.get("properties")
+                        if isinstance(sub, dict) and name in sub:
+                            nxt.append(sub[name])
+        current = [s for s in nxt if isinstance(s, dict)]
+    out = []
+    for s in current:
+        branches, got = _schema_branches(s, root)
+        out += branches
+        refs += got
+    return out, refs
+
+
+def _form_text(branches, refs, root):
+    """A forma que um pattern cobra: a de um $defs conhecido (REF_FORM) ou o pattern cru. Só os ramos com pattern ou
+    $defs conhecido contam; None quando nenhum diz a forma."""
+    defs = root.get("$defs") if isinstance(root.get("$defs"), dict) else {}
+    named = [r for r in REF_FORM if r in refs]
+    # um pattern escrito por extenso que é o de um $defs conhecido (o if do externalEdge) conta como o $defs; o que está
+    # dentro de um $defs já nomeado (o if do partialDate, que repete o pattern do date) não conta
+    inside = {id(x) for n in named if isinstance(defs.get(n), dict) for x in _schema_branches(defs[n], root)[0]}
+    for b in branches:
+        for name in REF_FORM:
+            d = defs.get(name)
+            if isinstance(d, dict) and b.get("pattern") is not None and b.get("pattern") == d.get("pattern") \
+                    and name not in named and id(b) not in inside:
+                named.append(name)
+    if named:
+        named.sort(key=list(REF_FORM).index)
+        return _(", or ").join(_(REF_FORM[n]) for n in named)
+    patterns = [b["pattern"] for b in branches if isinstance(b.get("pattern"), str)]
+    if patterns:
+        return _("text that matches the pattern {pattern}").format(pattern=patterns[0])
+    return None
+
+
+def _bounded_text(branches):
+    """O tipo com os limites, lidos só dos ramos que têm min ou max (o range); None quando nenhum ramo tem limite ou a
+    combinação de tipo e limite não tem frase."""
+    bounded = [b for b in branches
+               if any(isinstance(b.get(k), int) for k in ("minimum", "maximum", "minLength", "maxLength", "minItems",
+                                                           "maxItems"))]
+    if not bounded:
+        return None
+    types = [b.get("type") for b in bounded if isinstance(b.get("type"), str)] + \
+            [b.get("type") for b in branches if isinstance(b.get("type"), str)]
+    kind = types[0] if types else None
+    lo = next((b[k] for b in bounded for k in ("minimum", "minLength", "minItems") if isinstance(b.get(k), int)), None)
+    hi = next((b[k] for b in bounded for k in ("maximum", "maxLength", "maxItems") if isinstance(b.get(k), int)), None)
+    if kind in ("integer", "number") and lo is not None and hi is not None:
+        text = _("a whole number from {min} to {max}") if kind == "integer" else _("a number from {min} to {max}")
+        return text.format(min=lo, max=hi)
+    if kind == "string" and hi is not None:
+        return _("text of up to {max} characters").format(max=hi)
+    if kind == "string" and lo:
+        return _("text that is not empty")
+    if kind == "array" and lo:
+        return _("a list with at least {min} item(s)").format(min=lo)
+    return None
+
+
+def _typed_text(branches):
+    """O tipo esperado, com os limites quando o schema os dá; None sem ramo com type."""
+    types = [b.get("type") for b in branches if isinstance(b.get("type"), str)]
+    if not types:
+        return None
+    return _bounded_text(branches) or (_(TYPE_TEXT[types[0]]) if types[0] in TYPE_TEXT else None)
+
+
+def _expected_text(branches, refs, root, kind="required"):
+    """O que o campo espera, numa frase curta já traduzida, lida só dos ramos que julgam o tipo de regra violada
+    (kind): pattern, a forma; range, os limites; type, o tipo; required, o que houver (a forma, o enum, o const, o tipo).
+    None quando o schema não diz, e quem chama consulta o próximo schema."""
+    if kind == "pattern":
+        return _form_text(branches, refs, root)
+    if kind == "range":
+        return _bounded_text(branches)
+    if kind == "type":
+        return _typed_text(branches)
+    if any(r in REF_FORM for r in refs):  # um $defs conhecido diz a forma inteira (a data, o id)
+        return _form_text(branches, refs, root)
+    for b in branches:
+        if isinstance(b.get("enum"), list) and b["enum"]:
+            return _("one of: {values}").format(values=", ".join(str(v) for v in b["enum"]))
+    for b in branches:
+        if "const" in b and "properties" not in b:
+            return json.dumps(b["const"], ensure_ascii=False)
+    return _typed_text(branches) or _form_text(branches, refs, root)
+
+
+EXAMPLES_DIR = _ROOT / "spec" / "examples"
+
+
+@functools.lru_cache(maxsize=32)
+def _example_node(node_type):
+    """O nó do tipo node_type no exemplo mínimo dele (spec/examples/<tipo>.kg.yaml), ou None sem o arquivo (o perfil
+    gate do vendor não o traz) ou sem o nó."""
+    try:
+        text = (EXAMPLES_DIR / f"{node_type}.kg.yaml").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    _raw, doc, err = parse_v1(text)
+    if err or not isinstance(doc, dict) or not isinstance(doc.get("nodes"), list):
+        return None
+    return next((n for n in doc["nodes"] if isinstance(n, dict) and n.get("node_type") == node_type), None)
+
+
+def _example_ref(scope, node_type, names=()):
+    """A frase que aponta o exemplo mínimo do tipo do nó (spec/examples/<tipo>.kg.yaml, v4.67), com o espaço que a
+    separa da dica; vazia fora do escopo de nó, sem tipo conhecido, sem o arquivo do exemplo, ou quando o nó do exemplo
+    não tem o campo da ocorrência (o exemplo não ensinaria o conserto)."""
+    if scope != "node" or not isinstance(node_type, str) or not re.fullmatch(r"[a-z]+", node_type):
+        return ""
+    node = _example_node(node_type)
+    if node is None:
+        return ""
+    cur = node
+    for name in names:
+        if not isinstance(cur, dict) or name not in cur:
+            return ""
+        cur = cur[name]
+    return " " + _("A minimal valid {type} node is in spec/examples/{type}.kg.yaml in the full kg-ssot "
+                   "release.").format(type=node_type)
+
+
+def family_hint(code, schemas=None, node_type=None):
+    """A dica gerada pela família do código form.<tipo>.<escopo>.<campo> (v4.67), lida do schema: do primeiro dos
+    schemas (o MUST, depois o SHOULD) que conhece o campo. None quando o código não é da família ou o schema não diz o
+    bastante (um enum sem lista, um campo que nenhum schema tem). node_type: o tipo do nó da ocorrência, quando se
+    sabe; a dica de um campo de nó aponta o exemplo mínimo dele."""
+    parts = code.split(".")
+    if parts[0] != "form" or len(parts) < 4 or parts[1] not in FAMILY_KINDS:
+        return None
+    kind, scope, names = parts[1], parts[2], parts[3:]
+    field = ".".join(names)
+    for root in (_contract_schemas() if schemas is None else schemas):
+        if not isinstance(root, dict):
+            continue
+        if kind == "pattern" and names[-1] == "key":  # o nome de uma chave fora da forma (o propertyNames)
+            branches, _refs = _field_schemas(root, scope, names)
+            forms = [b["pattern"] for b in branches if isinstance(b.get("pattern"), str) and b["pattern"] != "^x_"]
+            if not forms:
+                continue
+            text = _("Rename the key so that its name matches {pattern}, or remove it.").format(pattern=forms[0])
+        else:
+            branches, refs = _field_schemas(root, scope, names)
+            if not branches:
+                continue
+            if kind == "pattern" and any(isinstance(b.get("not"), dict) and "pattern" in b["not"] for b in branches):
+                # o campo tem um pattern negado (a duração zero, o placeholder): o código não diz qual das regras
+                # falhou, e a dica do pattern positivo seria cumprida pelo próprio valor; a dica é escrita à mão
+                return None
+            expected = _expected_text(branches, refs, root, kind)
+            if kind == "required":
+                if expected is None:
+                    continue  # o próximo schema pode dizer o que o campo espera
+                text = _('Add the field "{field}": {expected}.').format(field=field, expected=expected)
+            elif kind == "enum":
+                values = next((b["enum"] for b in branches if isinstance(b.get("enum"), list) and b["enum"]), None)
+                if not values:
+                    continue
+                text = _("Use one of: {values}.").format(values=", ".join(str(v) for v in values))
+            elif kind == "const":
+                consts = [b["const"] for b in branches if "const" in b and "properties" not in b]
+                if not consts:
+                    continue
+                text = _("Write {field}: {value}.").format(field=names[-1],
+                                                           value=json.dumps(consts[0], ensure_ascii=False))
+            elif expected is None:
+                continue
+            elif names[-1] == "item":
+                holder = names[-2] if len(names) > 1 else {"node": "nodes", "edge": "edges"}.get(scope, scope)
+                text = _('Write each item of "{list}" as {expected}.').format(list=holder, expected=expected)
+            else:
+                text = _('Write "{field}" as {expected}.').format(field=field, expected=expected)
+                container = {b.get("type") for b in branches} & {"array", "object"}
+                if kind == "type" and container and _scoped_type_shape(scope, names):
+                    # o mesmo código sai de um .nan, .inf ou inteiro grande DENTRO da lista ou do mapa
+                    text += " " + _("If it already is one, a value inside it is outside the JSON model: write each "
+                                    "number finite and within ±9007199254740991, or as text in quotes.")
+        return text + _example_ref(scope, node_type, names) + _manual_ref(scope, names)
+    if kind == "required":
+        return (_('Add the field "{field}".').format(field=field) + _example_ref(scope, node_type, names)
+                + _manual_ref(scope, names))
+    if kind == "type" and _scoped_type_shape(scope, names) and names[-1] != "item":
+        # o campo sem tipo no schema (uma extensão x_, uma chave desconhecida): o form.type dele só sai do
+        # _scoped_type_codes, o .nan, o .inf ou o inteiro grande
+        return _('Write "{field}" as a finite number within ±9007199254740991, or as text in quotes: JSON has no '
+                 '.nan or .inf, and a JS reader loses a larger integer.').format(field=field)
+    return None
+
+
+def _scoped_type_shape(scope, names):
+    """O código form.type.<escopo>.<campo> tem a forma que o _scoped_type_codes emite (o valor fora do modelo JSON):
+    um campo do topo, do meta, do nó ou da aresta, ou um campo de um objeto aninhado que o contrato define (NESTED)."""
+    if len(names) == 1:
+        return True
+    return len(names) == 2 and names[0] in NESTED.get(scope, ())
+
+
+def _manual_ref(scope, names):
+    """A frase que aponta a seção do manual do escopo do código, com o espaço que a separa da dica; vazia sem seção."""
+    section = "external_edges" if scope == "top" and names[:1] == ["external_edges"] else scope
+    return " " + _(MANUAL_REF[section]) if section in MANUAL_REF else ""
+
+
+def hint_of(code, place=None, doc=None, path=None, schemas=None):
     """A correção do código, na língua do ambiente; no integrity.orphan-node com o lugar 'nó X', a dica traz o id do
     nó. Um nó sem id ('nó #2', o índice) fica com a dica genérica: não há id para citar. O lugar segue em pt-BR (é
     vocabulário de dados). Com o documento e o caminho da ocorrência (nodes[i]), form.required.node.provenance ganha a
-    dica do tipo do nó (v4.21). O nó é o do caminho, nunca o do id: com id repetido, o lugar 'nó X' é ambíguo."""
+    dica do tipo do nó (v4.21). O nó é o do caminho, nunca o do id: com id repetido, o lugar 'nó X' é ambíguo.
+    Os mapas escritos à mão valem primeiro; o último passo é a dica por família (family_hint, v4.67), lida dos schemas
+    que julgaram o texto (schemas: MUST e SHOULD) ou, sem eles, dos do contrato vigente."""
     if code == "form.required.node.provenance" and doc is not None:
         node_type = _node_type_at(doc, path)
         if node_type in PROVENANCE_HINTS:
             return _(PROVENANCE_HINTS[node_type])
+    if code == "form.pattern.node.provenance.source" and doc is not None and _private_source_at(doc, path):
+        return _(PRIVATE_CITE_HINT)
+    if code == "form.required.node.owner" and doc is not None and _ritual_at(doc, path):
+        return _(RITUAL_OWNER_HINT)
     if (code == "integrity.orphan-node" and isinstance(place, str) and place.startswith("nó ")
             and not place.startswith("nó #")):
         nid = place[3:]
@@ -1950,7 +2845,239 @@ def hint_of(code, place=None, doc=None, path=None):
         return _(PROFILE_HINTS[(parts[2], parts[3])])
     if code.startswith("form.unknown-key."):
         return _("Rename the key with the x_ prefix (an extension that readers ignore) or remove it.")
-    return None
+    return family_hint(code, schemas, _node_type_at(doc, path) if doc is not None else None)
+
+
+# ── o --explain (4.69, SAC-1043): o código explicado sem ler arquivo ─────────────────────────────────────────────────
+# A severidade de um código vem de quem o emite, a mesma separação da saída: o parse, a integridade estrutural
+# (integrity_located) e a chave on reprovam (MUST); a coerência (coherence_located) e os pontos do perfil YAML avisam
+# (SHOULD); o form.* vale pelo schema que tem a regra (o MUST, o SHOULD, ou os dois, quando a mesma forma reprova num
+# caso e avisa noutro). Alguns códigos de integridade não saem do leitor, que não toca o disco: saem de uma ferramenta
+# de corpus (CORPUS_CHECK_CODES), com o rc 1 dela.
+
+INTEGRITY_MUST_CODES = frozenset({  # os códigos de integrity_located(), a integridade que reprova
+    "integrity.duplicate-id", "integrity.dangling-from", "integrity.dangling-to", "integrity.dangling-trigger",
+    "integrity.dangling-on", "integrity.dangling-external", "integrity.dangling-external-local",
+    "integrity.orphan-node"})
+MUST_PROFILE_CODES = frozenset({"yaml.forbidden-key-on"})  # a chave on, cobrada em code_counts()
+SHOULD_PROFILE_CODES = frozenset({"yaml.unquoted-date", "yaml.unsafe-integer", "yaml.lone-surrogate",
+                                  "yaml.depth-over-128"})  # warning_counts() e yaml_profile_warnings()
+CORPUS_CHECK_CODES = {  # o que só uma ferramenta de corpus emite: o leitor não lê o disco
+    "integrity.trace-target-missing": "kg_trace.py check",
+    "integrity.trace-locator-missing": "kg_trace.py check",
+    "integrity.trace-locator-unreadable": "kg_trace.py check",
+    "integrity.trace-locator-out-of-range": "kg_trace.py check",
+    "integrity.trace-quote-missing": "kg_trace.py check",
+    "integrity.trace-sha256-mismatch": "kg_trace.py check",
+    "integrity.trace-node-sha256-mismatch": "kg_trace.py check",
+    "integrity.projection-id-missing": "kg_trace.py projection",
+    "integrity.projection-unanchored": "kg_trace.py projection",
+    "integrity.criterion-digest": "kg_criterion.py check",
+    "integrity.criterion-ref-unreadable": "kg_criterion.py check",
+    "integrity.criterion-malformed": "kg_criterion.py check",
+}
+# o exemplo de spec/examples que mostra o conserto do código; o código fora do mapa aponta o exemplo mínimo. Um mapa
+# escrito à mão: derivado do schema, ele erraria em silêncio, e o teste confere que todo caminho existe
+EXPLAIN_DEFAULT_EXAMPLE = "spec/examples/minimal.kg.yaml"
+EXPLAIN_EXAMPLES = {
+    "form.required.node.provenance": "spec/examples/evidence.kg.yaml",
+    "form.pattern.node.provenance.source": "spec/examples/evidence.kg.yaml",
+    "form.pattern.node.provenance.locator": "spec/examples/evidence.kg.yaml",
+    "form.pattern.node.provenance.method": "spec/examples/evidence.kg.yaml",
+    "form.deprecated.node.provenance.method": "spec/examples/evidence.kg.yaml",
+    "integrity.testimony-in-prod": "spec/examples/evidence.kg.yaml",
+    "integrity.refutes-unreconciled": "spec/examples/evidence.kg.yaml",
+    "integrity.inverted-supports": "spec/examples/claim.kg.yaml",
+    "form.required.node.owner": "spec/examples/policy.kg.yaml",
+    "integrity.untraced-decision": "spec/examples/decision.kg.yaml",
+    "integrity.bare-decision": "spec/examples/decision.kg.yaml",
+    "integrity.dangling-trigger": "spec/examples/event.kg.yaml",
+}
+EXPLAIN_MANUAL = {"MUST": "docs/manual/09-troubleshooting.md#common-must-codes",
+                  "SHOULD": "docs/manual/09-troubleshooting.md#common-should-warnings",
+                  "CHECK": "docs/manual/09-troubleshooting.md#codes-from-the-corpus-checks"}
+EXPLAIN_SCHEMA_VERSION = "kg-ssot.explain/1"
+_FORM_VALUE_KW = {"enum": "enum", "type": "type", "pattern": "pattern", "format": "pattern", "const": "const",
+                  "minimum": "range", "maximum": "range", "minLength": "range", "maxLength": "range",
+                  "minItems": "range"}  # o FORM_TYPE, sem o required e o additionalProperties, que são do objeto
+
+
+def _schema_form_codes(root):
+    """Os códigos form.* que um schema pode emitir, no mesmo nome que form_codes() dá ao erro: (regras, objetos
+    fechados). regras: código → conjunto de (condicional, assinatura), em que condicional diz se a regra mora sob um
+    anyOf, oneOf, if, then, else ou not, e a assinatura é a palavra-chave com o valor dela (em JSON). Desce em
+    properties, items, $ref local, allOf e nos ramos condicionais, fora o if, que é condição (o not+pattern, not+required, not {} e not+deprecated
+    viram pattern, exclusive, misplaced e deprecated, como em form_codes). O objeto fechado (additionalProperties: false
+    ou propertyNames) dá o prefixo form.unknown-key.<escopo>.<caminho> da chave sem x_."""
+    rules, closed, seen = collections.defaultdict(set), set(), set()
+
+    def add(kind, scope, names, cond, kw, value):
+        code = f"form.{kind}.{scope}.{'.'.join(names) if names else 'root'}"
+        rules[code].add((cond, kw + ":" + json.dumps(value, sort_keys=True, ensure_ascii=False)))
+
+    def resolve(s):
+        ref = s.get("$ref")
+        if not (isinstance(ref, str) and ref.startswith("#/")):
+            return None
+        target = root
+        for part in ref[2:].split("/"):
+            target = target.get(part) if isinstance(target, dict) else None
+        return target
+
+    def own_values(s, scope, names, cond):
+        for kw, kind in _FORM_VALUE_KW.items():
+            if kw in s:
+                add(kind, scope, names, cond, kw, s[kw])
+
+    def branches(s):
+        return [(resolve(s), False)] + [(b, kw != "allOf") for kw in ("allOf", "anyOf", "oneOf")
+                                         for b in (s.get(kw) if isinstance(s.get(kw), list) else ())]
+
+    def deep_values(s, scope, names, cond, depth=0):  # as palavras de valor, também atrás do $ref e do allOf
+        if not isinstance(s, dict) or depth > 32:
+            return
+        own_values(s, scope, names, cond)
+        for sub, c in branches(s):
+            deep_values(sub, scope, names, cond or c, depth + 1)
+
+    def item_values(s, scope, names, cond):  # o próprio item de lista: o campo item
+        deep_values(s, scope, names + ["item"], cond)
+
+    def walk(s, scope, names, cond=False, negated=False):
+        if not isinstance(s, dict) or (id(s), scope, tuple(names), cond, negated) in seen:
+            return
+        seen.add((id(s), scope, tuple(names), cond, negated))
+        walk(resolve(s), scope, names, cond, negated)
+        if negated:
+            sig = ("not", s)
+            if "pattern" in s:
+                add("pattern", scope, names, True, *sig)
+            if "required" in s:
+                add("exclusive", scope, names, True, *sig)
+            if not s:
+                add("misplaced", scope, names, True, *sig)
+            if s.get("deprecated") is True:
+                add("deprecated", scope, names, True, *sig)
+            return
+        own_values(s, scope, names, cond)
+        if isinstance(s.get("required"), list):
+            for p in s["required"]:
+                if isinstance(p, str):
+                    add("required", scope, names + [p], cond, "required", True)
+        if isinstance(s.get("propertyNames"), dict):  # o nome fora da forma, e a chave sem x_ (a gramática fechada)
+            add("pattern", scope, names + ["key"], cond, "propertyNames", s["propertyNames"])
+            closed.add(f"form.unknown-key.{scope}" + "".join("." + n for n in names))
+        if s.get("additionalProperties") is False:
+            closed.add(f"form.unknown-key.{scope}" + "".join("." + n for n in names))
+        for sub, c in branches(s)[1:]:
+            walk(sub, scope, names, cond or c)
+        for kw in ("then", "else"):  # o if é a condição: o erro dele nunca sai
+            walk(s.get(kw), scope, names, True)
+        walk(s.get("not"), scope, names, True, True)
+        props = s.get("properties") if isinstance(s.get("properties"), dict) else {}
+        for p, sub in props.items():
+            if scope == "top" and not names and p in ("meta", "nodes", "edges"):
+                deep_values(sub, "top", [p], cond)  # o tipo da própria chave do topo, e o escopo dela dentro
+                if p == "meta":
+                    walk(sub, "meta", [], cond)
+                else:
+                    scope_items(sub, "node" if p == "nodes" else "edge", cond)
+                continue
+            walk(sub, scope, names + [p], cond)
+        if isinstance(s.get("items"), dict):
+            item_values(s["items"], scope, names, cond)
+            walk(s["items"], scope, names, cond)
+
+    def scope_items(s, scope, cond, depth=0):  # a lista nodes (ou edges): o item dela é o objeto do escopo
+        if not isinstance(s, dict) or depth > 32:
+            return
+        if isinstance(s.get("items"), dict):
+            item_values(s["items"], scope, [], cond)
+            walk(s["items"], scope, [], cond)
+        for sub, c in branches(s):
+            scope_items(sub, scope, cond or c, depth + 1)
+
+    walk(root, "top", [])
+    return {k: frozenset(v) for k, v in rules.items()}, frozenset(closed)
+
+
+@functools.lru_cache(maxsize=1)
+def _contract_form_codes():
+    """As regras form.* do MUST e do SHOULD do contrato vigente: ((regras, fechados) do MUST, idem do SHOULD)."""
+    out = []
+    for path in (CONTRACT_MUST, CONTRACT_SHOULD):
+        try:
+            out.append(_schema_form_codes(json.loads(path.read_text(encoding="utf-8"))))
+        except (OSError, ValueError):
+            out.append(({}, frozenset()))
+    return tuple(out)
+
+
+def code_levels(code):
+    """Os níveis em que este leitor emite o código: ('MUST',), ('SHOULD',), ('MUST', 'SHOULD') quando a mesma forma
+    reprova num caso e avisa noutro, ('CHECK',) quando só uma ferramenta de corpus o emite, ou () para o código que
+    nenhuma camada conhece."""
+    if code in CORPUS_CHECK_CODES:
+        return ("CHECK",)
+    if code.startswith("parse."):
+        return ("MUST",) if code in MESSAGES else ()
+    if code in MUST_PROFILE_CODES:
+        return ("MUST",)
+    if code in SHOULD_PROFILE_CODES:
+        return ("SHOULD",)
+    if code.startswith("integrity."):
+        if code in INTEGRITY_MUST_CODES:
+            return ("MUST",)
+        return ("SHOULD",) if code in MESSAGES else ()
+    if not code.startswith("form."):
+        return ()
+    (must_rules, must_closed), (should_rules, should_closed) = _contract_form_codes()
+    parts = code.split(".")
+    levels = []
+    if parts[1] == "unknown-key" and len(parts) >= 4:
+        # a chave sem x_ num objeto fechado; fechado no MUST, o aviso do SHOULD no mesmo caminho é descartado
+        # (warning_counts), e o código só reprova
+        container = ".".join(parts[:-1])
+        return ("MUST",) if container in must_closed else ("SHOULD",) if container in should_closed else ()
+    must = must_rules.get(code, frozenset())
+    should = should_rules.get(code, frozenset())
+    if must or (parts[1] == "type" and len(parts) >= 4 and parts[2] in ("top", "meta", "node", "edge")
+                and _scoped_type_shape(parts[2], parts[3:])):
+        levels.append("MUST")  # a regra do MUST, ou o .nan, o .inf e o inteiro grande do .kg.json (non_finite_codes)
+    # a regra do SHOULD que repete uma regra incondicional do MUST nunca sai: o aviso no mesmo caminho é descartado
+    unconditional = {sig for cond, sig in must if not cond}
+    if any(sig not in unconditional for _cond, sig in should):
+        levels.append("SHOULD")
+    return tuple(levels)
+
+
+def explain(code):
+    """A explicação de um código, sem ler arquivo: {code, severity, emitted_by, message, hint, example_path, manual},
+    ou None para o código desconhecido. severity é 'MUST', 'SHOULD', 'MUST or SHOULD' ou 'CHECK' (só uma ferramenta de
+    corpus o emite, com o rc 1 dela, e emitted_by a nomeia)."""
+    levels = code_levels(code)
+    if not levels:
+        return None
+    severity = " or ".join(levels)
+    tool = CORPUS_CHECK_CODES.get(code)
+    manual = EXPLAIN_MANUAL["CHECK" if tool else "MUST" if "MUST" in levels else "SHOULD"]
+    return {"code": code, "severity": severity, "emitted_by": tool or "kg_validate.py",
+            "message": message_of(code), "hint": hint_of(code),
+            "example_path": EXPLAIN_EXAMPLES.get(code, EXPLAIN_DEFAULT_EXAMPLE), "manual": manual}
+
+
+def explain_lines(info):
+    """A forma humana do --explain."""
+    out = [info["code"], "  " + _("severity: {severity}").format(severity=info["severity"])]
+    if info["severity"] == "MUST or SHOULD":
+        out.append("  " + _("(the same form fails in one case and warns in another: the --where output says which)"))
+    out.append("  " + _("emitted by: {tool}").format(tool=info["emitted_by"]))
+    out.append("  " + _("what it means: {message}").format(message=info["message"]))
+    if info["hint"]:
+        out.append("  " + _("how to fix: {hint}").format(hint=info["hint"]))
+    out.append("  " + _("example: {path}").format(path=info["example_path"]))
+    out.append("  " + _("manual: {path}").format(path=info["manual"]))
+    return out
 
 
 def occurrences(text, validator, should_validator=None, corpus=None):
@@ -1985,9 +3112,42 @@ def occurrences(text, validator, should_validator=None, corpus=None):
     return out
 
 
+STRICT_PROFILES = _ROOT / "spec" / "kg-strict-profiles.json"
+
+
+@functools.lru_cache(maxsize=1)
+def strict_profile_codes():
+    """Os códigos SHOULD que algum perfil estrito cobra (spec/kg-strict-profiles.json, os touched_codes de cada perfil):
+    a saída humana mostra a dica deles também no SHOULD (v4.67). Um mapa que não se lê dá o conjunto vazio: a dica é
+    ajuda, e o julgamento do perfil é do kg_gate.py, que recusa o mapa quebrado."""
+    try:
+        data = json.loads(STRICT_PROFILES.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return frozenset()
+    profiles = data.get("profiles") if isinstance(data, dict) else None
+    return frozenset(c for prof in (profiles.values() if isinstance(profiles, dict) else ())
+                     if isinstance(prof, dict) and isinstance(prof.get("touched_codes"), list)
+                     for c in prof["touched_codes"] if isinstance(c, str))
+
+
+def _schemas_of(*validators):
+    """Os schemas dos validadores que julgaram o texto, na ordem (o MUST, depois o SHOULD), para a dica por família."""
+    return tuple(v.schema for v in validators if v is not None and isinstance(getattr(v, "schema", None), dict))
+
+
+def _is_node_form(code):
+    """O código é form.<tipo>.node.<campo>, a forma de um campo de nó?"""
+    parts = code.split(".")
+    return len(parts) >= 4 and parts[0] == "form" and parts[2] == "node"
+
+
 def _hint_doc(text, found):
-    """O documento para a dica por tipo de nó, só quando alguma ocorrência é form.required.node.provenance (o parse custa)."""
-    if not any(item[1] == "form.required.node.provenance" for item in found):
+    """O documento para a dica que depende do nó: a do tipo (form.required.node.provenance), a do marcador privado
+    (form.pattern.node.provenance.source, v4.22) e a do dono do ritual (form.required.node.owner, v4.25). Só quando
+    uma delas ocorre, porque o parse custa."""
+    # v4.67: também a de um campo de nó, que aponta o exemplo mínimo do tipo do nó
+    if not any(item[1] in ("form.required.node.provenance", "form.pattern.node.provenance.source",
+                           "form.required.node.owner") or _is_node_form(item[1]) for item in found):
         return None
     _raw, doc, parse_code = parse_v1(text)
     return None if parse_code or not isinstance(doc, dict) else doc
@@ -2006,12 +3166,13 @@ def verdict(text, validator, should_validator=None, corpus=None, source=None, li
         summary[level][code] += 1
     items = []
     doc = _hint_doc(text, occ)
+    schemas = _schemas_of(validator, should_validator)
     for level, code, place, path in occ[:limit]:
         item = {"level": level, "code": code, "place": place, "path": path_text(path),
                 "line": (parse_line if code.startswith("parse.") else line_of(tree, path) if tree is not None and path
                          else None),
                 "message": message_of(code, isinstance(text, JsonText))}
-        hint = hint_of(code, place, doc, path)
+        hint = hint_of(code, place, doc, path, schemas)
         if hint:
             item["hint"] = hint
         items.append(item)
@@ -2227,7 +3388,9 @@ def due_report(sources, as_of):
     reverify_every válido cujo verified_at + a cadência é igual ou anterior a as_of; unstamped: cadência válida sem
     verified_at legível; event: só reverify_on; broken: o arquivo que não parseia. A cadência fora da forma não entra
     (o SHOULD já alerta form.pattern.node.reverify_every). Desde o v4.11 entram também os perfis com cadência
-    (cadence_subjects): a entrada deles leva subject e detail, e a do nó segue sem essas chaves."""
+    (cadence_subjects): a entrada deles leva subject e detail, e a do nó segue sem essas chaves. Desde o v4.23, o
+    prazo de expurgo do grafo inteiro (_dispose_entries): dispose, dispose_held, dispose_malformed e dispose_conflict,
+    só com conteúdo."""
     out = {"as_of": as_of.isoformat(), "due": [], "unstamped": [], "event": [], "broken": []}
     for name, text in sources:
         _, doc, err = parse_v1(text)
@@ -2259,7 +3422,64 @@ def due_report(sources, as_of):
                     out["due"].append({"file": name, "id": nid, "verified_at": stamped.isoformat(),
                                        "reverify_every": every, "due_on": due_on.isoformat(),
                                        "days_late": (as_of - due_on).days, "reverify_on": on, **extra})
+        _dispose_entries(out, name, doc, nodes, as_of)
     return out
+
+
+# o espaço do \s do ECMA-262, o mesmo da classe do SHOULD no x_dispose_basis e no x_hold.reason (v4.23)
+BLANK = re.compile("[\t\n\u000b\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*")
+
+
+def _declared(value):
+    """O texto declarado, ou None quando falta, não é texto ou é só espaço (inclusive o Unicode): a saída humana diz
+    "não declarada" em vez de imprimir um branco."""
+    return value if isinstance(value, str) and not BLANK.fullmatch(value) else None
+
+
+def _report_text(value):
+    """O valor como texto para o relatório: o próprio texto, ou o JSON do valor que não é texto."""
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _dispose_entries(out, name, doc, nodes, as_of):
+    """O prazo de expurgo do grafo inteiro (v4.23), fora do veredito. Com meta.x_dispose_by numa data válida igual ou
+    anterior a as_of, o grafo entra em dispose; com um x_hold cujo until é válido e igual ou posterior a as_of (a
+    suspensão vigente), entra em dispose_held. O x_hold vencido, ou sem until legível, não suspende: a entrada vai a
+    dispose (com hold_expired_on quando o until era legível, e hold_unreadable quando o x_hold existe e o until não se
+    lê, para a suspensão quebrada não sumir). O x_dispose_by fora da forma entra em dispose_malformed, com o valor como
+    texto: o prazo não é medido, e o relatório o diz em vez de calar (o SHOULD também alerta). Com a chave x_dispose_by no meta, todo nó com retain_for entra em dispose_conflict, a decidir pelo dono:
+    o relatório não calcula vigência, porque o retain_for não diz de onde conta. As listas só saem com conteúdo, para
+    o relatório de um grafo sem o perfil ficar igual ao de antes. O relatório nunca apaga nada."""
+    meta = doc.get("meta")
+    if not isinstance(meta, dict) or "x_dispose_by" not in meta:
+        return
+    raw = meta["x_dispose_by"]
+    for n in nodes:
+        if isinstance(n, dict) and n.get("id") is not None and "retain_for" in n:
+            out.setdefault("dispose_conflict", []).append({"file": name, "id": str(n["id"]),
+                                                           "retain_for": _report_text(n["retain_for"]),
+                                                           "dispose_by": _report_text(raw)})
+    dispose_by = _as_date(raw)
+    if dispose_by is None:
+        out.setdefault("dispose_malformed", []).append({"file": name, "dispose_by": _report_text(raw)})
+        return
+    if dispose_by > as_of:
+        return
+    basis = meta.get("x_dispose_basis")
+    entry = {"file": name, "dispose_by": dispose_by.isoformat(), "days_late": (as_of - dispose_by).days,
+             "basis": basis if isinstance(basis, str) else None}
+    hold = meta.get("x_hold")
+    until = _as_date(hold.get("until")) if isinstance(hold, dict) else None
+    if until is not None and until >= as_of:
+        reason = hold.get("reason")
+        out.setdefault("dispose_held", []).append({**entry, "hold_reason": reason if isinstance(reason, str) else None,
+                                                   "hold_until": until.isoformat()})
+        return
+    if until is not None:
+        entry["hold_expired_on"] = until.isoformat()
+    elif "x_hold" in meta:
+        entry["hold_unreadable"] = True
+    out.setdefault("dispose", []).append(entry)
 
 
 def _subject(d):
@@ -2273,7 +3493,7 @@ def due_lines(rep):
     labels = {"due": _("DUE"), "unstamped": _("UNSTAMPED"), "event": _("BY EVENT"), "broken": _("UNREADABLE")}
     w = max(len(v) for v in labels.values()) + 1
     for d in rep["due"]:
-        late = (_(" ({n} days late)").format(n=d["days_late"]) if d["days_late"] else _(" (today)"))
+        late = (_(" ({n} days late)").format(n=d["days_late"]) if d["days_late"] else _(" (on the date)"))
         if d.get("subject") == "x_mirror":
             when = _("synced on {verified_at}, every {every}, due on {due_on}")
         elif d.get("subject") == "x_doc_cycle":
@@ -2295,6 +3515,43 @@ def due_lines(rep):
     lines.append(_("· on {as_of}: {due} due, {unstamped} unstamped, {event} by event; the report does not change the "
                    "verdict").format(as_of=rep["as_of"], due=len(rep["due"]), unstamped=len(rep["unstamped"]),
                                      event=len(rep["event"])))
+    lines.extend(dispose_lines(rep))
+    return lines
+
+
+def dispose_lines(rep):
+    """As linhas do prazo de expurgo (v4.23), só quando o relatório tem alguma: o grafo de antes sai igual."""
+    disp, held, conflict = rep.get("dispose", []), rep.get("dispose_held", []), rep.get("dispose_conflict", [])
+    malformed = rep.get("dispose_malformed", [])
+    if not (disp or held or conflict or malformed):
+        return []
+    labels = {"dispose": _("DISPOSAL DUE"), "held": _("DISPOSAL HELD"), "conflict": _("CONFLICT"),
+              "malformed": _("DISPOSAL UNREADABLE")}
+    w = max(len(v) for v in labels.values()) + 1
+    lines = []
+    for d in disp:
+        late = (_(" ({n} days late)").format(n=d["days_late"]) if d["days_late"] else _(" (on the date)"))
+        text = _("dispose by {date}, basis: {basis}").format(
+            date=d["dispose_by"], basis=_declared(d["basis"]) or _("not declared")) + late
+        if "hold_expired_on" in d:
+            text += _("; the hold lapsed on {date}").format(date=d["hold_expired_on"])
+        if d.get("hold_unreadable"):
+            text += _("; x_hold cannot be read (its until is not a YYYY-MM-DD date), so it does not suspend")
+        lines.append(f"{labels['dispose']:<{w}} {d['file']}: {text}")
+    for d in held:
+        lines.append(f"{labels['held']:<{w}} {d['file']}: " + _("dispose by {date}, held until {until}: {reason}").format(
+            date=d["dispose_by"], until=d["hold_until"],
+            reason=_declared(d["hold_reason"]) or _("not declared")))
+    for d in malformed:
+        lines.append(f"{labels['malformed']:<{w}} {d['file']}: " + _(
+            "x_dispose_by {value} is not a YYYY-MM-DD date: the deadline is not measured").format(value=d["dispose_by"]))
+    for d in conflict:
+        lines.append(f"{labels['conflict']:<{w}} {d['file']}  {d['id']}: " + _(
+            "retain_for {retain_for} in a graph with x_dispose_by {dispose_by}: the owner decides, the report does not "
+            "compute which one prevails").format(retain_for=d["retain_for"], dispose_by=d["dispose_by"]))
+    lines.append(_("· disposal: {due} due, {held} held, {malformed} unreadable, {conflict} conflict(s) with retain_for; "
+                   "the date opens the disposal procedure, and no tool deletes anything").format(
+                       due=len(disp), held=len(held), malformed=len(malformed), conflict=len(conflict)))
     return lines
 
 
@@ -2405,9 +3662,22 @@ A .kg.json (the same data model in JSON) is read by the JSON parser in the contr
 --corpus DIR enables the check of the external end of external_edges against the graphs under DIR.
 --due YYYY-MM-DD replaces the verdict with the due report: nodes whose verified_at plus the reverify_every cadence
 has passed on the date, nodes with a cadence and no stamp, and nodes with only reverify_on. It never changes the
-verdict: rc is 0, or 2 on broken input. With --format json, the report uses the kg-ssot.due/1 format.
+verdict: rc is 0, or 2 on broken input. With --format json, the report uses the kg-ssot.due/1 format. Since v4.23,
+it also lists the disposal deadline of the whole graph (meta.x_dispose_by): the one that came due, the one held by an
+x_hold in force and, in a graph with x_dispose_by, every node with retain_for as a conflict for the owner to decide,
+without computing which one prevails. The date opens the disposal procedure; nothing is deleted.
+--rituals WHEN replaces the verdict with the rhythm report: per owner, each ritual (a node with x_ritual) with an
+open failure, never run, late (by the cadence or by the calendar), by event only, or on time. WHEN is a date
+YYYY-MM-DD (the end of the day, in the time zone of each ritual) or an RFC 3339 date-time with an offset. --runs FILE
+(repeatable) reads the executor's run log (CloudEvents 1.0, one per run), and --grace PT30M gives the executor's
+slack. The calendar is expanded only with the rituals extra (python-dateutil). It never changes the verdict: rc is 0,
+or 2 on broken input. With --format json, the report uses the kg-ssot.rituals/1 format.
 --where adds, per file, one line per occurrence with the node or edge.
+--explain CODE explains one code without reading any file: the severity (MUST, SHOULD, both, or CHECK when only a
+corpus tool emits it), the fix, the example in spec/examples, and the manual section; with --format json, the
+kg-ssot.explain/1 object. It takes no file and no other mode: mixed, or with an unknown code, rc is 2.
 --spike replaces the human output and the rc with those of the spike; --json OUT ALWAYS writes the frozen spike format.
+OUT is the file to write: a path ending in .kg.yaml or .kg.json, or one of the files read, is refused (rc 2).
 
 rc: 0 every file passes the MUST · 1 some file fails · 2 broken input (unreadable schema or file, failing git show).
 
@@ -2415,7 +3685,30 @@ Usage:
   kg_validate.py [--schema S [--should-schema S2]] [--stdin-format yaml|json] FILE...
   kg_validate.py --schema S --git REPO --rev SHA --list LISTFILE [--json OUT] [--spike]
   kg_validate.py --due YYYY-MM-DD [--format json] FILE...
+  kg_validate.py --explain CODE [--format json]
+  kg_validate.py --rituals YYYY-MM-DD|DATE-TIME [--runs FILE]... [--grace PT30M] [--format json] FILE...
 """
+
+
+def json_out_problem(out, files):
+    """O motivo de recusar o destino do --json, ou None. O --json recebe o arquivo de SAÍDA: quem o tomava por uma chave
+    (kg_validate.py --json grafo.kg.yaml) perdia o grafo para o relatório do spike, sem aviso. Recusa o destino que
+    termina em .kg.yaml ou .kg.json (em qualquer caixa) e o que é um dos arquivos de entrada: o mesmo caminho resolvido
+    (symlink, '..') ou o mesmo arquivo (hardlink)."""
+    if str(out).lower().endswith((".kg.yaml", ".kg.json")):
+        return _("--json {path}: the output of --json is a report file, never a graph (.kg.yaml or .kg.json); it "
+                 "takes the path to write, not a switch").format(path=out)
+    target = pathlib.Path(out)
+    for name in files:
+        if name == "-":
+            continue
+        try:
+            same = target.resolve() == pathlib.Path(name).resolve() or (target.exists() and os.path.samefile(out, name))
+        except OSError:
+            same = False
+        if same:
+            return _("--json {path}: the output is one of the files read").format(path=out)
+    return None
 
 
 def main(argv=None):
@@ -2432,18 +3725,50 @@ def main(argv=None):
                                                        "against the .kg.yaml and .kg.json files under DIR (without it, "
                                                        "only the form and the local end)"))
     ap.add_argument("--due", metavar=_("YYYY-MM-DD"), help=_("the due report on the date (v4.8), instead of the verdict"))
+    ap.add_argument("--rituals", metavar=_("WHEN"),
+                    help=_("the rhythm report at WHEN (a date YYYY-MM-DD or an RFC 3339 date-time), instead of the "
+                           "verdict"))
+    ap.add_argument("--runs", action="append", default=[], metavar="FILE",
+                    help=_("with --rituals: the executor's run log, CloudEvents 1.0 (JSON Lines, an object, or an "
+                           "array); repeatable"))
+    ap.add_argument("--grace", metavar="PT30M",
+                    help=_("with --rituals: the executor's slack, an ISO 8601 duration with time only"))
     ap.add_argument("--format", choices=("human", "json"), default="human",
                     help=_("json: the structured verdict kg-ssot.verdict/1 (spec/verdict.schema.json) on stdout"))
     ap.add_argument("--limit", type=int, default=50, help=_("with --format json, occurrences per file (default 50)"))
     ap.add_argument("--stdin-format", choices=("yaml", "json"), default="yaml",
                     help=_("the format of the graph read from '-' (default yaml); a file follows its extension (.json is JSON)"))
+    ap.add_argument("--explain", metavar=_("CODE"),
+                    help=_("explains a code (severity, fix, example, manual) without reading any file; with "
+                           "--format json, the object kg-ssot.explain/1"))
     ap.add_argument("files", nargs="*", help=_(".kg.yaml or .kg.json files; '-' reads the graph from stdin"))
     args = ap.parse_args(argv)
     _utf8_stdio()
     # no modo json o stdout é só JSON: a mensagem de entrada quebrada (rc 2) vai para o stderr
     say = (lambda msg: print(msg, file=sys.stderr)) if args.format == "json" else print
+    if args.explain is not None:  # 4.69: responde antes de ler arquivo, e não se mistura com o julgamento
+        if (args.files or args.spike or args.json or args.where or args.corpus or args.due is not None
+                or args.rituals is not None or args.runs or args.grace is not None or args.git or args.rev
+                or args.list or args.schema != str(CONTRACT_MUST) or args.should_schema is not None
+                or args.limit != 50 or args.stdin_format != "yaml"):
+            say(_("BROKEN INPUT") + "  " + _("--explain takes only a code (and --format): it does not combine with "
+                                             "files or with another mode"))
+            return 2
+        info = explain(args.explain.strip())
+        if info is None:
+            say(_("BROKEN INPUT") + "  " + _("--explain {code}: unknown code (the codes are in the kg-ssot manual, "
+                                             "Troubleshooting chapter)").format(code=repr(args.explain)))
+            return 2
+        if args.format == "json":
+            print(json.dumps({"schema_version": EXPLAIN_SCHEMA_VERSION, **info}, ensure_ascii=False, indent=1))
+        else:
+            print("\n".join(explain_lines(info)))
+        return 0
     if args.format == "json" and (args.spike or args.json or args.where):
         say(_("BROKEN INPUT") + "  " + _("--format json does not combine with --spike, --json, or --where"))
+        return 2
+    if args.json and json_out_problem(args.json, args.files):  # 4.69: o destino nunca é um grafo
+        say(_("BROKEN INPUT") + "  " + json_out_problem(args.json, args.files))
         return 2
     if args.limit < 1:
         say(_("BROKEN INPUT") + "  " + _("--limit must be 1 or more"))
@@ -2451,6 +3776,33 @@ def main(argv=None):
     if args.where and args.spike:
         say(_("BROKEN INPUT") + "  " + _("--where does not work with --spike (the spike has its own frozen output)"))
         return 2
+    if (args.runs or args.grace is not None) and args.rituals is None:
+        say(_("BROKEN INPUT") + "  " + _("--runs and --grace only go with --rituals"))
+        return 2
+    if args.rituals is not None:
+        if args.spike or args.json or args.where or args.corpus or args.due is not None:
+            say(_("BROKEN INPUT") + "  " + _("--rituals does not combine with --due, --spike, --json, --where, or "
+                                             "--corpus"))
+            return 2
+        if __package__:
+            from . import kg_rituals  # noqa: PLC0415
+        else:
+            import kg_rituals  # noqa: PLC0415
+        try:
+            grace = kg_rituals.parse_grace(args.grace) if args.grace is not None else None
+            rep = kg_rituals.rituals_report(list(load_sources(args)), args.rituals, args.runs, grace,
+                                            kg=sys.modules[__name__])
+        except kg_rituals.Broken as exc:
+            say(_("BROKEN INPUT") + f"  {exc}")
+            return 2
+        except (OSError, ValueError, UnicodeDecodeError, subprocess.CalledProcessError) as exc:
+            say(_("BROKEN INPUT") + f"  {exc}")
+            return 2
+        if args.format == "json":
+            print(json.dumps({"schema_version": kg_rituals.SCHEMA_VERSION, **rep}, ensure_ascii=False, indent=1))
+        else:
+            print("\n".join(kg_rituals.lines(rep)))
+        return 0
     if args.due is not None:
         if args.spike or args.json or args.where or args.corpus:
             say(_("BROKEN INPUT") + "  " + _("--due does not combine with --spike, --json, --where, or --corpus"))
@@ -2517,13 +3869,25 @@ def main(argv=None):
                 same = paths[(level, code, place)]
                 one = {_node_type_at(hint_doc, x) for x in same} if hint_doc is not None else {None}
                 path = same[0] if len(one) == 1 else None
-                hint = hint_of(code, place, hint_doc, path) if level == "MUST" else None  # no MUST, a correção ao lado do lugar
+                # no MUST, a correção ao lado do lugar; no SHOULD, a do marcador privado fora da forma (v4.22), que
+                # sem ela ficaria sem conserto na saída, e a dos códigos de um perfil estrito (v4.67: o strict-1 os
+                # cobra no nó tocado, e a dica tem de aparecer antes de o perfil reprovar). O resto do SHOULD fica sem a
+                # dica longa, para a saída não pesar; o --format json traz a dica de todos.
+                private = (code == "form.pattern.node.provenance.source" and hint_doc is not None
+                           and all(_private_source_at(hint_doc, x) for x in same))
+                hint = (hint_of(code, place, hint_doc, same[0] if private else path, _schemas_of(validator, should_v))
+                        if level == "MUST" or private or code in strict_profile_codes() else None)
                 if hint:
                     lines.append(f"           → {hint}")
     summary = summarize(results)
     if args.json:
-        with open(args.json, "w", encoding="utf-8") as fh:
-            json.dump({"summary": summary, "results": results}, fh, ensure_ascii=False, indent=1)
+        try:
+            with open(args.json, "w", encoding="utf-8") as fh:
+                json.dump({"summary": summary, "results": results}, fh, ensure_ascii=False, indent=1)
+        except OSError as exc:  # a pasta que não existe, o destino sem permissão: entrada quebrada, sem traceback
+            say(_("BROKEN INPUT") + "  " + _("--json {path}: cannot write: {error}").format(
+                path=args.json, error=exc.strerror or exc))
+            return 2
     if args.spike:
         print("\n".join(spike_summary(summary)))
         return 0 if summary["schema_and_integrity_pass"] == summary["files"] else 1
