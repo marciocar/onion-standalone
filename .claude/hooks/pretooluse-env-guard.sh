@@ -13,8 +13,8 @@
 #   · Read / Grep cujo caminho é um arquivo .env (`.env`, `.env.local`, `.env.prod` …);
 #   · Bash em que um COMANDO QUE LÊ recebe um arquivo .env como argumento, ou `< .env`;
 #   · Bash INANALISÁVEL (aspas desbalanceadas, eval/xargs) que cita um arquivo .env → fechado.
-# ── O QUE PASSA (é o caminho certo, e o veto existe para empurrar para ele) ──────────────────
-#   · `set -a; source .env; set +a` e `. .env` — carregam no AMBIENTE, nada é impresso;
+# ── O QUE PASSA (a guarda não barra; o caminho RECOMENDADO é o env-check.sh e o tm.sh, SAC-1190) ─
+#   · `set -a; source .env; set +a` e `. .env` — carregam no AMBIENTE, nada é impresso; passa, mas EXECUTA o arquivo, e por isso o veto não o recomenda;
 #   · o helper `env-check.sh` (nomes de chave e o provider; `--get` só para chaves NÃO-secretas);
 #   · `test -f .env` / `[ -f .env ]`, `git …` (ls-files, check-ignore, rm --cached), `cp <exemplo> .env`;
 #   · escrita: `>> .env`, `> .env` (quem escreve já tem o valor);
@@ -1186,5 +1186,29 @@ if [ "${_guard_rc}" -ne 0 ]; then
   fi
 fi
 [ -z "${out}" ] && exit 0
-echo "GUARDA-PRETOOLUSE (.env): ${out} — o conteúdo do .env (os segredos) entraria no contexto e no transcript. Use: 'bash .claude/utils/task-manager/env-check.sh --provider|--check|--get <CHAVE-NÃO-SECRETA>', ou carregue no ambiente com 'set -a; source .env; set +a'. Se precisar ver o arquivo, o maestro o abre fora da sessão." >&2
+# SAC-1190: a mesma régua de dois ramos do aviso do SessionStart. O tm.sh só serve o provider com executável
+# (adapters/<p>.py|.sh, a mesma fonte do hook e do tm.sh); prometê-lo a jira/asana/zoho era falso (o tm.sh sai com rc 2).
+# O provider vem do ambiente, ou do .env lido COMO DADO pelo env-check.sh (só a chave do provider, nunca ecoada crua).
+_envadv_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)"
+_envadv_tm="${_envadv_root}/.claude/utils/task-manager"
+_envadv_p="${TASK_MANAGER_PROVIDER:-}"
+if [ -z "${_envadv_p}" ] && [ -f "${_envadv_tm}/env-check.sh" ]; then
+  _envadv_ef="${_envadv_root}/.env"
+  if [ ! -e "${_envadv_ef}" ]; then
+    _envadv_common="$(git -C "${_envadv_root}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+    [ -n "${_envadv_common}" ] && [ -e "$(dirname "${_envadv_common}")/.env" ] && _envadv_ef="$(dirname "${_envadv_common}")/.env"
+  fi
+  _envadv_p="$(bash "${_envadv_tm}/env-check.sh" --env "${_envadv_ef}" --provider 2>/dev/null || true)"
+fi
+case "${_envadv_p}" in
+  none) _envadv_tip="o provider é none (modo offline): não há credencial a carregar." ;;
+  jira|clickup|asana|linear|zoho|kg)
+    if [ -f "${_envadv_tm}/adapters/${_envadv_p}.py" ] || [ -f "${_envadv_tm}/adapters/${_envadv_p}.sh" ]; then
+      _envadv_tip="para operar tasks, 'bash .claude/utils/task-manager/tm.sh <capacidade>', que lê o .env como dado sozinho."
+    else
+      _envadv_tip="o tm.sh ainda não tem executável para ${_envadv_p}: o adapter em prosa lê o AMBIENTE — entregue as credenciais por direnv, pass ou o mecanismo de secrets do projeto (/meta:setup-integration); confira com 'bash .claude/utils/task-manager/env-check.sh --env-only --check ${_envadv_p}', que olha só o ambiente."
+    fi ;;
+  *) _envadv_tip="o provider não está resolvido (ausente, inválido ou .env ilegível): rode /meta:setup-integration." ;;
+esac
+echo "GUARDA-PRETOOLUSE (.env): ${out} — o conteúdo do .env (os segredos) entraria no contexto e no transcript. Use: 'bash .claude/utils/task-manager/env-check.sh --provider|--check|--get <CHAVE-NÃO-SECRETA>'; ${_envadv_tip} Nunca carregue o .env por source: isso executa o arquivo. Se precisar ver o arquivo, o maestro o abre fora da sessão." >&2
 exit 2

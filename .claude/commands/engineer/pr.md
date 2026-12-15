@@ -37,7 +37,7 @@ Siga estes passos para criar o PR:
    ```
    Faça commit apenas dos arquivos alterados (ver Regra de Ouro) e push para a branch de trabalho.
 
-3. **Task → in progress + under-review**: se `TASK_MANAGER_PROVIDER` != `none`, via o adapter Task Manager — `updateStatus(taskId, 'in_progress')` + tag `under-review`. Carregue `.env` e leia o provider; em `none`, pule (sem persistência remota). **Não reimplementar** roteamento aqui — é responsabilidade do adapter.
+3. **Task → in progress + under-review**: se `TASK_MANAGER_PROVIDER` != `none`, via o adapter Task Manager — `updateStatus(taskId, 'in_progress')` + tag `under-review`. Leia o provider com `bash .claude/utils/task-manager/env-check.sh --provider` (lê o `.env` como dado; nunca por source); em `none`, pule (sem persistência remota). **Não reimplementar** roteamento aqui — é responsabilidade do adapter.
 
 4. **Comentário na task** documentando o PR (via adapter Task Manager): URL do PR, branch, descrição das mudanças e status dos testes (passing | review | pending). A **formatação por provider** (ADF/Jira, Markdown/ClickUp-Linear-Zoho, HTML/Asana, Unicode em comments ClickUp) é resolvida pelo adapter / especialista do provider — o comando não formata manualmente.
 
@@ -93,6 +93,15 @@ Siga estes passos para criar o PR:
    Docs-only pequeno dispensa — o custo de montar e ler o retorno supera o ganho. O corte prático é
    **espera maior que ~10 min**.
 
+   **Antes de soltar o refutador, o head que ele vai ler tem pré-voo verde** (SAC-1073, 2026-12-10). No #1873 o
+   pré-voo foi pulado em todo fechamento e o CI virou o 1º juiz completo: cada passada achava um defeito que a
+   bancada local pegaria, e foram **9 passadas**. Refutador sobre head sem bancada verde gasta a passada no que a
+   máquina acharia de graça. No core: `bash ops/testing/preflight-run.sh --stamped <head>` (core-only) tem de sair rc 0
+   (verde, ou só carimbo depois do verde); rc ≠ 0 (1 = sem carimbo, 2 = não mediu) → rode o pré-voo e só então dispare. Onde o repo não tem pré-voo, o
+   gate local do repo verde no head faz esse papel. O atalho `ONION_FINALIZE_SKIP_PREFLIGHT=1` do `pr-finalize` (core-only)
+   obedece à mesma régua e, onde há pré-voo, recusa com rc 2 sem esse carimbo. Desde o SAC-1183 o próprio `preflight-run.sh` (core-only) pula
+   sozinho, sem a variável, quando desde uma árvore verde do cache, com as mesmas famílias, só entrou carimbo.
+
    Dispare em **background**, via `onion-orchestration`, **um refutador por LENTE** (a diversidade é o
    que pega o que a redundância não pega — três cópias do mesmo prompt convergem no mesmo ponto cego):
 
@@ -115,7 +124,8 @@ Siga estes passos para criar o PR:
 
    Esta é a cláusula que protege o propósito: sem ela, mais agentes ⇒ mais achados ⇒ mais ciclos ⇒
    mais espera, e o laço se expande em vez de fechar. O que é **do diff** cura aqui; o que é
-   **pré-existente** vira fio próprio **com gatilho nomeado**, declarado no resíduo — nunca devolvido
+   **pré-existente** ou **fora do escopo do card** vira fio próprio **com gatilho nomeado** — card novo no task
+   manager (`tm.sh item.create`, que busca antes e pede `--related` ou `--no-match`) e PR próprio, nunca carona neste (SAC-1073: a cura de carona reabre a passada) —, declarado no resíduo — nunca devolvido
    ao maestro como "não era meu" ([[core-owns-preexisting-defects]]).
 
    **Veredito de refutador é hipótese, não fato.** Verifique você mesmo os de maior consequência antes

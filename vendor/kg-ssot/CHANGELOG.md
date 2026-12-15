@@ -10,6 +10,217 @@ Releases before 4.16.0 are described in [ADOPTING.md](ADOPTING.md).
 
 ## [Unreleased]
 
+## [4.75.0] - 2026-12-13
+
+No contract change (it stays v4.36) and no verdict change for any command: `spec/release.json` gains a `change` object
+that declares the release's class for a tool that automates updates, and this release is the first to carry it
+(`class: feature`, `contract_changed: false`, `verdicts_changed: false`): a `feature` is new behavior in a tool that
+ships, or a new field that a consumer reads on a shipped surface, as this one. The contract identity does not change, and
+the gate brings no ratchet debt to accept. What a consumer can see is new: the `change` object in `spec/release.json`
+and its section in ADOPTING and in chapter 6 of the manual; the tools, their output and the other files do not change.
+
+### Added
+
+- **`spec/release.json` declares the change class (SAC-1184).** A `change` object at the top says what kind of
+  release it is, for a tool that automates updates: `class` (`security`, `breaking`, `contract`, `feature`, `fix`, or
+  `cosmetic`, one per release, the highest that applies), `contract_changed`, `verdicts_changed`, `scope` (the tool
+  and the flag or view, such as `kg_audit --view profile xlsx`), and `advisories` (the GHSA or OSV id, or a URL, of
+  what a `security` release fixes). The release's CI checks the declaration against the previous tag: the class
+  matches the version bump, `contract_changed` matches the contract (its version and the name and content of its
+  schemas), `verdicts_changed: false` and `cosmetic` match the diff (for verdicts, the contract schemas, the
+  strict-profile map, the validator and the gate with their imports, and, conservatively, the suite and the strict
+  profile schema; without `kg_i18n.py`, the identity table, `spec/release.json`, `spec/examples/`, or the output
+  schemas), and a file under `tools/` or `spec/` that the adopter stops receiving (deleted, renamed, out of `files` or of a
+  profile, or moved to `mirror_only`) asks for `breaking`; the suite (`spec/conformance/`), which is for those who
+  write readers, only counts in the diff. A `cosmetic` release also changes `spec/release.json` only in `version`,
+  `tag`, and `change`, and delivers the same set of files under `tools/` and `spec/`, in `files` and in each profile. A release without the field (every tag before this one) has an undeclared class. The meaning of
+  each key is in [ADOPTING.md](ADOPTING.md#read-the-change-class-since-4750).
+
+## [4.74.0] - 2026-12-13
+
+No contract change (it stays v4.36) and no verdict change for any command: in `xlsx`, `kg_audit --view profile` writes
+the contract's decimal text as a numeric cell, so a price table sums. The contract identity does not change, and the
+gate brings no ratchet debt to accept. What a consumer can see is new: the numeric cells of the `xlsx` output of the
+profile view; `csv`, `json` and the other views and commands do not change.
+
+### Changed
+
+- **`kg_audit --view profile`: the decimal text is a numeric cell in `xlsx` (SAC-1138).** Before, every value was a
+  text cell, so a price such as `"340.00"` did not sum. Now a value that is text and matches the contract's decimal
+  (`^-?[0-9]+(\.[0-9]+)?$`, the pattern of `x_price_item` in v4.35) is written as a number, with the text's decimal
+  places as the format (`0.00` for `"340.00"`, `0.000` for `"0.105"`). A YAML number, text that is not decimal
+  (`"1,5"`, `"1e3"`), text with a leading zero in the integer part (`"007"`, `"00123"`, a code or a ZIP that would lose its zeros) and a decimal with more than 15 significant digits or more than 30 decimal places (Excel's limit)
+  stay text, so no precision is lost silently. `csv` and `json` do not change, and the same graphs still give the same
+  bytes.
+
+## [4.73.0] - 2026-12-12
+
+Contracts v4.35 and v4.36, SHOULD only: no graph that passed fails, and no MUST verdict changes. The price table item
+gets a canonical profile, `x_price_item`, with only the core that a decision sealed on 2026-12-11 settled, and the
+verification profile asks whose the external truth is whenever there is one. `strict-1` does not change. The SHOULD
+contract changes, so the gate prints the `· identity` notice once; the new codes are inherited debt on an intact node.
+What a consumer can see is new: the `x_price_item` warnings, `form.required.node.x_verification.external_relation`,
+and the correction of the gate's inherited debt for a code that repeats in a node. The suite goes from 1068 to 1087
+cases.
+
+### Added
+
+- **Contract v4.35: the price table item, `x_price_item`.** An open node profile, on any node: it does not close its
+  keys and requires no field, and a profile that is not a map is not judged.
+  - **The price is decimal text.** `price`, `unit_amount` and `flat_amount`, in the profile and in each item of
+    `tiers`, go as decimal text in quotes (`"0.10"`, `"-1.75"`, `"300"`), in the major unit of the currency. A bare
+    number warns as `form.type.node.x_price_item.<field>`: YAML reads `0.1` as a binary float, and `0.1 + 0.2` gives
+    `0.30000000000000004`. Text that is not decimal (a comma, an exponent, a currency sign) warns as
+    `form.pattern.node.x_price_item.<field>`. In `tiers`, the field is `tiers.unit_amount` or `tiers.flat_amount`.
+  - **The item is not rounded, and rounding belongs to billing.** The price has no ceiling of decimal places. The
+    mode, the step and the increment of rounding are a rule of the invoice, outside the item, and the contract
+    prescribes no mode.
+  - **The currency is ISO 4217 in capitals.** `price_currency` is three letters A-Z; otherwise it warns as
+    `form.pattern.node.x_price_item.price_currency` (lowercase, such as `brl`) or
+    `form.type.node.x_price_item.price_currency` (a number, such as 986).
+  - **Free text, and the source in `provenance`.** The category and the other keys are free; the source with its page
+    goes in the node's `provenance`, with no new field. Packages, a minimum or maximum with a period, `unit_code` and
+    the precedence between validity periods stay out of the profile until a source settles them.
+  - **What your gate sees.** The SHOULD contract changes, so the gate prints the `· identity` notice once, and
+    `kg_gate.py --update` records the new identity. The new codes look only at the node itself, so they go in
+    `INHERIT_SINCE` (v4.35): on an intact node they are inherited debt, not a regression. The gate now counts every
+    occurrence of a code in a node when it decides the inheritance, so a node whose three tiers carry a bare number is
+    inherited whole. Measured on 2026-12-11, no tracked graph of this repository outside the suite and the test
+    fixtures, nor of the core at its head of that day, uses `x_price_item` as a key, so nobody gets new debt today. The
+    suite gains 15 cases in `latest/form/price-item/`, six of them from the three synthetic rows the requesting hub
+    sent: it goes from 1068 to 1083 cases.
+- **Contract v4.36: the external truth asks for its relation.** An `x_verification` with `external_truth` in text that
+  is not empty and no `external_relation` warns as `form.required.node.x_verification.external_relation`, in any
+  verdict. Without that key, `integrity.verification-diverged-without-third-party` (v4.34) cannot fire, so a
+  refutation on a source of the organization itself went unnoticed, which is the case that warning is there to catch.
+  The suggestion came from the first adopter of the profile, and a decision sealed on 2026-12-11 made it a warning
+  only. An empty, blank or non-text `external_truth` does not ask for the relation.
+  - **What your gate sees.** The SHOULD contract changes again, so the `· identity` notice and `kg_gate.py --update`
+    cover both versions at once. The code looks only at the node itself, so it goes in `INHERIT_SINCE` (v4.36): on an
+    intact node it is inherited debt, not a regression; a touched node is charged, and declaring `external_relation`
+    pays it. Measured on 2026-12-11, no node of a tracked graph of this repository outside the suite, nor of the core
+    at its head of that day, carries `x_verification.external_truth`, so nobody gets new debt today. The suite gains 4
+    cases in `latest/form/verification/`, and five older cases now declare the relation or list the new warning, with
+    no verdict change: it goes from 1083 to 1087 cases.
+
+### Fixed
+
+- **CORRECTION: the gate's inherited debt counts every occurrence of a code in a node.** Before, a node counted once
+  and was compared with the occurrences of the whole graph, so an inheritable code that repeats in one node came out
+  as a false `PIOROU` (worse) 0 → 1 on an intact node. This already happened since v4.32 with
+  `form.type.node.x_decision.rejected.item`, one per item of `rejected` that is not text, and it would happen with
+  `x_price_item` tiers. Now such a node is inherited debt brought by the contract, and a touched node is still
+  charged.
+
+## [4.72.0] - 2026-12-11
+
+No contract change (it stays v4.34) and no verdict change for any existing command: `kg_audit` gains a view that
+lays any `x_` profile out as a spreadsheet derived from the graph. The contract identity does not change, and the gate
+brings no ratchet debt to accept. What a consumer can see is new: `kg_audit --view profile --profile <key>`, with its
+own JSON schema (`spec/audit-profile.schema.json`); the other views and commands do not change.
+
+### Added
+
+- **`kg_audit --view profile`: any `x_` profile as a spreadsheet derived from the graph.** `--profile <key>` gives one
+  row per node that has the profile as a map: the fixed columns Graph, Node, Label, Status and Type, then one column
+  per key of the profile (a nested map flattened by dot, such as `valid.from`, and a list as text). The XLSX has one
+  sheet per source graph (the name sanitized, cut at 31 characters and made unique) and a comparison sheet, ordered by
+  `--group-by <field>` or named `All` without it; csv (with formulas neutralized), json (its own schema,
+  `kg-ssot.audit-profile/1`, in `spec/audit-profile.schema.json`) and human also work. It fails closed on the MUST of
+  every graph that mentions the profile key (rc 2), two keys that fall in the same column give rc 2, and `--questionnaire`, `--column`, `--as-of`,
+  `--fail-on-gap`, `--profile` without the view, and a `--group-by` that is not a column give rc 2. The output is
+  deterministic. The use case is a price table: each billed item is a node with an `x_` profile, and the spreadsheet
+  never drifts from the graph. The profile name is the adopter's choice until the contract has a canonical one.
+
+## [4.71.0] - 2026-12-11
+
+Contract v4.34, SHOULD only: no graph that passed fails, and no MUST verdict changes. The verification profile
+(`x_verification`, v4.33) learns whose the external truth is and why a check stayed unverifiable, by a decision sealed
+on 2026-12-11 that draws on the international standards on auditing for audit evidence and external confirmations
+(ISA 500 and ISA 505). `strict-1` does not change. The SHOULD contract changes, so the gate prints the `· identity`
+notice once; the new codes are inherited debt on an intact node. Two things a consumer can see: one SHOULD code is
+traded for another (`form.exclusive.node.x_verification` leaves, `form.required.node.x_verification.unresolved_reason`
+comes in) next to a new reader warning, and `kg_gate.py --staged` no longer breaks on an excluded graph that cannot be
+read.
+
+- **Contract v4.34: `external_relation` and `unresolved_reason`.** Two optional keys in `x_verification`.
+  `external_relation` says whose the external truth is: `third_party` (a party outside the organization, such as the
+  supplier's invoice or the bank statement), `organization` (internal to the organization: the report of its own
+  source system is independent of the query path, but it is not external) or `self` (the author of the delivery); out
+  of the enum it warns as `form.enum.node.x_verification.external_relation`. `unresolved_reason` is text that is not
+  empty, as in v4.23: why the check stayed `unverifiable`, such as a cut-off, timing or scope gap not yet reconciled, a
+  source that is not reachable or does not know the subject, or a doubtful channel; out of form it warns as
+  `form.type.node.x_verification.unresolved_reason` or `form.pattern.node.x_verification.unresolved_reason`.
+- **`form.exclusive.node.x_verification` leaves, and `form.required.node.x_verification.unresolved_reason` comes in.**
+  An external truth at hand does not decide the verdict, and a gap has to be investigated before it refutes. So
+  `external_truth` with the verdict `unverifiable` no longer warns by itself: it warns only when `unresolved_reason` is
+  missing.
+- **The refutation rule, in the manual (chapter 3).** An external truth refutes on its own (`diverged` and `REFUTES`)
+  only when three conditions hold together: the source is `third_party` and knows the subject; no path of your own
+  contradicts it; and the gap was investigated and is not explained by cut-off, timing or scope, as `divergence`
+  records. When the refutation stands only on the external truth and these conditions do not hold, a source of the
+  `organization`, or a third party that does not know the subject well, only lowers the confidence; a gap not yet
+  reconciled, a source that is not reachable or a doubtful channel leaves the verdict `unverifiable`, with
+  `unresolved_reason`. A refutation that stands on something else, such as the check by the independent path, can
+  still be `diverged`, and `divergence` says what it stands on.
+- **One reader warning, in both readers:** `integrity.verification-diverged-without-third-party`, on a live `evidence`
+  (neither `superseded` nor `refuted`) whose verdict is `diverged`, with a non-empty `external_truth` and
+  `external_relation` `self` or `organization`: that source does not refute on its own. If the refutation stands on
+  something else, such as the independent path, `divergence` says so and the verdict stays; if it stands only on that
+  source, lower the confidence or investigate the gap before refuting. It looks only at the node, not at its edges.
+  Without a valid `external_truth`, `external_relation` is not compared, and without `external_relation`, nothing
+  warns.
+- **What your gate sees.** The SHOULD contract changes, so the gate prints the `· identity` notice once, and
+  `kg_gate.py --update` records the new identity. The new codes look only at the node itself, which the node hash
+  covers, so they go in `INHERIT_SINCE` (v4.34); the removed code leaves it. A baseline that keeps debt per code sees,
+  on the same node, `form.exclusive.node.x_verification` disappear and
+  `form.required.node.x_verification.unresolved_reason` appear, on a verification with `external_truth`, the verdict
+  `unverifiable` and no `unresolved_reason`. On an intact node it is inherited debt, not a regression. If a baseline
+  still reports it as worse, add `unresolved_reason` or record it with the reason, `python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update
+  --accept-regression "contract v4.34: the unresolved reason replaces the exclusive warning, debt that already
+  existed"`. Measured on 2026-12-11: no tracked graph of this repository outside the suite and the test fixtures, nor of
+  the first adopter at its current head, carries `external_truth` with the verdict `unverifiable` or uses
+  `external_relation`, so nobody gets new debt today. The suite gains 17 cases and loses 1 (the case
+  `warn-verification-unverifiable-with-external-truth` became `warn-verification-unverifiable-external-truth-without-reason`):
+  it goes from 1052 to 1068 cases.
+
+- **Fix: `kg_gate --staged` no longer breaks on an excluded graph that is not UTF-8.** It decoded every graph in the
+  git index before applying the excludes, so a fixture under `*/fixtures/*` that is not UTF-8 gave `GATE BROKEN`
+  (rc 2) on every commit with a staged graph. Now an excluded or vendored graph that cannot be read is not judged, as
+  in the full mode, and still counts as changed: a judged graph that cites it through `external_edges` and loses the
+  end fails with `integrity.dangling-external`, as in the full mode. A judged graph that cannot be read still gives
+  rc 2.
+
+## [4.70.0] - 2026-12-11
+
+No contract change (it stays v4.33) and no verdict change for any existing command: the gate gains a mode for the
+pre-commit, and the human output of `kg_query --fields` shows the fields asked for. The contract identity does not
+change, and the gate brings no ratchet debt to accept. Two things a consumer can see: `kg_gate.py --staged` is new (it
+reads the git index, judges the graphs that cite a staged one, and goes with a `.pre-commit-hooks.yaml` that the mirror
+carries), and the human output of `kg_query` gains one indented line per field when `--fields` is given.
+
+### Added
+
+- **`kg_gate --staged`, the pre-commit mode.** It judges what the commit carries, read from the git index and never
+  from the disk: the MUST of each staged graph against the corpus of the index, the broken external end
+  (`integrity.dangling-external`) in every graph that cites a staged one by `external_edges` (a reverse dependent), and
+  the debt of the nodes touched since `HEAD` (with `--profile`, when given). Validating only the changed files missed
+  the edge that arrives: renaming or deleting a node broke the graphs that point at it with every check green. A
+  reverse dependent pays only that code, never its older debt. With no graph staged it stops before reading the corpus;
+  an option it does not apply yet is rc 2. Measured on a corpus of 1365 graphs with 5 staged: about 6 s.
+- **`.pre-commit-hooks.yaml`** (hook `kg-gate-staged`, `pass_filenames: false`, `always_run: true`) and the
+  installable shim `pyproject.toml` it needs, which pins the `kg-ssot` package of the release; `kg_hygiene.py` checks
+  the pin against `spec/release.json`. Both go to the mirror only (the pre-commit framework reads the hook from there), not to the vendored kit, and the hook's dependencies install without hash pinning.
+
+### Fixed
+
+- **`kg_query --fields` in the human output.** Until 4.69.0 the fields asked for came out only in `--format json` (in
+  `extra`) and in `--format brief`; the human output printed the node and its edges and dropped them, so the
+  `parked-triggers` and `dissect-triggers` recipes hid the trigger they exist to show. Now each matched field comes out
+  on an indented line under the node, before its edges (`    key: value`), with the key and the value on one line and the value cut
+  at 160 characters with an ellipsis. **Visible change:** the human output gains these lines only when `--fields` is given; the node line, the JSON
+  and the brief form do not change.
+
 ## [4.69.0] - 2026-12-09
 
 No contract change (it stays v4.33) and no verdict change: the reader teaches at run time, and the migrator gains a verb

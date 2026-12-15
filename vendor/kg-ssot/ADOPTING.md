@@ -351,6 +351,10 @@ Since 4.24, a vendor brought by `update --ref` (the bench before a tag) is not a
 give **rc 1** on it unless you pass `--allow-unreleased`, and the gate never writes the baseline from one. Keep that
 option in the bench command, never in the CI that guards your releases.
 
+Before the commit (since 4.70): `kg_gate.py --staged` judges what the git index carries, the staged graphs and the
+graphs that cite them by `external_edges`, in a pre-commit hook; the mirror brings `.pre-commit-hooks.yaml` for the
+pre-commit framework (manual, chapter 5, "Check what the commit carries"). It does not replace the CI step.
+
 ## 4. Update the tag
 
 The PR that changes the tag does three things:
@@ -460,6 +464,104 @@ MUST without SHOULD debt are recorded by `python3 -I -B vendor/kg-ssot/tools/kg_
 the debt or fails MUST, fix it or record it,
 `python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update --accept-regression "the .kg.json graphs entered the gate: debt
 that already existed"`. To keep a file out on purpose, use `--exclude GLOB`.
+
+From `kg-ssot-v4.74.0` to `kg-ssot-v4.75.0`, nothing is required for the gate: the contract (v4.36), its identity and
+the verdicts are the same, the gate prints no new notice, and there is no ratchet debt to accept. What changes is
+metadata for a tool that automates updates: `spec/release.json` gains a `change` object with the class of the release
+(this one declares `feature`, with `contract_changed` and `verdicts_changed` false), described in
+[Read the change class](#read-the-change-class-since-4750) and in the manual, chapter 6. The tools and their output do
+not change. In the `gate` profile, `ADOPTING.md`, `spec/release.json` and the table `spec/kg-contract-identities.json`
+(which gains the tag 4.75.0 on the 4.36 identity) change, and the vendor brings no new file. Bring the release with
+`python3 -I -B vendor/kg-ssot/tools/kg_vendor.py update --tag kg-ssot-v4.75.0 --source https://github.com/marciocar/kg-ssot`.
+
+From `kg-ssot-v4.73.0` to `kg-ssot-v4.74.0`, nothing is required for the gate: the contract (v4.36), its identity and
+the verdicts are the same, the gate prints no new notice, and there is no ratchet debt to accept. What changes is in the
+full release, outside the gate: in `xlsx`, `kg_audit --view profile` writes a value that is text matching the
+contract's decimal (`"340.00"`) as a numeric cell, with the text's own decimal places as the format, so a price table
+sums in the spreadsheet (manual, chapter 5). A YAML number, text that is not decimal, text with a leading zero in the integer part (`"007"`, a code that would lose its zeros) and a decimal beyond what Excel
+keeps (more than 15 significant digits or more than 30 decimal places) stay text; `csv` and `json` do not change. In
+the `gate` profile, `ADOPTING.md`, `spec/release.json` and the table `spec/kg-contract-identities.json` (which gains
+the tag 4.74.0 on the 4.36 identity) change, and the vendor brings no new file. Bring the release with
+`python3 -I -B vendor/kg-ssot/tools/kg_vendor.py update --tag kg-ssot-v4.74.0 --source https://github.com/marciocar/kg-ssot`.
+
+From `kg-ssot-v4.72.0` to `kg-ssot-v4.73.0`, contract v4.35 comes in, SHOULD only: no graph that
+passed fails, and no MUST verdict changes. The price table item gets a canonical node profile, `x_price_item`, with only
+the core that a decision sealed on 2026-12-11 settled (manual, chapter 4): `price`, `unit_amount` and `flat_amount`,
+in the profile and in each item of `tiers`, go as decimal text in quotes, in the major unit of the currency, and a bare
+number warns as `form.type.node.x_price_item.<field>`, text that is not decimal as
+`form.pattern.node.x_price_item.<field>`; `price_currency` is the ISO 4217 code in capitals, and otherwise warns as
+`form.type|pattern.node.x_price_item.price_currency`. The profile is open: other keys are free, and the source goes in
+`provenance`. The SHOULD contract changes, so the gate prints the `· identity` notice once, and
+`python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update` records the new identity. The new codes look only at the node
+itself, so they are inherited debt on an intact node (`INHERIT_SINCE` 4.35), not a regression; the gate now counts
+every occurrence of a code in a node when it decides the inheritance, so a node whose tiers all carry a bare number is
+inherited whole. **Correction:** this also fixes a false `PIOROU` 0 → 1 on an intact node for inherited codes that
+repeat in a node, such as `form.type.node.x_decision.rejected.item` (since v4.32). If you already use the key `x_price_item` with numbers, quote them when you next touch the node.
+Measured on 2026-12-11, no tracked graph of this repository outside the suite and the test fixtures, nor of the core at
+its head of that day, uses `x_price_item` as a key. The vendor brings no new file; the full release gains 15
+conformance cases (the suite goes from 1068 to 1083). `strict-1` does not change.
+In the same release, contract v4.36 comes in, also SHOULD only: an `x_verification` with `external_truth` in text that
+is not empty and no `external_relation` warns as `form.required.node.x_verification.external_relation`, in any verdict,
+because without that key `integrity.verification-diverged-without-third-party` (v4.34) cannot fire. The single
+`--update` above records the identity of both versions. The code looks only at the node itself, so it is inherited
+debt on an intact node (`INHERIT_SINCE` 4.36); when you next touch such a node, declare `external_relation`
+(`third_party`, `organization` or `self`). Measured on 2026-12-11, no node of a tracked graph of this repository
+outside the suite, nor of the core at its head of that day, carries `x_verification.external_truth`. The full release
+gains 4 more cases (the suite goes from 1083 to 1087). In the `gate` profile, the SHOULD schema, `tools/kg_validate.py`,
+`tools/kg_gate.py`, `locale/`, `ADOPTING.md`, `spec/release.json` and the table `spec/kg-contract-identities.json`
+(which gains the 4.36 identity with the tag 4.73.0) change, and the vendor brings no new file. Bring the release with
+`python3 -I -B vendor/kg-ssot/tools/kg_vendor.py update --tag kg-ssot-v4.73.0 --source https://github.com/marciocar/kg-ssot`.
+
+From `kg-ssot-v4.71.0` to `kg-ssot-v4.72.0`, nothing is required for the gate: the contract (v4.34), its identity and
+the verdicts are the same, the gate prints no new notice, and there is no ratchet debt to accept. What changes is in the
+full release, outside the gate: `tools/kg_audit.py` gains `--view profile --profile <key>`, which lays any `x_` profile
+out as a spreadsheet derived from the graph, one row per node that has the profile and one column per key of it, in
+xlsx, csv, json and human (manual, chapter 5). The use case is a price table: each billed item is a node with an `x_`
+profile, and the spreadsheet never drifts from the graph. The json output has its own schema,
+`spec/audit-profile.schema.json`, new in the full release. In the `gate` profile, `locale/`, `ADOPTING.md`,
+`spec/release.json` and the table `spec/kg-contract-identities.json` (which gains the tag 4.72.0 on the 4.34 identity)
+change, and the vendor brings no new file. Bring the release with `python3 -I -B vendor/kg-ssot/tools/kg_vendor.py
+update --tag kg-ssot-v4.72.0 --source https://github.com/marciocar/kg-ssot`.
+
+From `kg-ssot-v4.70.0` to `kg-ssot-v4.71.0`, contract v4.34 comes in, SHOULD only: no graph that
+passed fails, and no MUST verdict changes. The verification profile (`x_verification`, v4.33) learns whose the
+external truth is and why a check stayed unverifiable, by a decision sealed on 2026-12-11 that draws on the
+international standards on auditing for audit evidence and external confirmations, ISA 500 and ISA 505 (manual, chapters 3 and 4):
+two optional keys, `external_relation` (`third_party`, `organization` or `self`) and `unresolved_reason` (text that is
+not empty), and one reader warning, `integrity.verification-diverged-without-third-party` (the verdict `diverged` with
+a non-empty `external_truth` and `external_relation` `self` or `organization`: that source does not refute on its own,
+so `divergence` says what else the refutation stands on, or the confidence goes down). Without `external_relation`,
+nothing warns (until v4.36). **One code is traded for
+another:** `form.exclusive.node.x_verification` leaves, and `external_truth` with the verdict `unverifiable` and no
+`unresolved_reason` now warns as `form.required.node.x_verification.unresolved_reason`. The SHOULD contract changes,
+so the gate prints the `· identity` notice once, and `python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update` records
+the new identity. The new codes look only at the node itself, which the node hash covers, so they are inherited debt
+on an intact node (`INHERIT_SINCE` 4.34), not a regression, and the removed code leaves `INHERIT_SINCE`. If your
+baseline keeps debt per code, it sees `form.exclusive.node.x_verification` disappear and
+`form.required.node.x_verification.unresolved_reason` appear on the same node. If it still reports that as worse, add
+`unresolved_reason` to the profile, or record it with the reason, `python3 -I -B vendor/kg-ssot/tools/kg_gate.py
+--update --accept-regression "contract v4.34: the unresolved reason replaces the exclusive warning, debt that already
+existed"`. Measured on 2026-12-11, no tracked graph of this repository outside the suite and the test fixtures, nor of
+the first adopter at its head of that day, carries `external_truth` with the verdict `unverifiable` or uses
+`external_relation`, so nobody gets new debt today. The release also fixes `tools/kg_gate.py --staged`, which broke
+with rc 2 on an excluded graph in the git index that is not UTF-8: now such a graph is not judged, as in the full mode,
+and a judged graph that cites it through `external_edges` and loses the end still fails. The vendor brings no new file.
+In the `gate` profile, the SHOULD schema, `tools/kg_validate.py`, `tools/kg_gate.py`, `locale/`, `ADOPTING.md`,
+`spec/release.json` and the table `spec/kg-contract-identities.json` (which gains the 4.34 identity with the tag
+4.71.0) change; the full release gains 17 conformance cases and loses 1 (the suite goes from 1052 to 1068). Bring the
+release with `python3 -I -B vendor/kg-ssot/tools/kg_vendor.py update --tag kg-ssot-v4.71.0 --source
+https://github.com/marciocar/kg-ssot`. `strict-1` does not change.
+
+From `kg-ssot-v4.69.0` to `kg-ssot-v4.70.0`, nothing is required for the gate: the contract (v4.33), its identity and
+the verdicts are the same, the gate prints no new notice, and there is no ratchet debt to accept. Two things change for
+you. `tools/kg_gate.py` gains `--staged`, the pre-commit mode: it judges what the git index carries, the staged graphs
+and the graphs that cite them by `external_edges`, and never reads the disk; the mirror carries a
+`.pre-commit-hooks.yaml` for the pre-commit framework (manual, chapter 5, "Check what the commit carries"). And the
+human output of `tools/kg_query.py --fields` shows each field asked for on an indented line under the node; the JSON
+and the brief form do not change. In the `gate` profile, `tools/kg_gate.py`, `tools/kg_query.py`, `locale/`,
+`ADOPTING.md`, `spec/release.json` and the table `spec/kg-contract-identities.json` (which gains the tag 4.70.0 on the
+4.33 identity) change, and the vendor brings no new file. Bring the release with `python3 -I -B
+vendor/kg-ssot/tools/kg_vendor.py update --tag kg-ssot-v4.70.0 --source https://github.com/marciocar/kg-ssot`.
 
 From `kg-ssot-v4.68.0` to `kg-ssot-v4.69.0`, nothing is required for the gate: the contract (v4.33), its identity and
 the verdicts are the same, the gate prints no new notice, and there is no ratchet debt to accept. What changes for you
@@ -1293,6 +1395,59 @@ most 128 nested collections, and unique keys. In `.kg.json`, these points fail (
 targets. If you keep `.kg.json` in the repository and want CI to enforce it, run `kg_validate.py` on them in a step of
 its own. (This held up to 4.56.0. After it, the gate measures a tracked `.kg.json` like a `.kg.yaml`, in every mode;
 the changelog says what the first run after the update shows.)
+
+### Read the change class (since 4.75.0)
+
+From 4.75.0 on, `spec/release.json` carries a `change` object that says what kind of release it is, so a tool that
+automates updates can decide without reading the changelog:
+
+```json
+"change": {
+  "class": "feature",
+  "contract_changed": false,
+  "verdicts_changed": false,
+  "scope": ["kg_audit --view profile xlsx"],
+  "advisories": []
+}
+```
+
+- `class`: one per release, the highest that applies, in this order: `security` (fixes a vulnerability, and
+  `advisories` lists the GHSA or OSV id, or a URL), `breaking` (a major version: you have to change something),
+  `contract` (the contract changed), `feature` (new behavior in a tool that ships, or a new field that a consumer reads on a shipped surface, such as
+  the `change` object of `spec/release.json` in 4.75.0; same contract), `fix` (a correction
+  with no new behavior), and `cosmetic` (documentation and metadata only: no shipped file under `tools/` or `spec/`
+  changes or disappears, in this release or in the previous one, except `spec/release.json` and the table of
+  published identities; `spec/release.json` itself differs from the previous tag's only in `version`, `tag`, and
+  `change`, so `files`, `profiles`, `mirror_only`, and every other key stay the same; the set of files you receive
+  under `tools/` and `spec/`, in `files` and in each profile, is the same, with no file added, even one that already
+  existed unchanged; and neither flag below is `true`). A file under `tools/` or `spec/` that you received from
+  the previous tag (in `files`, which is what the vendor brings, or in a profile such as `gate`) and no longer receive
+  is a break: the release declares `breaking` (or `security`). That covers a deleted file, a file moved out of `files`
+  or out of a profile, a file moved to `mirror_only` (the mirror publishes it, the vendor does not bring it), and a
+  rename, including the rename of the MUST or SHOULD schema: the old name no longer arrives. The suite
+  (`spec/conformance/`) is the exception, as a whole: it is for those who write readers, so a file fewer there changes
+  coverage and does not break your graphs; it still counts in the diff for `verdicts_changed` and `cosmetic`.
+- `contract_changed`: the contract differs from the previous tag's: the reader's contract version, or the name or the
+  content of the MUST and SHOULD schemas the release cites. One byte in a shipped schema is enough, even with the same version
+  (4.66.1, for instance, changed only the schema's description, and would declare `true`).
+- `verdicts_changed`: some verdict of the validator or the gate may change for the same graph. When it is `false`,
+  these are byte-identical to the previous tag's: the contract schemas, the strict-profile map, the code of the
+  validator and the gate with what they import, and, on the conservative side, the conformance suite and the schema of
+  each strict profile (the suite does not judge your graph, and the profile schema only matters if you turn the
+  profile on, but a change there counts). Out of the check, on purpose: `tools/kg_i18n.py` (it only translates the
+  message text), the table of published identities (`spec/kg-contract-identities.json`, which every release extends
+  with its own row), `spec/release.json` (the kit's version and tag: metadata), `spec/examples/` (only the text of a
+  hint), the output schemas (such as `spec/query.schema.json`), and the query recipes.
+- `scope`: what changed, as you call it: the tool (`kg_audit`, `kg_gate`, `kg_validate`, `kg_query`, ...) or one of
+  `contract`, `conformance`, `docs`, `packaging`, and `skill`, then, after a space, the flag or the view.
+- `advisories`: the security advisories that the release fixes.
+
+The release's CI checks the declaration against the previous tag before the new tag exists: the class matches the
+version bump (`breaking` if and only if major; `contract` and `feature`, minor; `fix` and `cosmetic`, patch;
+`security`, any), `contract_changed` matches the contract, `verdicts_changed: false` and `cosmetic` match the
+diff, and a file that stops shipping asks for `breaking`. A release without the field (every tag before 4.75.0) has an **undeclared** class: read its changelog section.
+The field describes the release; what you do with each class (update at once, wait for a window, review first) is
+your policy.
 
 ## 5. From v3 to v4
 

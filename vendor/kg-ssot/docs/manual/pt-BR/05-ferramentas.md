@@ -1,4 +1,4 @@
-<!-- translation-of: docs/manual/05-tools.md sha256:dac2c53a081ad692 -->
+<!-- translation-of: docs/manual/05-tools.md sha256:c945f7b0603dcd20 -->
 # 5. Ferramentas
 
 [English](../05-tools.md) | **Português (Brasil)**
@@ -279,7 +279,7 @@ As últimas linhas:
 
 ```text
 —
-latest: 1052/1052 (reprova)
+latest: 1087/1087 (reprova)
 optional: 10/24 (só reporta)
 ```
 
@@ -360,6 +360,38 @@ rc 0, com o pedido de travar o ganho. Rode `--update` no mesmo PR para a dívida
 | `--area-policy-digest sha256:HEX\|@ARQ` | Só com `--area-policy`. O digest que a política tem de ter, como o `kg_policy.py digest ARQ` o imprime, dado como valor ou como `@ARQ`, um arquivo commitado que o guarda numa linha. A política com outro digest, o valor malformado e a opção sem `--area-policy` são entrada quebrada (rc 2); veja *Fixar a política* abaixo |
 | `--no-default-excludes` | Desliga os excluídos padrão (e aí as fixtures do vendor entram no corpus) |
 | `--repo DIR` · `--baseline ARQ` | Outro repositório, outra base |
+
+### Conferir o que o commit leva: `--staged` (4.70.0)
+
+O `--staged` é o modo do pre-commit. Ele lê os grafos do **índice do git**, nunca do disco, então julga o que o commit
+vai levar, e reprova (rc 1) em três casos:
+
+- um grafo staged que falha no MUST, com toda ponta externa resolvida contra o corpus **do índice**;
+- um grafo que não está staged mas cita um staged por `external_edges` (um dependente reverso) e fica com
+  `integrity.dangling-external`: renomear ou apagar um nó, ou apagar ou mover um grafo, quebra os grafos que apontam
+  para ele, e validar só os arquivos alterados nunca vê isso. No dependente reverso só esse código é cobrado: a dívida
+  antiga dele não é do commit;
+- um nó tocado desde o `HEAD` que carrega a dívida do `--touched` (e do `--profile`, quando dado).
+
+Ele julga o índice inteiro a partir da raiz do repositório git, aonde quer que o `--repo` aponte, porque a ponta externa é relativa à raiz (então os globs do `--exclude` também casam com caminhos a partir da raiz). Quando o índice não muda nenhum grafo, ele para antes de ler o corpus. As opções que ele ainda não aplica
+(`--sources`, `--private-repos`, as conferências de classificação, `--rituals-overdue`) são entrada quebrada (rc 2),
+nunca ignoradas.
+
+```bash
+python3 -I vendor/kg-ssot/tools/kg_gate.py --staged
+```
+
+Com o framework [pre-commit](https://pre-commit.com), o espelho leva o `.pre-commit-hooks.yaml` (ele não está no kit vendorizado); o hook roda em todo
+commit (um grafo apagado não é arquivo staged, e o hook ainda tem de rodar), sem nomes de arquivo:
+
+```yaml
+- repo: https://github.com/marciocar/kg-ssot
+  rev: kg-ssot-v4.75.0
+  hooks:
+    - id: kg-gate-staged
+```
+
+O CI segue com o gate inteiro: o `--staged` julga o commit, a catraca julga o corpus.
 
 ### O repositório privado citado sem o marcador: `--private-repos` (4.51.0)
 
@@ -1452,7 +1484,7 @@ alvo.kg.yaml  EV_A  evidence/confirmed/DEV imp=3  A evidência sintética que su
 | `--around ID` | A vizinhança: `<caminho>#<id>`, ou um id único no corpus; `--depth`, `--edge-type` (repetível), `--direction out\|in\|both` |
 | `--sort corpus\|impact\|attention` | A ordem do corpus, o impacto declarado ou a atenção (impacto × confiança × fator do status × (1 + grau), o valor do radar) |
 | `--limit N` e `--cursor C` | A página (até 1000) e o cursor da próxima, que vale para a mesma consulta sobre o mesmo corpus |
-| `--fields GLOB` | Chaves do nó que saem em `extra`, como estão no grafo: `--fields 'x_*'` |
+| `--fields GLOB` | Chaves do nó que saem em `extra`, como estão no grafo: `--fields 'x_*'`; na saída humana, uma linha recuada `chave: valor` por campo abaixo do nó |
 | `--narrative` | Inclui a narrative de cada nó |
 | `--format json` | O formato estável `kg-ssot.query/1`; o `kg-ssot.query/2` com `--due`, que acrescenta `due_on` e `days_late` (`spec/query.schema.json`) |
 
@@ -2067,6 +2099,66 @@ python3 -I -B vendor/kg-ssot/tools/kg_audit.py --root . --format csv --view evid
   `--fail-on-gap`, quando um item tem lacuna ou algo foi pulado, e 2 com entrada quebrada, o que inclui o grafo que
   reprova no MUST. O `xlsx` pede `--output`. Dê o corpus com
   `--root`: a aresta para outro grafo se resolve pelo caminho a partir da raiz.
+
+### Um perfil como planilha: `--view profile` (4.72.0)
+
+Algumas tabelas vivem melhor no grafo que numa planilha, como a tabela de preço. Cada item cobrado é um nó com um
+perfil `x_`, e o `--view profile --profile <chave>` dispõe o perfil numa planilha. A planilha sai do grafo, então nunca
+diverge dele. Qualquer chave `x_` serve. Para a tabela de preço, o contrato tem o perfil canônico `x_price_item`
+desde o v4.35 ([capítulo 4](04-contrato.md#o-item-de-tabela-de-preço-contrato-v435-release-4730)): ele julga só o preço, em texto decimal
+entre aspas, e a moeda da ISO 4217, e as outras chaves são suas:
+
+```yaml
+  - id: PRECO_CONSULTA
+    node_type: claim
+    plane: DEV
+    status: open
+    impact: 2
+    confidence: 0.9
+    label: "Consulta, por consulta respondida."
+    x_price_item:
+      category: uso
+      unit_text: por_consulta
+      tiers: [{up_to: 1000, unit_amount: "0.10"}, {up_to: null, unit_amount: "0.05"}]
+      valid: {from: "2026-01-01", to: null}
+```
+
+```bash
+python3 -I -B vendor/kg-ssot/tools/kg_audit.py --root . --view profile --profile x_price_item --format csv --group-by category
+python3 -I -B vendor/kg-ssot/tools/kg_audit.py --root . --view profile --profile x_price_item --format xlsx --output precos.xlsx
+```
+
+Com um segundo item (`PRECO_ASSENTO`, categoria `licenca`), o CSV em pt-BR é:
+
+```text
+Grafo,Nó,Rótulo,Status,Tipo,category,unit_text,tiers,valid.from,valid.to
+precos.kg.yaml,PRECO_ASSENTO,"Assento, por usuário e mês.",open,claim,licenca,por_usuario_mes,"{""unit_amount"": ""20"", ""up_to"": null}",2026-01-01,2026-12-31
+precos.kg.yaml,PRECO_CONSULTA,"Consulta, por consulta respondida.",open,claim,uso,por_consulta,"{""unit_amount"": ""0.10"", ""up_to"": 1000}; {""unit_amount"": ""0.05"", ""up_to"": null}",2026-01-01,
+```
+
+- **Uma linha por nó** que tem o perfil em mapa. O nó sem a chave, ou com ela como texto ou lista, fica de fora.
+- **As colunas.** Grafo, Nó, Rótulo, Status e Tipo são fixas. Depois vem uma coluna por chave do perfil, na ordem da
+  primeira aparição. O mapa aninhado é achatado por ponto (`valid.from`), e a lista vira texto, com os itens separados
+  por `; `.
+- **Os formatos.** O `xlsx` tem uma aba por grafo de origem e, por último, a aba comparativa. A aba do grafo leva o
+  nome do arquivo sem `.kg.yaml`, com os caracteres que o Excel recusa trocados, cortado em 31 caracteres e com um
+  sufixo quando dois nomes empatam. O apóstrofo na ponta sai, e `History`, nome que o Excel reserva, ganha um `_`. A
+  aba comparativa é ordenada pelo `--group-by <campo>` e se chama `Por <campo>`, ou se chama `Todos` sem ele (`By
+  <field>` e `All` na saída em inglês). O número é ordenado pelo valor, o texto em ordem natural, e o nó sem o campo
+  vem por último. Desde a 4.74.0, no `xlsx` a célula é numérica quando o valor é um texto que casa com o decimal do
+  contrato (`"340.00"`, `"-5"`), com as casas do próprio texto no formato da célula (`0.00` para `"340.00"`, `0.000`
+  para `"0.105"`), e a planilha soma. O resto segue texto: o número YAML (`340.00` sem aspas, já lido como `340.0`),
+  `"1,5"`, `"1e3"`, o texto com zero à esquerda na parte inteira (`"007"`, `"00123"`, um código que perderia os zeros), o decimal com mais de 15 dígitos significativos (o que o Excel guarda) ou com mais de 30 casas (o
+  que o formato de número do Excel mostra) e a lista, como `tiers`, que é uma célula de texto só. O `csv` leva a aba
+  comparativa, com a fórmula neutralizada por um apóstrofo, como no pacote. O `json` tem schema próprio,
+  `kg-ssot.audit-profile/1` (`spec/audit-profile.schema.json`). O `human` também vale. Os mesmos grafos dão os mesmos
+  bytes.
+- **Falha fechada, e recusa o que não faz sentido.** O grafo que cita a chave do perfil e reprova no MUST dá rc 2, como
+  no pacote, mesmo quando a falha derruba o próprio nó (um id duplicado). Duas chaves que caem na mesma coluna, como
+  uma `"a.b"` literal ao lado de uma `a: {b: …}` aninhada, dão rc 2 em vez de perder uma delas. `--questionnaire`,
+  `--column`, `--as-of` e `--fail-on-gap` dão rc 2 com `--view profile`. O mesmo vale para `--profile` ou `--group-by`
+  sem `--view profile`, e para um `--group-by` que não é coluna do perfil. O grafo que não se lê dá uma planilha
+  parcial, rc 1 e uma linha `UNREADABLE` no stderr.
 
 ## `kg_trace.py`: o trace que não resolve (4.25.0)
 

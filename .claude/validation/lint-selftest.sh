@@ -130,6 +130,9 @@ trap _bench_abort_guard EXIT
 # acima: o pre-commit era inutilizável exatamente nos commits que tocam as guardas.
 # Defeito PRÉ-EXISTENTE, achado dogfoodando o próprio fix (a main aborta idêntico).
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+# MESMA CLASSE (SAC-1023, 3ª passada): o pre-merge-commit roda o pre-commit com ONION_PRE_MERGE_COMMIT=1, e o pre-commit
+# do core roda esta bancada; herdada, a marca fazia todo commit de fixture parecer merge (o lint-staged pulava).
+unset ONION_PRE_MERGE_COMMIT
 
 # MESMA CLASSE, UMA CAMADA ACIMA — o runner do CI exporta GITHUB_*, e uma guarda que os lê
 # (hoje review-artifact-check.sh) passa a julgar o PR REAL de dentro da sandbox: procura
@@ -243,7 +246,7 @@ SELFTEST_LOCAL=0; SELFTEST_FULL="${ONION_SELFTEST_FULL:-0}"; SELFTEST_LOCAL_WHY=
 SELFTEST_FIXTURES_LANE="${ONION_SELFTEST_FIXTURES_LANE:-}"
 # papel do repo (core | adopted): lido do stamp; ausente = core. Famílias/fixtures core-only pulam com ⊘ no adotante.
 SELFTEST_ROLE="$(awk -F': *' '/^role:/{print $2; exit}' "${REPO_ROOT}/.claude/.onion-version" 2>/dev/null || true)"
-SELFTEST_CORE_ONLY_FAMILIES="public_machine_data,testing_state,ci_evidence,selftest_series,harness_inventory,resolve_target,kg_coverage,backlog_projection,radar_staleness,members_registry,research_lens,research_workflow,reconcile_inputs,regen_baselines,capability,role_bundle,outbox_channel,moat_boundary,moat_gate,baton_grant,a2a_invite_live,a2a_queue_live,bridge_hardening,stt_service,slack_persona,gokapi_oidc,migrate_python_service,materialize_repo,rules_registry,ops_citation_travel,gitattributes_eol,eol_gitattributes,kg_migrate_v3,act_signature,session_open,update_persona_hub,image_bridge,onion_attach,memory_mechanism,bridge_a2a_inbox,cycle_receipt"
+SELFTEST_CORE_ONLY_FAMILIES="public_machine_data,testing_state,ci_evidence,selftest_series,harness_inventory,resolve_target,kg_coverage,backlog_projection,radar_staleness,members_registry,research_lens,research_workflow,reconcile_inputs,regen_baselines,capability,role_bundle,outbox_channel,moat_boundary,moat_gate,baton_grant,a2a_invite_live,a2a_queue_live,bridge_hardening,stt_service,slack_persona,gokapi_oidc,migrate_python_service,materialize_repo,rules_registry,ops_citation_travel,gitattributes_eol,eol_gitattributes,kg_migrate_v3,act_signature,session_open,update_persona_hub,image_bridge,onion_attach,memory_mechanism,bridge_a2a_inbox,cycle_receipt,mutant_positive_control"
 # HERMÉTICA POR CONSTRUÇÃO (mesma doutrina do unset de GIT_DIR acima): as variáveis de worker foram CONSUMIDAS;
 # se ficassem exportadas, uma família que invoca a bancada (selftest_lanes) herdaria fila/shard/child do pai e a
 # bancada aninhada viraria um worker mudo — foi o que matou o worker 4 no 3º dogfood (2026-09-03).
@@ -633,6 +636,12 @@ def closure(paths):
         x = todo.pop()
         if x in seen: continue
         seen.add(x); out.add(x)
+        # a BANCADA declarada de próprio punho entra como ela mesma e para aí: seguir o texto dela é seguir todo
+        # script que alguma família cita, e a família virava leitora do repo inteiro (medido em 2026-12-10, SAC-1002:
+        # sandbox_gc e mutant_positive_control com ~3000 entradas fracas, 1268 em docs/evolution/review/, e o
+        # resíduo de PR selecionava as duas sem que nenhuma o leia). Nem o diretório dela entra (.claude/validation/
+        # é raiz do domínio). Mudança na bancada já é tratada pela regra do BLOCO.
+        if x == ".claude/validation/lint-selftest.sh": continue
         d = os.path.dirname(x)
         if d: out.add(d + "/")
         try: txt = open(os.path.join(ROOT, x), encoding="utf-8", errors="replace").read()
@@ -1822,6 +1831,21 @@ _prove_mutation() { # $1=nome $2=arq_intacto $3=arq_mutante $4=rc_caso_no_intact
     record_fail "$1" "o mutante AINDA satisfaz o caso — a linha mutada nao e load-bearing"; return
   fi
   record_pass "$1"
+}
+# ── CONTROLE POSITIVO NO ARRANJO DO MUTANTE (SAC-1002, 2026-12-08) ──────────────────────────────────────────
+# O _prove_mutation cobra o intacto, mas não diz ONDE ele rodou. Quando o mutante vai para uma cópia fora do lugar
+# (tmp, outra árvore), o intacto que rodou no lugar não prova nada sobre a cópia: ela pode morrer por import, caminho
+# relativo ou irmão ausente, e todo mutante dali sai "morto" por acidente (o achado do company-brain no SAC-994; a
+# memória mutant-harness-must-prove-clean-copy, 166 "mortos" com 5 vivos de verdade). Este helper registra a cópia
+# LIMPA rodada no MESMO arranjo dos mutantes. Uso: _mutant_clean_control <nome> <status> [detalhe]
+# status 0 = o caso teve o veredito esperado na cópia limpa → ✓ e devolve 0; ≠0 → ✗ e devolve 1, para o chamador NÃO
+# contar os mutantes. O status é do CHAMADOR (rc do caso ou flag de divergência), não necessariamente o rc do SUT: por
+# isso a mensagem não o chama de rc, e os rc reais vão no detalhe (refutador do SAC-1002, 7ª passada, nit).
+# A catraca run_mutant_positive_control_selftests reconhece este nome como controle positivo declarado.
+_mutant_clean_control() {
+  if [ "$2" -eq 0 ]; then record_pass "$1 (controle positivo: cópia limpa verde no arranjo dos mutantes)"; return 0; fi
+  record_fail "$1" "CONTROLE POSITIVO VERMELHO: a cópia SEM mutação já diverge do veredito esperado no arranjo dos mutantes (status $2 do controle) — todo mutante dali morreria por acidente.${3:+ Divergência: $3}"
+  return 1
 }
 # TERCEIRO DESFECHO — o SUT NÃO foi exercido (tooling/feature ausente). Nunca soma em PASS.
 # Onde só existem "lançar" e "não lançar", "não verifiquei" se disfarça de "verifiquei e está
@@ -3945,7 +3969,7 @@ run_onion_version_tracked_selftests() {
   printf 'framework: onion-evolve\nrole: adopted\n' > "${sb}/.claude/.onion-version"
   git -C "${sb}" init -q
   git -C "${sb}" add .claude/validation >/dev/null 2>&1
-  git -C "${sb}" -c user.name=t -c user.email=t@t commit -q -m x >/dev/null 2>&1
+  git -C "${sb}" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -q -m x >/dev/null 2>&1
   local out
   # (a) role: adopted + stamp UNTRACKED → HARD
   out="$(cd "${sb}" && bash .claude/validation/lint-artifacts.sh 2>&1 || true)"
@@ -3954,7 +3978,7 @@ run_onion_version_tracked_selftests() {
   else record_fail "onion-version-tracked: (a)" "stamp untracked não pego — o clone perderia o role"; fi
   # (b) força-add → TRACKED → sem violação
   git -C "${sb}" add -f .claude/.onion-version >/dev/null 2>&1
-  git -C "${sb}" -c user.name=t -c user.email=t@t commit -q -m s >/dev/null 2>&1
+  git -C "${sb}" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -q -m s >/dev/null 2>&1
   out="$(cd "${sb}" && bash .claude/validation/lint-artifacts.sh 2>&1 || true)"
   if ! grep -q 'onion-version NÃO trackeado' <<< "${out}"; then
     record_pass "onion-version-tracked: (b) stamp TRACKED → sem violação"
@@ -4070,7 +4094,7 @@ run_hub_role_guard_selftests() {
   printf '# KB\nVer [x](../../analysis/nao-existe.md).\n' > "${sb}/docs/knowledge-base/concepts/x.md"
   git -C "${sb}" init -q
   git -C "${sb}" add -A >/dev/null 2>&1
-  git -C "${sb}" -c user.name=t -c user.email=t@t commit -q -m x >/dev/null 2>&1
+  git -C "${sb}" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -q -m x >/dev/null 2>&1
   local n
   # (a) role: hub → link core-only PULADO (hub = adotante para o role-guard de _scan_relative_links)
   printf 'framework: h\nrole: hub\n' > "${sb}/.claude/.onion-version"
@@ -4818,7 +4842,7 @@ MEOF
   # distinção mailbox-aware é load-bearing (sem ela a guarda cai no chapado que mata).
   rm -f "${tmp}/fed/outbox/openly/_processed/old.md"
   sed 's/\[ "${mid}" = "${owner}" \] && continue/false \&\& continue/' "${helper}" > "${tmp}/mut.sh"
-  local n; n="$(bash "${tmp}/mut.sh" --federation --format tsv ${m} "${tmp}/fed" 2>/dev/null | grep -c HARD)"
+  local n; n="$(bash "${tmp}/mut.sh" --federation --format tsv ${m} "${tmp}/fed" 2>/dev/null | grep -c HARD || true)"
   if [ "${n}" -ge 1 ]; then
     record_pass "federation-projection: (MUT) sem a exceção mailbox-aware o nome próprio reprova — a distinção é load-bearing"
   else record_fail "federation-projection: (MUT)" "desfeita a exceção, nada mudou — o teste não prova a distinção"; fi
@@ -7718,6 +7742,10 @@ _family run_vendor_pin_selftests
 #   (c2) adotante que EDITOU o arquivo REMOVIDO recebe CONFLITO (rc=10), nunca deleção calada
 #   (d) sem pin anterior no carimbo: nada sai, e o aviso é DITO em stderr
 #   (MUT) sem o bloco D_CURE-core-removed o antigo volta a ficar — o caso (a) é load-bearing
+# _vb_conclude <alvo> → conclui o merge que o `vendor-branch.sh update` deixou PENDENTE (desenho (B) do SAC-1023), como
+# o commit durável faz no fluxo real (com a mensagem que o helper gravou no MERGE_MSG); sem merge pendente, nada.
+_vb_conclude() { git -C "$1" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 || return 0
+  git -C "$1" commit -q --no-edit --no-verify >/dev/null 2>&1; }
 run_vendor_core_removed_selftests() {
   # helper DENTRO da família: fora dela o seletor --affected cai no failsafe e roda as 248
   _vcr_fixture() {  # $1=dir $2=1 se carimba o pin anterior $3=rm p/ REMOVER (default: renomear) → "core<TAB>alvo<TAB>branch"
@@ -7770,6 +7798,7 @@ run_vendor_core_removed_selftests() {
     bash "${mutdir}/vendor-branch.sh" seed "$t" "$ib" >/dev/null 2>&1
     pin="$(git -C "$core" rev-parse --short=12 HEAD)"
     bash "${mutdir}/vendor-branch.sh" update "$t" "$core" "$pin" "$ib" >/dev/null 2>&1 || true
+    _vb_conclude "$t"
     if git -C "$t" cat-file -e HEAD:.claude/workflows/old.js 2>/dev/null; then
       record_pass "vendor-core-removed: (MUT) sem o bloco D_CURE-core-removed o antigo FICA no adotante — (a) e load-bearing"
     else record_fail "vendor-core-removed: (MUT)" "sem a cura o antigo saiu mesmo assim — o caso (a) nao prova nada"; fi
@@ -7825,6 +7854,7 @@ run_vendor_core_removed_selftests() {
     bash "$_h" seed "$_t" "$(git -C "$_t" rev-parse --abbrev-ref HEAD)" >/dev/null 2>&1
     printf 'cmd2\n' > "$_c/.claude/commands/foo.md"; git -C "$_c" commit -qam "outra mudanca"
     ONION_ROLE=adopted bash "$_h" update "$_t" "$_c" "$(git -C "$_c" rev-parse --short=12 HEAD)" "$(git -C "$_t" rev-parse --abbrev-ref HEAD)" >/dev/null 2>&1 || _r=$?
+    _vb_conclude "$_t"
     printf '%s\t%s\t%s\t%s\n' "$_r" \
       "$(git -C "$_t" cat-file -e HEAD:.claude/skills/onion-publish/SKILL.md 2>/dev/null && echo fica || echo saiu)" \
       "$(git -C "$_t" cat-file -e onion/vendor:.claude/skills/onion-publish/SKILL.md 2>/dev/null && echo fica || echo saiu)" \
@@ -8068,6 +8098,10 @@ run_vendor_manifest_selftests() {
 _family run_vendor_manifest_selftests
 
 run_vendor_branch_selftests() {
+  # _vbu <alvo> … → o update e, se o merge ficou PENDENTE (desenho (B) do SAC-1023), a conclusão que o commit
+  # durável faria no fluxo real (aqui com a mensagem do merge, para ler a assinatura); devolve o rc do update
+  _vbu() { local _r=0; bash "${helper}" update "$@" || _r=$?
+    _vb_conclude "$1"; return "${_r}"; }
   local helper="${REPO_ROOT}/.claude/utils/adopt/vendor-branch.sh"
   if [ ! -f "${helper}" ]; then record_fail "vendor-branch" "helper ausente: ${helper}"; return; fi
   export GIT_AUTHOR_NAME=onion-selftest GIT_AUTHOR_EMAIL=ci@onion.test \
@@ -8093,7 +8127,7 @@ run_vendor_branch_selftests() {
 
   # (b) update limpo
   _vb_core "$core" 2
-  bash "${helper}" update "$t" "$core" "$(git -C "$core" rev-parse --short=12 HEAD)" "$ib" >/dev/null 2>&1
+  _vbu "$t" "$core" "$(git -C "$core" rev-parse --short=12 HEAD)" "$ib" >/dev/null 2>&1
   if grep -q v2 "$t/docs/meta-specs/spec.md" && grep -q produto "$t/src/app.js"; then
     record_pass "vendor-branch: update limpo aplica framework + preserva produto"
   else record_fail "vendor-branch: update limpo" "v2 não aplicado ou produto perdido"; fi
@@ -8109,7 +8143,7 @@ run_vendor_branch_selftests() {
   # durable-commit já assina) — o caso passaria com a cura revertida (mutante que não mordia, medido).
   printf 'produto v2\n' > "$ts/src/app.js"; git -C "$ts" commit -qam "produto anda"
   _vb_core "$cs" 2
-  bash "${helper}" update "$ts" "$cs" "$(git -C "$cs" rev-parse --short=12 HEAD)" "$ibs" >/dev/null 2>&1
+  _vbu "$ts" "$cs" "$(git -C "$cs" rev-parse --short=12 HEAD)" "$ibs" >/dev/null 2>&1
   if grep -q 'Assinado-pelo-adotante-de-teste' <<< "$(git -C "$ts" log -1 --format=%B)"; then
     record_pass "vendor-branch: (b2) o commit de MERGE do framework (não fast-forward) sai com a assinatura do ADOTANTE"
   else record_fail "vendor-branch: (b2)" "merge sem a assinatura do adotante: $(git -C "$ts" log -1 --format=%s)"; fi
@@ -8117,7 +8151,7 @@ run_vendor_branch_selftests() {
   # (c) CONFLITO — o teste-chave
   printf 'cmd v2 CUSTOMIZADO\n' > "$t/.claude/commands/foo.md"; git -C "$t" add -A; git -C "$t" commit -qm custom
   _vb_core "$core" 3
-  local rc=0; bash "${helper}" update "$t" "$core" "$(git -C "$core" rev-parse --short=12 HEAD)" "$ib" >/dev/null 2>&1 || rc=$?
+  local rc=0; _vbu "$t" "$core" "$(git -C "$core" rev-parse --short=12 HEAD)" "$ib" >/dev/null 2>&1 || rc=$?
   if [ "$rc" -eq 10 ] && grep -q CUSTOMIZADO "$t/.claude/commands/foo.md" \
      && grep -q foo.md <<< "$(git -C "$t" diff --name-only --diff-filter=U 2>/dev/null)"; then
     record_pass "vendor-branch: customização local → CONFLITO (exit 10), não clobada"
@@ -8130,8 +8164,8 @@ run_vendor_branch_selftests() {
   git -C "$t2" add -A; git -C "$t2" commit -qm adopt; ib2="$(git -C "$t2" rev-parse --abbrev-ref HEAD)"
   bash "${helper}" seed "$t2" "$ib2" >/dev/null 2>&1; _vb_core "$c2" 2
   local _p2="$(git -C "$c2" rev-parse --short=12 HEAD)"
-  bash "${helper}" update "$t2" "$c2" "$_p2" "$ib2" >/dev/null 2>&1 || true
-  local rci=0; bash "${helper}" update "$t2" "$c2" "$_p2" "$ib2" >/dev/null 2>&1 || rci=$?
+  _vbu "$t2" "$c2" "$_p2" "$ib2" >/dev/null 2>&1 || true
+  local rci=0; _vbu "$t2" "$c2" "$_p2" "$ib2" >/dev/null 2>&1 || rci=$?
   if [ "$rci" -eq 0 ] && [ -z "$(git -C "$t2" status --short)" ]; then
     record_pass "vendor-branch: re-update idempotente (exit 0, tree limpa)"
   else record_fail "vendor-branch: idempotência" "exit=$rci ou tree suja"; fi
@@ -8139,7 +8173,7 @@ run_vendor_branch_selftests() {
   # (e) legado — sem onion/vendor, update semeia
   local c3 t3 ib3; c3="$(mktemp -d)/c3"; t3="$(mktemp -d)/a3"; _vb_core "$c3" 1; _vb_adopter "$t3" "$c3"
   ib3="$(git -C "$t3" rev-parse --abbrev-ref HEAD)"; _vb_core "$c3" 2
-  local rcl=0; bash "${helper}" update "$t3" "$c3" "$(git -C "$c3" rev-parse --short=12 HEAD)" "$ib3" >/dev/null 2>&1 || rcl=$?
+  local rcl=0; _vbu "$t3" "$c3" "$(git -C "$c3" rev-parse --short=12 HEAD)" "$ib3" >/dev/null 2>&1 || rcl=$?
   if [ "$rcl" -eq 0 ] && git -C "$t3" rev-parse --verify onion/vendor >/dev/null 2>&1; then
     record_pass "vendor-branch: legado sem vendor → bootstrap + merge"
   else record_fail "vendor-branch: legado" "exit=$rcl ou vendor não semeado"; fi
@@ -8156,7 +8190,7 @@ run_vendor_branch_selftests() {
   printf 'x\n' > "$c4/.claude/validation/foo-baseline.txt"
   printf 'y\n' > "$c4/.claude/hooks/decisão.md"   # nome acentuado: o tar -t o escapava e dava rc=12 falso
   git -C "$c4" add -A; git -C "$c4" commit -qm "core v2 + hook novo"
-  local rcg=0; LC_ALL=C bash "${helper}" update "$t4" "$c4" "$(git -C "$c4" rev-parse --short=12 HEAD)" "$ib4" >/dev/null 2>&1 || rcg=$?
+  local rcg=0; LC_ALL=C _vbu "$t4" "$c4" "$(git -C "$c4" rev-parse --short=12 HEAD)" "$ib4" >/dev/null 2>&1 || rcg=$?
   if [ "$rcg" -eq 0 ] && git -C "$t4" cat-file -e "$ib4:.claude/hooks/new-hook.sh" 2>/dev/null \
      && git -C "$t4" cat-file -e "$ib4:.claude/hooks/decisão.md" 2>/dev/null \
      && ! git -C "$t4" cat-file -e "$ib4:.claude/validation/foo-baseline.txt" 2>/dev/null; then
@@ -8174,7 +8208,7 @@ run_vendor_branch_selftests() {
   _vb_core "$c5" 2; mkdir -p "$c5/.claude/hooks"; printf '#!/bin/sh\n' > "$c5/.claude/hooks/novo.sh"
   git -C "$c5" add -A; git -C "$c5" commit -qm "core v2"
   h5="$(git -C "$t5" rev-parse "$ib5")"
-  local rce=0; bash "${helper}" update "$t5" "$c5" "$(git -C "$c5" rev-parse --short=12 HEAD)" "$ib5" >/dev/null 2>&1 || rce=$?
+  local rce=0; _vbu "$t5" "$c5" "$(git -C "$c5" rev-parse --short=12 HEAD)" "$ib5" >/dev/null 2>&1 || rce=$?
   if [ "$rce" -eq 12 ] && [ "$(git -C "$t5" rev-parse "$ib5")" = "$h5" ]; then
     record_pass "vendor-branch: (e3) commit duravel que falha → rc=12 e a integracao INTACTA (nunca 'nada a mergear')"
   else record_fail "vendor-branch: (e3) rc=12" "rc=$rce; integracao $( [ "$(git -C "$t5" rev-parse "$ib5")" = "$h5" ] && echo intacta || echo MEXIDA)"; fi
@@ -8194,7 +8228,7 @@ run_vendor_branch_selftests() {
   ib4="$(git -C "$t4" rev-parse --abbrev-ref HEAD)"
   printf 'cmd v1 CUSTOM\n' > "$t4/.claude/commands/foo.md"; git -C "$t4" add -A; git -C "$t4" commit -qm custom
   printf 'cmd v2\n' > "$c4/.claude/commands/foo.md"; git -C "$c4" add -A; git -C "$c4" commit -qm "core v2"
-  local rcf=0; bash "${helper}" update "$t4" "$c4" "$(git -C "$c4" rev-parse --short=12 HEAD)" "$ib4" >/dev/null 2>&1 || rcf=$?
+  local rcf=0; _vbu "$t4" "$c4" "$(git -C "$c4" rev-parse --short=12 HEAD)" "$ib4" >/dev/null 2>&1 || rcf=$?
   if [ "$rcf" -eq 10 ] && grep -q CUSTOM "$t4/.claude/commands/foo.md"; then
     record_pass "vendor-branch: legado c/ customização commitada → baseline limpo → CONFLITO (não clobra)"
   else record_fail "vendor-branch: legado baseline §8" "exit=$rcf ou customização clobada"; fi
@@ -8226,10 +8260,10 @@ run_vendor_branch_selftests() {
   printf 'develop\n' > "$t5/src/app.js"; git -C "$t5" add -A; git -C "$t5" commit -qm "develop diverge"
   git -C "$t5" checkout -q chore/onion-framework
   printf 'chore\n' > "$t5/src/app.js"; git -C "$t5" add -A; git -C "$t5" commit -qm "chore diverge"
-  bash "${helper}" update "$t5" "$c5" "$pin5b" chore/onion-framework >/dev/null 2>&1 || true
+  _vbu "$t5" "$c5" "$pin5b" chore/onion-framework >/dev/null 2>&1 || true
   git -C "$t5" checkout -q develop
   local rcx=0 outx
-  outx="$(bash "${helper}" update "$t5" "$c5" "$pin5b" develop 2>&1)" || rcx=$?
+  outx="$(_vbu "$t5" "$c5" "$pin5b" develop 2>&1)" || rcx=$?
   local dirty; dirty="$(git -C "$t5" status --porcelain | wc -l)"
   local uconf; uconf="$(git -C "$t5" diff --name-only --diff-filter=U 2>/dev/null | wc -l)"
   if [ "$rcx" -eq 11 ] \
@@ -8275,7 +8309,7 @@ run_vendor_branch_selftests() {
     git -C "$1" add -A; git -C "$1" commit -qm "vendor regenera projecao"; git -C "$1" checkout -q "$2"; }
   _g2_vendor_projection "$t6" "$ib6"
   _vb_core "$c6" 2
-  LC_ALL=C bash "${helper}" update "$t6" "$c6" "$(git -C "$c6" rev-parse --short=12 HEAD)" "$ib6" >/dev/null 2>&1 || rcp=$?
+  LC_ALL=C _vbu "$t6" "$c6" "$(git -C "$c6" rev-parse --short=12 HEAD)" "$ib6" >/dev/null 2>&1 || rcp=$?
   if [ "$rcp" -eq 0 ]; then
     record_pass "vendor-branch: (g2) vendor que difere da base só numa projeção gerada mergeia (não é BASE CRUZADA)"
   else record_fail "vendor-branch: (g2) projeção gerada" "esperava rc 0, veio rc=$rcp (BASE CRUZADA falsa?)"; fi
@@ -8642,7 +8676,7 @@ open(sys.argv[4], "w").write(t.replace(a, b))' "${src}/$3" "$anc" "$new" "$1/$3"
     printf 'produto v2\n' > "$a/src/app.js"; git -C "$a" commit -qam "produto anda"   # merge NÃO ff
     _vpt_core "$c" 2
     env -u CLAUDE_CODE_BRIDGE_SESSION_ID ONION_CLAUDE_SESSION_URL="https://claude.ai/code/session_TESTE0123" ONION_VENDOR_PUSH=0 \
-      bash "$1/vendor-branch.sh" update "$a" "$c" "$(_vpt_pin "$c")" "$ib" >/dev/null 2>&1
+      bash "$1/vendor-branch.sh" update "$a" "$c" "$(_vpt_pin "$c")" "$ib" >/dev/null 2>&1; _vb_conclude "$a"
     if [ "$2" = vendor ]; then body="$(git -C "$a" log -1 --format=%B onion/vendor)"
     else body="$(git -C "$a" log -1 --format=%B "$ib")"; [ "$(git -C "$a" rev-list --parents -1 "$ib" | wc -w)" -eq 3 ] || { rm -rf "$w"; return 1; }; fi
     rm -rf "$w"
@@ -11124,6 +11158,129 @@ PY
   _dm_case "protect-main: apagar branch remota de trabalho → passa" 0 "${pm}" 'git push origin --delete feat/x'
   [ -f "${mg}" ] && _dm_case "merge-gate: eval literal push sem força fora da main → passa" 0 "${mg}" 'eval "git push origin feat/x"'
   [ -f "${mg}" ] && _dm_case "merge-gate: eval literal gh pr merge → VETO" 2 "${mg}" 'eval "gh pr merge 5"'
+  rm -rf "${d}"
+}
+
+# TRAVA DE BUSCA EM TRANSCRITOS (SAC-1246, 2026-12-14): um ugrep órfão varreu ~2 GB de ~/.claude*/projects a ~195% de CPU
+# por 20+ min e a carga da VPS chegou a 36. O pretooluse-transcript-search-guard.sh veta (exit 2) a busca em massa sem
+# `timeout` sobre a pasta de transcritos, no Bash e na ferramenta Grep; o ops/session-transcript.sh põe teto na única
+# busca de conteúdo da casa sobre todos os transcritos. As duas polaridades, em LC_ALL=C, e um mutante por cura.
+run_transcript_search_guard_selftests() {
+  local hd="${REPO_ROOT}/.claude/hooks" hk=pretooluse-transcript-search-guard.sh
+  if [ ! -f "${hd}/${hk}" ]; then record_fail "transcript-search-guard" "hook ausente: ${hd}/${hk}"; return; fi
+  if ! command -v python3 >/dev/null 2>&1; then record_skip "transcript-search-guard: python3 ausente → pulado"; return; fi
+  local d; d="$(mktemp -d)"
+  mkdir -p "${d}/home/.claude/projects/-p/sid/subagents" "${d}/home/.claude-x/projects/-q" "${d}/w/docs" \
+    "${d}/home/.claude/projects/-p/memory" "${d}/home/.claude/skills"
+  : > "${d}/home/.claude/projects/-p/abc.jsonl"; : > "${d}/home/.claude/projects/-p/memory/MEMORY.md"
+  # <arquivo-do-hook> <json> [PATH] → rc; o JSON vem como o runner manda (tool_name, cwd, tool_input)
+  _tsg_rc() {
+    local rc=0
+    if [ -n "${3:-}" ]; then
+      printf '%s' "$2" | (cd "${d}/w" && env PATH="$3" HOME="${d}/home" LC_ALL=C bash "$1" >/dev/null 2>&1) || rc=$?
+    else
+      printf '%s' "$2" | (cd "${d}/w" && HOME="${d}/home" LC_ALL=C bash "$1" >/dev/null 2>&1) || rc=$?
+    fi
+    printf '%s' "${rc}"
+  }
+  _tsg_bash() { printf '%s' "$1" | python3 -c 'import json,sys;print(json.dumps({"tool_name":"Bash","cwd":sys.argv[1],"tool_input":{"command":sys.stdin.read()}}))' "${d}/w"; }
+  _tsg_grep() { python3 -c 'import json,sys;print(json.dumps({"tool_name":"Grep","cwd":sys.argv[1],"tool_input":{"pattern":"x","path":sys.argv[2]}}))' "${d}/w" "$1"; }
+  _tsg_case() {  # <nome> <esperado> <json> [PATH]
+    local got; got="$(_tsg_rc "${hd}/${hk}" "$3" "${4:-}")"
+    if [ "${got}" = "$2" ]; then record_pass "transcript-search-guard: $1 (rc=$2)"
+    else record_fail "transcript-search-guard: $1" "esperava rc=$2, veio rc=${got} — json: $3"; fi
+  }
+  _tsg_mut() {  # <nome> <esperado> <json> <OLD> <NEW> [PATH]
+    local got gotm rc_i=1 rc_m=1 mh; mh="$(mktemp -d)"
+    cp "${hd}/${hk}" "${mh}/${hk}"
+    OLD="$4" NEW="$5" python3 - "${mh}/${hk}" <<'PY'
+import os, sys
+p = sys.argv[1]; s = open(p, encoding="utf-8").read(); o = os.environ["OLD"]
+if o in s:
+    open(p, "w", encoding="utf-8").write(s.replace(o, os.environ["NEW"], 1))
+PY
+    got="$(_tsg_rc "${hd}/${hk}" "$3" "${6:-}")"
+    if [ "${got}" = "$2" ]; then record_pass "transcript-search-guard: $1 (rc=$2)"; rc_i=0
+    else record_fail "transcript-search-guard: $1" "esperava rc=$2, veio rc=${got} — json: $3"; fi
+    gotm="$(_tsg_rc "${mh}/${hk}" "$3" "${6:-}")"; [ "${gotm}" = "$2" ] && rc_m=0
+    _prove_mutation "transcript-search-guard: $1 (MUT)" "${hd}/${hk}" "${mh}/${hk}" "${rc_i}" "${rc_m}"
+    rm -rf "${mh}"
+  }
+  # ── acusa (o mutante tira a cura e o caso tem de reprovar) ──
+  _tsg_mut "(v1) grep -r sem teto sobre ~/.claude/projects → VETO" 2 "$(_tsg_bash 'grep -rn foo ~/.claude/projects')" \
+    '        if b in SEARCH and not timed:' '        if False:'
+  _tsg_case "(v2) a forma do incidente: ugrep -rn numa ~/.claude-*/projects → VETO" 2 "$(_tsg_bash 'nice -n 19 ugrep -rn foo ~/.claude-x/projects/ 2>/dev/null | head')"
+  _tsg_case "(v3) rg sem caminho depois de cd na pasta → VETO" 2 "$(_tsg_bash 'cd ~/.claude/projects && rg foo')"
+  _tsg_case "(v4) glob sobre todos os transcritos, mesmo sem -r → VETO" 2 "$(_tsg_bash 'grep -l foo ~/.claude/projects/*/*.jsonl')"
+  _tsg_case "(v5) dentro de \$(…) → VETO" 2 "$(_tsg_bash 'n=$(grep -rl foo "$HOME/.claude/projects" | wc -l)')"
+  _tsg_case "(v6) bash -c sem timeout → VETO" 2 "$(_tsg_bash "bash -c 'grep -r foo ~/.claude/projects'")"
+  _tsg_case "(v7) caminho por atribuição literal → VETO" 2 "$(_tsg_bash 'P=~/.claude/projects; grep -r foo "$P"')"
+  _tsg_case "(v8) find -exec grep sobre a pasta → VETO" 2 "$(_tsg_bash "find ~/.claude/projects -name '*.jsonl' -exec grep -l foo {} +")"
+  _tsg_case "(v9) heredoc lido por shell → VETO" 2 "$(_tsg_bash $'bash <<EOF\ngrep -r foo ~/.claude/projects\nEOF')"
+  _tsg_case "(v10) subpasta de sessão (subagents) → VETO" 2 "$(_tsg_bash 'grep -r foo ~/.claude/projects/-p/sid/subagents')"
+  _tsg_mut "(g1) ferramenta Grep na pasta de transcritos → VETO" 2 "$(_tsg_grep "${d}/home/.claude/projects")" \
+    '        if classify(p, {}, CWD0) in ("dir", "glob", "parent"):' '        if False:'
+  # passada isolada do #1896 (B2): a pasta ACIMA de projects (~/.claude, a HOME) atravessa os mesmos transcritos
+  _tsg_mut "(v11) ugrep -rn na pasta-pai ~/.claude → VETO" 2 "$(_tsg_bash 'ugrep -rn foo ~/.claude')" \
+    '        return "parent" if is_parent(p) else None' '        return None'
+  _tsg_case "(v12) grep -r na HOME → VETO" 2 "$(_tsg_bash 'grep -r foo ~')"
+  _tsg_case "(v15) rg --hidden na HOME → VETO" 2 "$(_tsg_bash 'rg --hidden foo ~')"
+  _tsg_mut "(v13) timeout 0 desliga o teto → VETO" 2 "$(_tsg_bash 'timeout 0 grep -rn foo ~/.claude/projects')" \
+    '                timed = False                        # `timeout 0` DESLIGA o teto' '                pass'
+  _tsg_case "(v14) rgrep → VETO" 2 "$(_tsg_bash 'rgrep foo ~/.claude/projects')"
+  # modo degradado: PATH sem python3 (só bash, tr, grep e cat) fecha pela forma
+  local nb; nb="$(mktemp -d)"
+  for x in bash tr cat; do ln -s "$(command -v "${x}")" "${nb}/${x}"; done; ln -s "$(command -v grep 2>/dev/null || echo /usr/bin/grep)" "${nb}/grep"
+  [ -x /usr/bin/grep ] && ln -sf /usr/bin/grep "${nb}/grep"
+  _tsg_mut "(n1) sem python3: grep -r sobre a pasta fecha pela forma → VETO" 2 "$(_tsg_bash 'grep -r foo ~/.claude/projects')" \
+    "if grep -qE '(^|[^[:alnum:]_-])(grep|egrep" "if false && grep -qE '(^|[^[:alnum:]_-])(grep|egrep" "${nb}"
+  _tsg_case "(n2) sem python3: com timeout → passa" 0 "$(_tsg_bash 'timeout 30 grep -r foo ~/.claude/projects')" "${nb}"
+  # ── cala (o mutante é a versão ingênua que vetava o caso honesto) ──
+  _tsg_mut "(p1) com timeout -k e nice → passa" 0 "$(_tsg_bash 'timeout -k 5 30 nice -n 19 grep -rn foo ~/.claude/projects')" \
+    '            timed = True; i += 1' '            i += 1'
+  _tsg_case "(p2) timeout depois do nice → passa" 0 "$(_tsg_bash 'nice -n 19 timeout 30 rg foo ~/.claude/projects')"
+  _tsg_case "(p3) timeout em volta do bash -c → passa" 0 "$(_tsg_bash "timeout 30 bash -c 'grep -r foo ~/.claude/projects'")"
+  _tsg_mut "(p4) o transcrito único da sessão → passa" 0 "$(_tsg_bash 'rg -n foo ~/.claude/projects/-p/abc.jsonl')" \
+    '    if os.path.isfile(p) or p.endswith(".jsonl"):' '    if False:'
+  _tsg_case "(p5) transcrito único que ainda não existe (.jsonl sem glob) → passa" 0 "$(_tsg_bash 'grep -n foo ~/.claude/projects/-p/new.jsonl')"
+  _tsg_case "(p6) caminho fora de projects → passa" 0 "$(_tsg_bash 'grep -rn foo docs/ .claude/hooks')"
+  _tsg_mut "(p7) o PADRÃO contém o caminho → passa" 0 "$(_tsg_bash 'grep -rn "$HOME/.claude/projects" docs/')" \
+    '    targets = pos if has_pat_opt else pos[1:]' '    targets = pos'
+  _tsg_case "(p8) mensagem de commit que cita a forma → passa" 0 "$(_tsg_bash 'git commit -m "nunca rode grep -r x ~/.claude/projects"')"
+  _tsg_mut "(p9) corpo de heredoc com aspas lido por cat → passa" 0 "$(_tsg_bash $'cat > /tmp/x.md <<\'EOF\'\ngrep -r foo ~/.claude/projects\nEOF')" \
+    '                if is_code:' '                if True:'
+  _tsg_case "(p10) rg --files só lista nomes → passa" 0 "$(_tsg_bash 'rg --files ~/.claude/projects')"
+  _tsg_case "(p11) grep sem -r numa pasta (só dá erro) → passa" 0 "$(_tsg_bash 'grep foo ~/.claude/projects')"
+  _tsg_case "(p12) Grep num transcrito único → passa" 0 "$(_tsg_grep "${d}/home/.claude/projects/-p/abc.jsonl")"
+  _tsg_case "(p13) Grep fora de projects → passa" 0 "$(_tsg_grep "${d}/w/docs")"
+  # passada isolada do #1896 (B1): a auto memory mora em projects/<proj>/memory e não é transcrito
+  _tsg_mut "(p14) Grep e grep -r na pasta memory → passa" 0 "$(_tsg_grep "${d}/home/.claude/projects/-p/memory")" \
+    '        return None                                  # a auto memory (.md pequenos) não é transcrito' '        pass'
+  _tsg_case "(p15) grep -rn na pasta memory pelo Bash → passa" 0 "$(_tsg_bash 'grep -rn foo ~/.claude/projects/-p/memory/')"
+  _tsg_case "(p16) rg numa subpasta de ~/.claude fora de projects → passa" 0 "$(_tsg_bash 'rg foo ~/.claude/skills')"
+  # re-revisão do #1896: da HOME, o rg sem --hidden não entra no .claude* (medido); vetá-lo era falso positivo
+  _tsg_mut "(p17) rg na HOME sem --hidden → passa" 0 "$(_tsg_bash 'rg -n TODO ~')" \
+    '        if c == "parent" and b in ("rg", "ag", "ugrep", "ug") and not hidden \' '        if False \'
+  rm -rf "${nb}"
+  # ── o teto da casa: ops/session-transcript.sh by-title mata o grupo no estouro ──
+  local st="${REPO_ROOT}/ops/session-transcript.sh"
+  if [ -f "${st}" ] && command -v timeout >/dev/null 2>&1 && command -v pgrep >/dev/null 2>&1; then
+    local fb mk="tsgneto$$" rc_st=0 err surv
+    fb="$(mktemp -d)"
+    # grep falso: deixa um NETO vivo e demora mais que o teto
+    printf '#!/usr/bin/env bash\nbash -c "exec -a %s sleep 30" &\nsleep 6\n' "${mk}" > "${fb}/grep"; chmod +x "${fb}/grep"
+    err="$(PATH="${fb}:${PATH}" SESSION_TRANSCRIPT_TIMEOUT=1 bash "${st}" by-title alvo --projects "${d}/home/.claude/projects" 2>&1 >/dev/null)" || rc_st=$?
+    surv="$(pgrep -A -c -f "^${mk} " || true)"
+    pkill -A -f "^${mk} " 2>/dev/null || true
+    if [ "${rc_st}" = 2 ] && [ "${surv:-0}" = 0 ] && grep -qF 'estourou o teto' <<< "${err}"; then
+      record_pass "transcript-search-guard: (s1) session-transcript by-title estoura com rc 2 e mata o neto"
+    else
+      record_fail "transcript-search-guard: (s1) session-transcript by-title" "rc=${rc_st} netos vivos=${surv} — ${err}"
+    fi
+    rm -rf "${fb}"
+  else
+    record_skip "transcript-search-guard: (s1) timeout/pgrep ausente → pulado"
+  fi
   rm -rf "${d}"
 }
 
@@ -15800,6 +15957,20 @@ PY
   grep -qiE '^ExecStart=.*token' <<<"${U}" && miss+=" (token no ExecStart)"
   if [ -z "${miss}" ]; then record_pass "stt-service: (w1) show renderiza loopback, sandbox, sem saída de rede, MemoryMax=6G, token por credencial e o diarizador pelos pins"
   else record_fail "stt-service: (w1) show" "faltou:${miss}"; fi
+  # CONTROLE POSITIVO (SAC-1002, 2026-12-08): os mutantes rodam a CÓPIA em wops/ (com o ops/stt ao lado por symlink),
+  # num ambiente próprio (sem o STT_FAKE nem o python3 falso do _st_env). A cópia LIMPA roda com EXATAMENTE esse
+  # ambiente e tem de passar pelo MESMO veredito dos mutantes (os quatro padrões presentes), senão um wops/ que
+  # quebra (SELF_DIR, SRC relativo, python3 ausente) faria cada mutante "reprovar" por acidente (refutador, achado 1).
+  cp "${wr}" "${d}/wops/stt-service.sh"
+  local Uc want0 cmiss=""; Uc="$(_st_reset; LC_ALL=C env ONION_STT_SERVICE_TEST=1 \
+    ONION_STT_SERVICE_ROOT="${d}/run/root" ONION_STT_SERVICE_ETC="${d}/run/etc" ONION_STT_SERVICE_UNIT_DIR="${d}/run/units" \
+    ONION_STT_SERVICE_BACKUP_DIR="${d}/run/bk" ONION_STT_SERVICE_LOCK="${d}/run/lock" bash "${d}/wops/stt-service.sh" show 2>&1)" || true
+  for want0 in 'ExecStart=.* --host 127.0.0.1 ' '^DynamicUser=yes$' '^ProtectHome=yes$' '^IPAddressDeny=any$'; do
+    grep -qE -- "${want0}" <<<"${Uc}" || cmiss+=" ${want0}"
+  done
+  # sem o «|| return 0»: o controle vermelho marca ✗ e só os mutantes (w1) deixam de contar; (w2) em diante seguem
+  if _mutant_clean_control "stt-service: (w0) a cópia limpa em wops/, no ambiente dos mutantes, passa o veredito deles" \
+      "$([ -z "${cmiss}" ]; echo $?)" "faltou:${cmiss} · $(printf '%s' "${Uc}" | head -3 | tr '\n' '|')"; then
   local m1
   for m1 in '"RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX" "IPAddressDeny=any" "IPAddressAllow=localhost"|||"RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX"  # ONION_MUTANTE' \
             'SERVER_ARGS=( --host 127.0.0.1 --model-dir|||SERVER_ARGS=( --host 0.0.0.0 --model-dir  # ONION_MUTANTE' \
@@ -15818,6 +15989,7 @@ PY
     done
     if [ -n "${mmiss}" ]; then record_pass "stt-service: (w1) MUT reprova (${m1%%|||*})"; else record_fail "stt-service: (w1) MUT" "sobreviveu: ${m1:0:80}"; fi
   done
+  fi
   # (w2) produção não se redireciona por ambiente · (w3) uso inválido
   local r2; r2="$(env ONION_STT_SERVICE_ROOT=/tmp/x LC_ALL=C bash "${wr}" show 2>&1)"; rc=$?
   # o mutante roda num CHECKOUT git temporário (o wrapper e o ops/stt rastreados e commitados): sem isso a cópia morreria
@@ -16513,15 +16685,257 @@ run_env_exposure_selftests() {
   vout="$(env -u TASK_MANAGER_PROVIDER CLAUDE_PROJECT_DIR="${wt_l}" bash "${REPO_ROOT}/.claude/hooks/task-manager-provider-hook.sh" </dev/null 2>/dev/null)"
   if grep -q 'TASK_MANAGER_PROVIDER=linear declarado' <<< "${vout}" && ! grep -q 'ativo = none' <<< "${vout}"; then record_pass "env-exposure: (v8) hook de sessão em worktree lê o .env do principal, não diz none"
   else record_fail "env-exposure: (v8)" "${vout}"; fi
-  # (v9) caminho com aspas, barra e espaço: o JSON do hook segue válido e a dica de source sai citada
+  # (v9) caminho com aspas, barra e espaço: o JSON do hook segue válido e o caminho sai citado na dica do env-check.sh
+  #      (até SAC-1190 a dica era de source; hoje é `env-check.sh --env <caminho>`, que lê o arquivo como dado)
   local wt_q="${d}/a b\"c\\d" wt_q2="${d}/wq" hint_q
   git init -q -b main "${wt_q}" && git -C "${wt_q}" -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -q --allow-empty -m b && git -C "${wt_q}" worktree add -q -b q "${wt_q2}"
   printf 'TASK_MANAGER_PROVIDER=linear\n' > "${wt_q}/.env"
-  hint_q="source $(printf '%q' "${wt_q}/.env");"
+  # o ramo COM executável é o que cita o caminho (desde a 2ª passada do SAC-1190 o ramo sem executável manda o --env-only, sem arquivo)
+  mkdir -p "${wt_q2}/.claude/utils/task-manager/adapters" && : > "${wt_q2}/.claude/utils/task-manager/adapters/linear.py"
+  hint_q="env-check.sh --env $(printf '%q' "${wt_q}/.env") --"
   vout="$(env -u TASK_MANAGER_PROVIDER CLAUDE_PROJECT_DIR="${wt_q2}" bash "${REPO_ROOT}/.claude/hooks/task-manager-provider-hook.sh" </dev/null 2>/dev/null)"
   if jq -e . <<< "${vout}" >/dev/null 2>&1 && grep -qF -- "${hint_q}" <<< "$(jq -r '.hookSpecificOutput.additionalContext' <<< "${vout}")"; then
-    record_pass "env-exposure: (v9) caminho com aspas e espaço ⇒ JSON válido e source citado"
+    record_pass "env-exposure: (v9) caminho com aspas e espaço ⇒ JSON válido e caminho citado na dica do env-check.sh"
   else record_fail "env-exposure: (v9)" "${vout}"; fi
+  # (s) SAC-1190: os três emissores que um agente obedece na hora (aviso do SessionStart, veto da guarda do .env e
+  #     `env-check.sh --set-provider`) NUNCA recomendam o source do .env (ele EXECUTA o arquivo) e apontam o caminho
+  #     que lê como dado (tm.sh / env-check.sh). Em 13/12 um agente seguiu o aviso e fez o source. MUTANTE por emissor:
+  #     devolver a recomendação antiga tem de morder.
+  _envadv_has_source_advice() { grep -qE 'set -a|(^|[^[:alnum:]_])source +[^ ;]*\.env|(^|[ ;(])\. +[^ ;]*\.env' <<< "$1"; }
+  _envadv_points_data_path() { grep -q 'tm\.sh' <<< "$1" && grep -q 'env-check\.sh' <<< "$1"; }
+  _envadv_run_hook() { env -u TASK_MANAGER_PROVIDER CLAUDE_PROJECT_DIR="$2" bash "$1" </dev/null 2>/dev/null | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null || true; }
+  # o provider vai no AMBIENTE do veto: sem ele a guarda resolveria o .env do checkout (o real, na máquina do maestro)
+  _envadv_run_guard() { printf '%s' '{"tool_name":"Bash","tool_input":{"command":"cat .env"}}' | TASK_MANAGER_PROVIDER="${2:-linear}" bash "$1" 2>&1 >/dev/null || true; }
+  _envadv_run_setprov() { cp "$3" "$2/.env" || return 0; bash "$1" --env "$2/.env" --set-provider "${4:-linear}" 2>&1 || true; }
+  local sa_d="${d}/sadv" sa_x="${d}/sadvx" sa_m="${d}/sadv-mut/.claude" sa_o sa_ok=1 sa_k sa_f sa_run sa_pat sa_old
+  mkdir -p "${sa_d}" "${sa_x}/.claude/utils/task-manager/adapters" "${sa_m}/hooks" "${sa_m}/utils/task-manager/adapters"
+  : > "${sa_m}/utils/task-manager/adapters/linear.py"   # o mutante do --set-provider linear cai no ramo COM executável
+  printf 'TASK_MANAGER_PROVIDER=linear\n' > "${sa_d}/seed"; cp "${sa_d}/seed" "${sa_d}/.env"; cp "${sa_d}/seed" "${sa_x}/.env"
+  : > "${sa_x}/.claude/utils/task-manager/adapters/linear.py"   # o provider COM executável: só aí o tm.sh lê o .env sozinho
+  for sa_k in hook hookexe guard setprov; do
+    case "${sa_k}" in
+      hook)    sa_o="$(_envadv_run_hook "${REPO_ROOT}/.claude/hooks/task-manager-provider-hook.sh" "${sa_d}")" ;;
+      hookexe) sa_o="$(_envadv_run_hook "${REPO_ROOT}/.claude/hooks/task-manager-provider-hook.sh" "${sa_x}")" ;;
+      guard)   sa_o="$(_envadv_run_guard "${REPO_ROOT}/.claude/hooks/pretooluse-env-guard.sh")" ;;
+      setprov) sa_o="$(_envadv_run_setprov "${h}" "${sa_d}" "${sa_d}/seed")" ;;
+    esac
+    if [ -z "${sa_o}" ]; then sa_ok=0; record_fail "env-exposure: (s) ${sa_k}" "o emissor não disse nada (o caso não mediu)"
+    elif _envadv_has_source_advice "${sa_o}"; then sa_ok=0; record_fail "env-exposure: (s) ${sa_k} recomenda source do .env" "${sa_o:0:220}"
+    elif ! _envadv_points_data_path "${sa_o}"; then sa_ok=0; record_fail "env-exposure: (s) ${sa_k} não aponta tm.sh e env-check.sh" "${sa_o:0:220}"
+    # o aviso não promete o que o tm.sh não faz: sem executável do provider, diz que falta e aponta o ambiente
+    elif [ "${sa_k}" = hook ] && { grep -q 'como dado sozinho' <<< "${sa_o}" || ! grep -q 'nao tem executavel' <<< "${sa_o}"; }; then
+      sa_ok=0; record_fail "env-exposure: (s) hook sem executável promete o tm.sh" "${sa_o:0:220}"
+    elif [ "${sa_k}" = hookexe ] && ! grep -q 'como dado sozinho' <<< "${sa_o}"; then
+      sa_ok=0; record_fail "env-exposure: (s) hookexe com executável não aponta o tm.sh" "${sa_o:0:220}"
+    fi
+  done
+  [ "${sa_ok}" = 1 ] && record_pass "env-exposure: (s) SessionStart (com e sem executável do provider), veto do .env e --set-provider não recomendam source e apontam o caminho certo"
+  # (s-MUT) cada emissor com a recomendação antiga de volta: o detector do caso tem de reprovar os três
+  for sa_k in hook hookexe guard setprov; do
+    case "${sa_k}" in
+      hook|hookexe) sa_f="${sa_m}/hooks/task-manager-provider-hook.sh"; cp "${REPO_ROOT}/.claude/hooks/task-manager-provider-hook.sh" "${sa_f}"
+               sa_pat='Nunca carregue o .env por source: isso executa o arquivo'; sa_old='carregue (set -a; source ${ENV_HINT}; set +a)' ;;
+      guard)   sa_f="${sa_m}/hooks/pretooluse-env-guard.sh"; cp "${REPO_ROOT}/.claude/hooks/pretooluse-env-guard.sh" "${sa_f}"
+               sa_pat='Nunca carregue o .env por source: isso executa o arquivo.'; sa_old="ou carregue no ambiente com 'set -a; source .env; set +a'." ;;
+      setprov) sa_f="${sa_m}/utils/task-manager/env-check.sh"; cp "${h}" "${sa_f}"
+               sa_pat='não o carregue por source (isso executa o arquivo)'; sa_old='Carregue na sessão: set -a; source ${ENV_FILE}; set +a' ;;
+    esac
+    SA_PAT="${sa_pat}" SA_OLD="${sa_old}" python3 -I -c 'import os,sys;p=sys.argv[1];s=open(p,encoding="utf-8").read();a=os.environ["SA_PAT"];n=s.count(a);open(p,"w",encoding="utf-8").write(s.replace(a,os.environ["SA_OLD"]));sys.exit(0 if n>=1 else 3)' "${sa_f}" \
+      || { record_fail "env-exposure: (s-MUT) ${sa_k}" "o mutante não casou a frase nova (o emissor mudou: atualize o caso)"; continue; }
+    case "${sa_k}" in
+      hook)    sa_o="$(_envadv_run_hook "${sa_f}" "${sa_d}")" ;;
+      hookexe) sa_o="$(_envadv_run_hook "${sa_f}" "${sa_x}")" ;;
+      guard)   sa_o="$(_envadv_run_guard "${sa_f}")" ;;
+      setprov) sa_o="$(_envadv_run_setprov "${sa_f}" "${sa_d}" "${sa_d}/seed")" ;;
+    esac
+    if _envadv_has_source_advice "${sa_o}"; then record_pass "env-exposure: (s-MUT) ${sa_k}: a recomendação de source de volta MORDE"
+    else record_fail "env-exposure: (s-MUT) ${sa_k}" "o mutante passou: ${sa_o:0:200}"; fi
+  done
+  # (s2) SAC-1190, refutador: com `none` e com valor inválido o tm.sh sai com rc 2 («modo offline» / «inválido»), e o
+  #      aviso de credencial (direnv, pass) seria falso; o valor cru fora da lista nunca é ecoado (pode ter `$(...)`).
+  #      O veto e o --set-provider seguem a régua de dois ramos do hook: com executável apontam o tm.sh; sem, dizem que
+  #      falta. Três mutantes: o hook sem o `case`, e o veto e o --set-provider com a checagem de executável trocada por `true`.
+  _envadv_judge() {  # $1 = caso, $2 = saída do emissor; rc 0 = conselho honesto
+    case "$1" in
+      none)       grep -q 'modo offline' <<< "$2" && ! grep -qE 'direnv|executavel' <<< "$2" ;;
+      inv|invh)   grep -q 'invalido' <<< "$2" && grep -q 'setup-integration' <<< "$2" && ! grep -qE 'direnv|\$\(|ENVADVPWN' <<< "$2" ;;
+      guardjira)  grep -q 'não tem executável para jira' <<< "$2" && ! grep -q 'como dado sozinho' <<< "$2" ;;
+      guardlin)   grep -q 'como dado sozinho' <<< "$2" && ! grep -q 'não tem executável' <<< "$2" ;;
+      setjira)    grep -q 'não tem executável para jira' <<< "$2" && ! grep -q 'leem o' <<< "$2" ;;
+      setlin)     grep -q 'leem o' <<< "$2" && ! grep -q 'não tem executável' <<< "$2" ;;
+      *)          return 1 ;;   # caso com nome errado no laço nunca conta como honesto
+    esac
+  }
+  _envadv_emit2() {  # $1 = caso, $2 = hook, $3 = guarda, $4 = env-check
+    case "$1" in
+      none|inv|invh) _envadv_run_hook "$2" "${sb_d}/$1" ;;
+      guardjira) _envadv_run_guard "$3" jira ;;
+      guardlin)  _envadv_run_guard "$3" linear ;;
+      setjira)   _envadv_run_setprov "$4" "${sb_d}" "${sa_d}/seed" jira ;;
+      setlin)    _envadv_run_setprov "$4" "${sb_d}" "${sa_d}/seed" linear ;;
+    esac
+  }
+  local sb_d="${d}/sadv2" sb_ok=1
+  mkdir -p "${sb_d}/none" "${sb_d}/inv" "${sb_d}/invh/.claude/utils/task-manager"
+  printf 'TASK_MANAGER_PROVIDER=none\n' > "${sb_d}/none/.env"
+  printf 'TASK_MANAGER_PROVIDER=x$(touch %s/ENVADVPWN)\n' "${sb_d}" | tee "${sb_d}/inv/.env" > "${sb_d}/invh/.env"
+  cp "${h}" "${sb_d}/invh/.claude/utils/task-manager/env-check.sh"   # o hook com o helper (o parser único) e sem ele (awk)
+  # árvore-fixture com SÓ o linear executável: o veredito do jira não depende de o repo real ganhar um adapters/jira.py
+  local sc_r="${d}/sadv3/repo"
+  mkdir -p "${sc_r}/.claude/hooks" "${sc_r}/.claude/utils/task-manager/adapters"
+  cp "${REPO_ROOT}/.claude/hooks/pretooluse-env-guard.sh" "${sc_r}/.claude/hooks/"; cp "${h}" "${sc_r}/.claude/utils/task-manager/env-check.sh"
+  : > "${sc_r}/.claude/utils/task-manager/adapters/linear.py"
+  for sa_k in none inv invh guardjira guardlin setjira setlin; do
+    sa_o="$(_envadv_emit2 "${sa_k}" "${REPO_ROOT}/.claude/hooks/task-manager-provider-hook.sh" "${sc_r}/.claude/hooks/pretooluse-env-guard.sh" "${sc_r}/.claude/utils/task-manager/env-check.sh")"
+    if [ -z "${sa_o}" ] || ! _envadv_judge "${sa_k}" "${sa_o}"; then sb_ok=0; record_fail "env-exposure: (s2) ${sa_k} dá conselho falso" "${sa_o:0:220}"; fi
+  done
+  [ -e "${sb_d}/ENVADVPWN" ] && { sb_ok=0; record_fail "env-exposure: (s2) o valor inválido foi EXECUTADO" "${sb_d}/ENVADVPWN existe"; }
+  [ "${sb_ok}" = 1 ] && record_pass "env-exposure: (s2) none ⇒ modo offline, inválido ⇒ setup-integration sem ecoar o valor; veto e --set-provider só prometem o tm.sh a quem tem executável"
+  for sa_k in hookcase hookinv guardlist setlist; do
+    case "${sa_k}" in
+      hookcase)  sa_f="${sa_m}/hooks/task-manager-provider-hook.sh"; cp "${REPO_ROOT}/.claude/hooks/task-manager-provider-hook.sh" "${sa_f}"
+                 sa_pat='(?s)    case "\$\{pf\}" in\n      none\).*?\n    esac\n'; sa_old='' ;;
+      hookinv)   sa_f="${sa_m}/hooks/task-manager-provider-hook.sh"; cp "${REPO_ROOT}/.claude/hooks/task-manager-provider-hook.sh" "${sa_f}"   # só o ramo do inválido volta a dar conselho de credencial
+                 sa_pat='emit "Onion: TASK_MANAGER_PROVIDER no \.env tem valor invalido[^\n]*"'; sa_old='emit "Onion: TASK_MANAGER_PROVIDER declarado no .env: entregue as credenciais por direnv ou pass"' ;;
+      guardlist) sa_f="${sa_m}/hooks/pretooluse-env-guard.sh"; cp "${REPO_ROOT}/.claude/hooks/pretooluse-env-guard.sh" "${sa_f}"
+                 sa_pat='if \[ -f "\$\{_envadv_tm\}/adapters/\$\{_envadv_p\}\.py" \] \|\| \[ -f "\$\{_envadv_tm\}/adapters/\$\{_envadv_p\}\.sh" \]; then'; sa_old='if true; then' ;;
+      setlist)   sa_f="${sa_m}/utils/task-manager/env-check.sh"; cp "${h}" "${sa_f}"
+                 sa_pat='elif \[ -f "\$\{_envadv_adp\}\.py" \] \|\| \[ -f "\$\{_envadv_adp\}\.sh" \]; then'; sa_old='elif true; then' ;;
+    esac
+    SA_PAT="${sa_pat}" SA_OLD="${sa_old}" python3 -I -c 'import os,re,sys;p=sys.argv[1];s=open(p,encoding="utf-8").read();t,n=re.subn(os.environ["SA_PAT"],lambda m:os.environ["SA_OLD"],s,count=1);open(p,"w",encoding="utf-8").write(t);sys.exit(0 if n==1 else 3)' "${sa_f}" \
+      || { record_fail "env-exposure: (s2-MUT) ${sa_k}" "o mutante não casou (o emissor mudou: atualize o caso)"; continue; }
+    case "${sa_k}" in
+      hookcase)  sa_o="$(_envadv_emit2 none "${sa_f}" - -)$(_envadv_emit2 inv "${sa_f}" - -)"; sa_run=none ;;
+      hookinv)   sa_o="$(_envadv_emit2 inv "${sa_f}" - -)"; sa_run=inv ;;
+      guardlist) sa_o="$(_envadv_emit2 guardjira - "${sa_f}" -)"; sa_run=guardjira ;;
+      setlist)   sa_o="$(_envadv_emit2 setjira - - "${sa_f}")"; sa_run=setjira ;;
+    esac
+    if [ -n "${sa_o}" ] && ! _envadv_judge "${sa_run}" "${sa_o}"; then record_pass "env-exposure: (s2-MUT) ${sa_k}: o conselho falso de volta MORDE"
+    else record_fail "env-exposure: (s2-MUT) ${sa_k}" "o mutante passou: ${sa_o:0:200}"; fi
+  done
+  # (s3) SAC-1190, pre-pr: o veto resolve o provider SEM ambiente, pelo .env lido como dado (na raiz e numa worktree
+  #      sem .env, que usa o do checkout principal); o ramo «não resolvido» (vazio, inválido) manda ao setup-integration
+  #      sem executar nem ecoar o valor; `none` diz modo offline no veto e no --set-provider. Tudo em fixture (git init).
+  _envadv_guard_noenv() { printf '%s' '{"tool_name":"Bash","tool_input":{"command":"cat .env"}}' | env -u TASK_MANAGER_PROVIDER bash "$1" 2>&1 >/dev/null || true; }
+  local sc_w="${d}/sadv3/wt" sc_ok=1 sc_g="${sc_r}/.claude/hooks/pretooluse-env-guard.sh"
+  git -C "${sc_r}" init -q -b main && git -C "${sc_r}" add .claude && git -C "${sc_r}" -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -q -m b \
+    && git -C "${sc_r}" worktree add -q -b w "${sc_w}" || record_fail "env-exposure: (s3)" "a fixture git não montou"
+  printf 'TASK_MANAGER_PROVIDER=linear\n' > "${sc_r}/.env"
+  for sa_k in groot gwt gempty ginv gnone setnone; do
+    case "${sa_k}" in
+      groot)  sa_o="$(_envadv_guard_noenv "${sc_g}")" ;;
+      gwt)    sa_o="$(_envadv_guard_noenv "${sc_w}/.claude/hooks/pretooluse-env-guard.sh")" ;;
+      gempty) printf 'OUTRA=1\n' > "${sc_r}/.env"; sa_o="$(_envadv_guard_noenv "${sc_g}")" ;;
+      ginv)   printf 'TASK_MANAGER_PROVIDER=x$(touch %s/ENVADVPWN3)\n' "${d}/sadv3" > "${sc_r}/.env"; sa_o="$(_envadv_guard_noenv "${sc_g}")" ;;
+      gnone)  sa_o="$(_envadv_run_guard "${sc_g}" none)" ;;
+      setnone) sa_o="$(_envadv_run_setprov "${sc_r}/.claude/utils/task-manager/env-check.sh" "${sb_d}" "${sa_d}/seed" none)" ;;
+    esac
+    case "${sa_k}" in
+      groot|gwt)   grep -q 'como dado sozinho' <<< "${sa_o}" ;;
+      gempty|ginv) grep -q 'não está resolvido' <<< "${sa_o}" && grep -q 'setup-integration' <<< "${sa_o}" && ! grep -qE '\$\(|ENVADVPWN|direnv|como dado sozinho' <<< "${sa_o}" ;;
+      gnone|setnone) grep -qi 'modo offline' <<< "${sa_o}" && ! grep -qE 'direnv|executável|como dado sozinho' <<< "${sa_o}" ;;
+    esac || { sc_ok=0; record_fail "env-exposure: (s3) ${sa_k} dá conselho falso" "${sa_o:0:220}"; }
+  done
+  [ -e "${d}/sadv3/ENVADVPWN3" ] && { sc_ok=0; record_fail "env-exposure: (s3) o valor inválido do .env foi EXECUTADO pelo veto" "ENVADVPWN3 existe"; }
+  [ "${sc_ok}" = 1 ] && record_pass "env-exposure: (s3) veto sem ambiente lê o provider do .env (raiz e worktree), não resolvido ⇒ setup-integration, none ⇒ modo offline (veto e --set-provider)"
+  # (s3-MUT) a worktree sem o caminho do checkout principal cai em «não resolvido»; o --set-provider sem o ramo none
+  #          promete o executável que falta: os dois têm de morder
+  printf 'TASK_MANAGER_PROVIDER=linear\n' > "${sc_r}/.env"
+  sa_f="${sc_w}/.claude/hooks/pretooluse-env-guard.sh"
+  if sed -i 's/--git-common-dir 2>/--git-common-dir-envadv-mut 2>/' "${sa_f}" && grep -q 'git-common-dir-envadv-mut' "${sa_f}"; then
+    sa_o="$(_envadv_guard_noenv "${sa_f}")"
+    if [ -n "${sa_o}" ] && ! grep -q 'como dado sozinho' <<< "${sa_o}"; then record_pass "env-exposure: (s3-MUT) gwt: a worktree sem o .env do principal MORDE"
+    else record_fail "env-exposure: (s3-MUT) gwt" "o mutante passou: ${sa_o:0:200}"; fi
+  else record_fail "env-exposure: (s3-MUT) gwt" "o mutante não casou (o veto mudou: atualize o caso)"; fi
+  sa_f="${sa_m}/utils/task-manager/env-check.sh"; cp "${h}" "${sa_f}"
+  if sed -i 's/    if \[ "${p}" = none \]; then/    if false; then/' "${sa_f}" && grep -q '    if false; then' "${sa_f}"; then
+    sa_o="$(_envadv_run_setprov "${sa_f}" "${sb_d}" "${sa_d}/seed" none)"
+    if [ -n "${sa_o}" ] && grep -q 'executável' <<< "${sa_o}"; then record_pass "env-exposure: (s3-MUT) setnone: o --set-provider none sem o ramo offline MORDE"
+    else record_fail "env-exposure: (s3-MUT) setnone" "o mutante passou: ${sa_o:0:200}"; fi
+  else record_fail "env-exposure: (s3-MUT) setnone" "o mutante não casou (o env-check mudou: atualize o caso)"; fi
+  git -C "${sc_r}" worktree remove --force "${sc_w}" 2>/dev/null || true
+  # (s4) SAC-1190, 2ª passada isolada: o adapter em prosa (sem executável: jira, asana, zoho) lê o AMBIENTE, e o --check
+  #      comum cai no .env — com a credencial só no arquivo dava ✅ e rc 0 com o adapter cego. O `--env-only` confere SÓ
+  #      o ambiente do processo (rc 6 na falta), e o conselho dos emissores para quem não tem executável manda usá-lo.
+  #      Tudo sob `env -i` e com credencial de fixture; nenhum .env real é lido.
+  _envadv_envonly() {  # $1 = env-check, $2 = pasta (cwd, com o .env de fixture), resto = argumentos; imprime saída e «rc=N»
+    local envadv_eo_rc=0 envadv_eo_out
+    envadv_eo_out="$(cd "$2" && env -i PATH="${PATH}" ${ENVADV_EXPORT:-} bash "$1" "${@:3}" 2>&1)" || envadv_eo_rc=$?
+    printf '%s\nrc=%s' "${envadv_eo_out}" "${envadv_eo_rc}"
+  }
+  _envadv_advises_env_only() { grep -q 'env-only --check jira' <<< "$1"; }
+  local sd_d="${d}/sadv4" sd_ok=1 sd_o
+  mkdir -p "${sd_d}/hk"
+  printf 'TASK_MANAGER_PROVIDER=jira\nJIRA_HOST=fx.invalid\nJIRA_EMAIL=fx@fx.invalid\nJIRA_API_TOKEN=ENVADV-FX-TOKEN\n' > "${sd_d}/.env"
+  printf 'TASK_MANAGER_PROVIDER=jira\n' > "${sd_d}/hk/.env"
+  for sa_k in fileonly fileonlytest exported plaincheck hookjira setjira guardjira; do
+    case "${sa_k}" in
+      fileonly)     sd_o="$(_envadv_envonly "${h}" "${sd_d}" --env-only --check jira)" ;;
+      fileonlytest) sd_o="$(_envadv_envonly "${h}" "${sd_d}" --env-only --test jira)" ;;
+      exported)     sd_o="$(ENVADV_EXPORT='JIRA_HOST=a JIRA_EMAIL=b JIRA_API_TOKEN=c' _envadv_envonly "${h}" "${sd_d}/hk" --env-only --check jira)" ;;
+      plaincheck)   sd_o="$(_envadv_envonly "${h}" "${sd_d}" --check jira)" ;;
+      hookjira)     sd_o="$(_envadv_run_hook "${REPO_ROOT}/.claude/hooks/task-manager-provider-hook.sh" "${sd_d}/hk")" ;;
+      setjira)      sd_o="$(_envadv_run_setprov "${sc_r}/.claude/utils/task-manager/env-check.sh" "${sb_d}" "${sa_d}/seed" jira)" ;;
+      guardjira)    sd_o="$(_envadv_run_guard "${sc_g}" jira)" ;;
+    esac
+    case "${sa_k}" in
+      fileonly|fileonlytest) grep -q '❌ JIRA_API_TOKEN (ausente do ambiente)' <<< "${sd_o}" && grep -q '^rc=6$' <<< "${sd_o}" && ! grep -q '✅' <<< "${sd_o}" ;;
+      exported)     grep -q '✅ JIRA_API_TOKEN (no ambiente)' <<< "${sd_o}" && grep -q '^rc=0$' <<< "${sd_o}" && ! grep -q '❌' <<< "${sd_o}" ;;
+      plaincheck)   grep -q '✅ JIRA_API_TOKEN' <<< "${sd_o}" && grep -q '^rc=0$' <<< "${sd_o}" ;;   # o --check comum segue lendo o arquivo (é o caminho do tm.sh)
+      hookjira|setjira|guardjira) _envadv_advises_env_only "${sd_o}" ;;
+    esac || { sd_ok=0; record_fail "env-exposure: (s4) ${sa_k}" "${sd_o:0:240}"; }
+  done
+  grep -q 'ENVADV-FX-TOKEN' <<< "$(_envadv_envonly "${h}" "${sd_d}" --env-only --check jira)" && { sd_ok=0; record_fail "env-exposure: (s4) o --env-only ecoou o valor" "ENVADV-FX-TOKEN na saída"; }
+  [ "${sd_ok}" = 1 ] && record_pass "env-exposure: (s4) --env-only: credencial só no arquivo ⇒ ❌ e rc 6 (--check e --test), exportada ⇒ ✅ e rc 0; hook, veto e --set-provider sem executável mandam conferir com ele"
+  # (s4-MUT) três mutantes, cada um com a guarda de «mutação aplicada» (casou uma vez E o texto novo está no arquivo):
+  #   envfall — o --env-only volta a cair no arquivo; hookadv e setadv — o conselho volta ao --check sem o modo
+  for sa_k in envfall hookadv setadv; do
+    case "${sa_k}" in
+      envfall) sa_f="${sa_m}/utils/task-manager/env-check.sh"; cp "${h}" "${sa_f}"
+               sa_pat='[ "${ENV_ONLY}" = 1 ] && return 0; file_value'; sa_old='file_value' ;;
+      hookadv) sa_f="${sa_m}/hooks/task-manager-provider-hook.sh"; cp "${REPO_ROOT}/.claude/hooks/task-manager-provider-hook.sh" "${sa_f}"
+               sa_pat='env-check.sh --env-only --check ${pf} (ou --env-only --test ${pf})'; sa_old='env-check.sh --env ${ENV_HINT} --check|--test' ;;
+      setadv)  sa_f="${sa_m}/utils/task-manager/env-check.sh"; cp "${sc_r}/.claude/utils/task-manager/env-check.sh" "${sa_f}"
+               sa_pat='env-check.sh --env-only --check ${p} (ou --env-only --test ${p})'; sa_old='env-check.sh --env ${ENV_FILE} --check' ;;
+    esac
+    SA_PAT="${sa_pat}" SA_OLD="${sa_old}" python3 -I -c 'import os,sys;p=sys.argv[1];s=open(p,encoding="utf-8").read();a=os.environ["SA_PAT"];n=s.count(a);t=s.replace(a,os.environ["SA_OLD"]);open(p,"w",encoding="utf-8").write(t);sys.exit(0 if n==1 and t!=s else 3)' "${sa_f}" \
+      || { record_fail "env-exposure: (s4-MUT) ${sa_k}" "o mutante não casou (o emissor mudou: atualize o caso)"; continue; }
+    grep -qF -- "${sa_pat}" "${sa_f}" && { record_fail "env-exposure: (s4-MUT) ${sa_k}" "a mutação não foi aplicada (o trecho novo segue no arquivo)"; continue; }
+    case "${sa_k}" in
+      envfall) sd_o="$(_envadv_envonly "${sa_f}" "${sd_d}" --env-only --check jira)"
+               if grep -q '^rc=0$' <<< "${sd_o}" && grep -q '✅ JIRA_API_TOKEN' <<< "${sd_o}"; then record_pass "env-exposure: (s4-MUT) envfall: o --env-only que cai no arquivo dá ✅ com o adapter cego, e o caso MORDE"
+               else record_fail "env-exposure: (s4-MUT) envfall" "o mutante não mudou o veredito: ${sd_o:0:200}"; fi ;;
+      hookadv|setadv)
+               if [ "${sa_k}" = hookadv ]; then sd_o="$(_envadv_run_hook "${sa_f}" "${sd_d}/hk")"; else sd_o="$(_envadv_run_setprov "${sa_f}" "${sb_d}" "${sa_d}/seed" jira)"; fi
+               if [ -n "${sd_o}" ] && ! _envadv_advises_env_only "${sd_o}"; then record_pass "env-exposure: (s4-MUT) ${sa_k}: o conselho de volta ao --check sem o modo MORDE"
+               else record_fail "env-exposure: (s4-MUT) ${sa_k}" "o mutante passou: ${sd_o:0:200}"; fi ;;
+    esac
+  done
+  # (s5) SAC-1190, pre-pr: o --env-only recusa os modos que leriam o arquivo (rc 2), resolve o provider só do ambiente
+  #      (o .env com provider não conta: rc 6) e o --test só-arquivo para ANTES da rede (um curl falso no PATH marca se
+  #      foi chamado; a contraprova exportada prova que o falso funciona). Mutante: o `case` de modos afrouxado.
+  _envadv_refuses() {  # $1 = env-check; rc 0 se as cinco combinações saem com rc 2
+    local envadv_rf_a envadv_rf_rc
+    for envadv_rf_a in --provider "--get JIRA_HOST" --lint "--set-provider jira" "--env ${sd_d}/.env --check jira"; do
+      envadv_rf_rc=0; (cd "${sd_d}/hk" && env -i PATH="${PATH}" bash "$1" --env-only ${envadv_rf_a} >/dev/null 2>&1) || envadv_rf_rc=$?
+      [ "${envadv_rf_rc}" = 2 ] || return 1
+    done
+  }
+  local se_ok=1 se_bin="${sd_d}/fakebin"
+  mkdir -p "${se_bin}"; printf '#!/bin/sh\n: > "%s/CURL-CALLED"\necho 000\n' "${sd_d}" > "${se_bin}/curl"; chmod +x "${se_bin}/curl"
+  _envadv_refuses "${h}" || { se_ok=0; record_fail "env-exposure: (s5) refuses" "--env-only aceitou um modo que lê o arquivo"; }
+  sd_o="$(_envadv_envonly "${h}" "${sd_d}" --env-only --check)"
+  { grep -q 'ausente do AMBIENTE' <<< "${sd_o}" && grep -q '^rc=6$' <<< "${sd_o}"; } || { se_ok=0; record_fail "env-exposure: (s5) provider do arquivo" "${sd_o:0:200}"; }
+  rm -f "${sd_d}/CURL-CALLED"; sd_o="$(PATH="${se_bin}:${PATH}" _envadv_envonly "${h}" "${sd_d}" --env-only --test jira)"
+  [ -e "${sd_d}/CURL-CALLED" ] && { se_ok=0; record_fail "env-exposure: (s5) --test só-arquivo chamou a rede" "${sd_o:0:200}"; }
+  sd_o="$(PATH="${se_bin}:${PATH}" ENVADV_EXPORT='JIRA_HOST=a JIRA_EMAIL=b JIRA_API_TOKEN=c' _envadv_envonly "${h}" "${sd_d}/hk" --env-only --test jira)"
+  [ -e "${sd_d}/CURL-CALLED" ] || { se_ok=0; record_fail "env-exposure: (s5) contraprova: o curl falso não foi chamado com a credencial exportada" "${sd_o:0:200}"; }
+  [ "${se_ok}" = 1 ] && record_pass "env-exposure: (s5) --env-only recusa --provider/--get/--lint/--set-provider/--env (rc 2), provider só do arquivo ⇒ rc 6, --test só-arquivo não chama a rede"
+  sa_f="${sa_m}/utils/task-manager/env-check.sh"; cp "${h}" "${sa_f}"
+  if sed -i 's/  case "${MODE}" in check|test) ;; \*) die "--env-only vale/  case "${MODE}" in *) ;; esac; case x in y) die "--env-only vale/' "${sa_f}" && ! grep -q 'in check|test) ;;' "${sa_f}"; then
+    if ! _envadv_refuses "${sa_f}"; then record_pass "env-exposure: (s5-MUT) o --env-only que aceita qualquer modo MORDE"
+    else record_fail "env-exposure: (s5-MUT)" "o mutante passou"; fi
+  else record_fail "env-exposure: (s5-MUT)" "o mutante não casou (o env-check mudou: atualize o caso)"; fi
   rm -f "${wt_m}/.env"
   vrc=0; vout="$(cd "${wt_l}" && env -u TASK_MANAGER_PROVIDER bash "${h}" --provider 2>/dev/null)" || vrc=$?
   if [ "${vrc}" -eq 0 ] && [ "${vout}" = ausente ]; then record_pass "env-exposure: (v3) worktree sem .env e principal sem .env ⇒ ausente, rc 0"
@@ -16556,6 +16970,58 @@ run_env_exposure_selftests() {
   grep -qE 'Bash\((cat|grep|head|tail|less)[^)]*\.env' "${REPO_ROOT}/.claude/settings.json" && hits="${hits} .claude/settings.json"
   if [ -z "${hits}" ]; then record_pass "env-exposure: (e) nenhum comando/agente/skill/plugin manda ler o .env com Read ou libera cat .env"
   else record_fail "env-exposure: (e) o padrão voltou" "$(printf '%s' "${hits}" | tr '\n' ' ' | cut -c1-200)"; fi
+  # (e2) SAC-1190: nenhum comando/agente/skill/KB recomenda carregar o .env por source (`set -a; source .env`,
+  #      `. ./.env`): o caminho é o tm.sh / env-check.sh, que leem como dado. Fora da varredura até a cura do
+  #      helper: `.claude/utils/` (o zoho-token.sh lê do ambiente; SAC-1195). MUTANTE: a frase antiga num .md
+  #      de fixture tem de ser achada pelo MESMO padrão. O imperativo «carregue o .env» sem dizer como também conta
+  #      (o agente obediente o resolve com source: achado no pre-pr em pr.md e pr-update.md); «nunca carregue» não.
+  local envadv_src_re='set -a[;)]? *(source|\.) |(^|[^[:alnum:]_.])source +[^ ;`)]*\.env([^.[:alnum:]]|$)|(^|[ ;(`])\. +\.?/?\.env([^.[:alnum:]]|$)|(^|[.;:,>*-] *)[Cc]arregue (o )?`?\.env' envadv_hits envadv_fx
+  # A varredura só vale se RODOU: fora de um repo git o `ls-files` falha e a lista vazia passava como ✓ (refutador do
+  # SAC-1190). Exige rc 0 e lista não vazia; senão rc 9 = «varredura não rodou».
+  _envadv_scan_e2() {  # $1 = raiz; imprime os arquivos que casam; rc 9 se a varredura não rodou
+    local envadv_list envadv_rc=0
+    envadv_list="$(cd "$1" 2>/dev/null && git ls-files -- '.claude/commands' '.claude/agents' '.claude/skills' 'docs/knowledge-base' 'docs/meta-specs' '.claude/rules' 'CLAUDE.md' 2>/dev/null)" || envadv_rc=$?
+    { [ "${envadv_rc}" -eq 0 ] && [ -n "${envadv_list}" ]; } || return 9
+    printf '%s\n' "${envadv_list}" | grep '\.md$' | (cd "$1" && xargs -r grep -lE "${envadv_src_re}" 2>/dev/null) || true
+  }
+  local envadv_scan_rc=0
+  envadv_hits="$(_envadv_scan_e2 "${REPO_ROOT}")" || envadv_scan_rc=$?
+  if [ "${envadv_scan_rc}" -ne 0 ]; then record_fail "env-exposure: (e2) varredura não rodou" "git ls-files em ${REPO_ROOT} falhou ou listou nada (rc ${envadv_scan_rc})"
+  elif [ -z "${envadv_hits}" ]; then record_pass "env-exposure: (e2) nenhum comando/agente/skill/KB recomenda carregar o .env por source"
+  else record_fail "env-exposure: (e2) recomendação de source do .env voltou" "$(printf '%s' "${envadv_hits}" | tr '\n' ' ' | cut -c1-200)"; fi
+  # (e2-MUT-norepo) a mesma varredura numa pasta FORA de git tem de dizer «não rodou», nunca ✓ vazio
+  envadv_fx="$(mktemp -d)"; envadv_scan_rc=0
+  _envadv_scan_e2 "${envadv_fx}" >/dev/null || envadv_scan_rc=$?
+  if [ "${envadv_scan_rc}" -eq 9 ]; then record_pass "env-exposure: (e2-MUT-norepo) fora de um repo git a varredura reprova como «não rodou»"
+  else record_fail "env-exposure: (e2-MUT-norepo)" "fora de git a varredura passou (rc ${envadv_scan_rc}): o ✓ vazio voltou"; fi
+  # MUTANTE de verdade: a varredura sem a exigência de rc 0 e lista cheia (`|| return 9` trocado por `|| true`, a forma antiga) tem de ser pega
+  # pela mesma sonda: fora de git ela devolve rc 0 vazio, e a sonda (que exige rc 9) a reprova
+  eval "$(declare -f _envadv_scan_e2 | sed -e '1s/_envadv_scan_e2/_envadv_scan_e2_mut/' -e 's/|| return 9/|| true/')"
+  envadv_scan_rc=0; _envadv_scan_e2_mut "${envadv_fx}" >/dev/null || envadv_scan_rc=$?
+  if [ "$(declare -f _envadv_scan_e2_mut | grep -c 'return 9')" = 0 ] && [ "${envadv_scan_rc}" -ne 9 ]; then
+    record_pass "env-exposure: (e2-MUT-rc) a varredura sem a exigência de rc 0 passa vazia fora de git, e a sonda a MORDE"
+  else record_fail "env-exposure: (e2-MUT-rc)" "o mutante não removeu a exigência ou ainda diz rc 9 (rc ${envadv_scan_rc})"; fi
+  unset -f _envadv_scan_e2_mut
+  # (e2-POS) controle positivo pelo caminho de produção: a MESMA varredura num repo-fixture acha a recomendação plantada
+  #          dentro do escopo e ignora a que está fora dele (um escopo renomeado ou um grep quebrado dariam ✓ vazio)
+  mkdir -p "${envadv_fx}/.claude/commands" "${envadv_fx}/docs/onion"
+  printf '%s\n' 'carregue na sessão: `set -a; source .env; set +a`' | tee "${envadv_fx}/.claude/commands/x.md" > "${envadv_fx}/docs/onion/y.md"
+  git -C "${envadv_fx}" init -q -b main && git -C "${envadv_fx}" add .
+  envadv_scan_rc=0; envadv_hits="$(_envadv_scan_e2 "${envadv_fx}")" || envadv_scan_rc=$?
+  if [ "${envadv_scan_rc}" -eq 0 ] && [ "${envadv_hits}" = ".claude/commands/x.md" ]; then
+    record_pass "env-exposure: (e2-POS) a varredura acha a recomendação plantada no escopo e ignora a de fora"
+  else record_fail "env-exposure: (e2-POS)" "rc ${envadv_scan_rc}, achou: $(printf '%s' "${envadv_hits}" | tr '\n' ' ')"; fi
+  rm -rf "${envadv_fx}"
+  envadv_fx="$(mktemp -d)"
+  printf '%s\n' 'Depois, carregue na sessão: `set -a; source .env; set +a`' > "${envadv_fx}/a.md"
+  printf '%s\n' 'rode `. ./.env` antes' > "${envadv_fx}/b.md"
+  printf '%s\n' 'o source do `.env` e o `cat .env` andam; nunca carregue o .env por source' > "${envadv_fx}/c.md"
+  printf '%s\n' 'Antes de operar com a task, carregue o `.env` e leia o provider.' > "${envadv_fx}/d.md"
+  if grep -qE "${envadv_src_re}" "${envadv_fx}/a.md" && grep -qE "${envadv_src_re}" "${envadv_fx}/b.md" && grep -qE "${envadv_src_re}" "${envadv_fx}/d.md" \
+     && ! grep -qE "${envadv_src_re}" "${envadv_fx}/c.md"; then
+    record_pass "env-exposure: (e2-MUT) a frase antiga MORDE (set -a; source, . ./.env e «carregue o .env») e a prosa que só nomeia o source passa"
+  else record_fail "env-exposure: (e2-MUT)" "o padrão não separa recomendação de menção"; fi
+  rm -rf "${envadv_fx}"
   # (g) helper — achados do Elenxo: ambiente antes do arquivo, --get só para NÃO-segredo, provider inválido não ecoa
   local e2; e2="$(mktemp -d)"
   printf 'export TASK_MANAGER_PROVIDER=SENTINELA-PROV\nZOHO_CLIENT_SECRET=SENTINELA-SEC\nCLICKUP_DEFAULT_LIST_ID=901\nJIRA_HOST=https://bob:SENTINELA-URL@acme.atlassian.net\n' > "${e2}/.env"
@@ -17357,6 +17823,48 @@ PYM
   elif _sgm="$(_sig_run "${_sgmut}" sig-mut)"; grep -q 'lib ausente' <<< "${_sgm}"; then record_fail "pr-finalize: (sig-MUT) setup" "o mutante morreu na lib, antes do sinal: $(tail -1 <<< "${_sgm}")"
   elif grep -q 'MORREU por sinal' <<< "${_sgm}"; then record_fail "pr-finalize: (sig-MUT)" "sem o trap de TERM ainda disse que morreu — (sig) não mede o trap"
   else record_pass "pr-finalize: (sig-MUT) sem o trap de TERM a rodada morre calada — (sig) é load-bearing"; fi
+  # (sk) O ATALHO DO PRÉ-VOO SÓ VALE COM CARIMBO VERDE (SAC-1073, 2026-12-10). No #1873 a variável pulou o pré-voo em
+  #   todo fechamento e o CI achou um defeito por passada (9 passadas). Sandbox com o preflight-run.sh e a lib REAIS (o
+  #   --stamped lê o cache do sandbox, e nos dois casos a árvore do motor é verde). (sk-a) código DEPOIS do verde → rc 2,
+  #   «atalho RECUSADO» nomeando o arquivo de código, e o marcador do pre-push NÃO sai (achado do test-planner: sem cache
+  #   o caso passava pelo «nenhum verde», sem medir o código posterior). (sk-b) o PR só mexe em projeção, e a árvore base é verde → passa e diz que pulou com carimbo.
+  #   MUTANTE: sem o `exit 2` da recusa, (sk-a) passa.
+  _sk_run() {  # $1=motor $2=nome $3=code|proj → "rc<TAB>marcador?"
+    local _s="${d}/$2" _r=0 _mk
+    _sbmk "${_s}" || { printf 'NOSB\t\n'; return; }
+    ( cd "${_s}/w" && mkdir -p ops/testing && cp "${REPO_ROOT}/ops/testing/preflight-run.sh" ops/testing/ \
+      && cp "${REPO_ROOT}/.claude/validation/onion-regen-lib.sh" .claude/validation/ \
+      && git add -A && git -c core.hooksPath=/dev/null commit -qm "motor do pré-voo" --no-verify \
+      && printf '%s 0 x\n' "$(git rev-parse 'HEAD^{tree}')" > "$(git rev-parse --absolute-git-dir)/onion-preflight-ok" \
+      && if [ "$3" = proj ]; then echo regen >> docs/backlog.md; else echo v1 > a.txt; fi \
+      && printf -- '---\nreviewed_diff_sha256: pendente\nverdict: APPROVED\n---\n' > "${R}" && git add -A ) >/dev/null 2>&1
+    _rh "${_s}/w"
+    (cd "${_s}/w" && ONION_FINALIZE_CHECKPOINT=1 ONION_FINALIZE_SKIP_PREFLIGHT=1 bash "$1" -m t1 > "${_s}/out" 2>&1) || _r=$?
+    _mk="$(git -C "${_s}/w" rev-parse --absolute-git-dir)/onion-prefinalize-ok"
+    printf '%s\t%s\n' "${_r}" "$([ -f "${_mk}" ] && echo sim || echo nao)"
+  }
+  local _skr _skm
+  IFS=$'\t' read -r _skr _skm < <(_sk_run "${pf}" sk-a code)
+  if [ "${_skr}" = 2 ] && [ "${_skm}" = nao ] && grep -q 'atalho RECUSADO' "${d}/sk-a/out" && grep -q 'há código depois do último pré-voo verde.*a\.txt' "${d}/sk-a/out"; then
+    record_pass "pr-finalize: (sk-a) ONION_FINALIZE_SKIP_PREFLIGHT=1 com código depois do último pré-voo verde → rc 2, recusa com a cura e sem o marcador do pre-push"
+  else record_fail "pr-finalize: (sk-a) atalho sem carimbo" "rc=${_skr} marcador=${_skm}: $(grep -E 'RECUSADO|carimbo|parou' "${d}/sk-a/out" 2>/dev/null | tail -2 | tr '\n' ' ')"; fi
+  IFS=$'\t' read -r _skr _skm < <(_sk_run "${pf}" sk-b proj)
+  if [ "${_skr}" = 0 ] && [ "${_skm}" = sim ] && grep -q 'PULADO por ONION_FINALIZE_SKIP_PREFLIGHT=1 com carimbo verde' "${d}/sk-b/out"; then
+    record_pass "pr-finalize: (sk-b) atalho com carimbo verde (depois do verde só projeção e resíduo) → passa e diz que pulou com carimbo"
+  else record_fail "pr-finalize: (sk-b) atalho com carimbo" "rc=${_skr} marcador=${_skm}: $(tail -3 "${d}/sk-b/out" 2>/dev/null | tr '\n' ' ')"; fi
+  local _skmut; _skmut="$(_pf_mut_path sk)"
+  python3 - "${pf}" "${_skmut}" <<'PYM'
+import sys; s=open(sys.argv[1]).read()
+a='rode de novo sem a variável (o pré-voo roda e grava o carimbo)" >&2\n      exit 2'
+open(sys.argv[2],'w').write(s.replace(a,a[:-len('exit 2')]+':',1) if a in s else s)
+PYM
+  if cmp -s "${pf}" "${_skmut}"; then record_fail "pr-finalize: (sk-MUT) setup" "a mutação não foi aplicada (âncora mudou?)"
+  else
+    IFS=$'\t' read -r _skr _skm < <(_sk_run "${_skmut}" sk-mut code)
+    if [ "${_skr}" = 0 ] && grep -q 'atalho RECUSADO' "${d}/sk-mut/out"; then record_pass "pr-finalize: (sk-MUT) sem o exit 2 o atalho sem carimbo passa — (sk-a) é load-bearing"
+    else record_fail "pr-finalize: (sk-MUT)" "o mutante não passou: rc=${_skr}: $(tail -1 "${d}/sk-mut/out" 2>/dev/null)"; fi
+  fi
+  unset -f _sk_run
   unset -f _sig_run _pf_mut_path
   # ── SAC-67 (2026-10-08) → F4 DAS PORTAS (2026-10-10): até a F4, conflito SÓ em plugins/ era projeção e o
   # --rebase o remontava das fontes. O `plugins/` saiu do core e deixou de ser projeção: um conflito ali é
@@ -17593,6 +18101,286 @@ PYM
 # Defeito datado: membro com `local_path: n/a` (clone cujo nome leva o do cliente, num core PÚBLICO) dava
 # ILEGÍVEL no registry-pins.sh, NÃO-MEDIDO na REGRA 92 e destino irresolvível no co-deliver. A cura é o
 # mapa local fora da árvore + um resolvedor só. Ids, caminhos e repos desta família são INVENTADOS.
+# ── CATRACA DO CONTROLE POSITIVO DE MUTANTE (SAC-1002, 2026-12-08) ────────────────────────────────────────────
+# Achado do company-brain (SAC-994): o mutante gravado em tmp morria por ImportError, não pela guarda, e a catraca
+# era vácua. A sonda deste card (cada mutação da bancada trocada por `cat` do motor, no MESMO arranjo, rodada
+# contra a bancada normal) mediu as famílias daqui. Esta catraca trava o que a sonda mediu: escopo (família
+# `run_X_selftests`, ou helper de topo `_x()`, pelo nome) que grava um motor numa CÓPIA — `sed`/`perl -p` que
+# redireciona para arquivo (literal ou variável) ou edita no lugar (`-i`), quando o destino é .sh/.py/.awk/.js/.pl
+# OU a linha leva marca de mutante (ONION_MUTANTE, mut*, MUT) — tem de declarar controle positivo:
+# `_prove_mutation`, `ops/mutate-and-restore.sh` (linha de base no lugar), `_mutant_clean_control` ou a linha
+# `# controle-positivo: <razão>`; senão, estar na linha de base, que só encolhe (entrada que ganhou controle ou
+# sumiu é ✗: tire-a). Extração (`sed -n`) não é mutante; o corpo de heredoc (fixture, python) é pulado, e um
+# `}` ou `f() {` dentro dele não mexe no escopo. TETO DECLARADO (refutador do SAC-1002): o leitor é por texto e
+# por linha; não vê mutante escrito por python/awk/printf, nem `sed` partido por `\` em várias linhas, nem `| tee`,
+# nem alvo em variável sem extensão nem marca; e acusa por engano escrita de DADO num caminho `${mut*}` (a linha
+# de base diz «não é mutante» nesses casos);
+# a declaração é conferida pela presença, não pelo arranjo (a sonda é a prova; a catraca é a trava contra a
+# família nova sem controle).
+_mpc_scan() {  # $1 = arquivo de bancada → escopos com mutante em cópia SEM controle positivo, um por linha
+  python3 - "$1" <<'PYMPC'
+import re, sys
+L = open(sys.argv[1], encoding="utf-8", errors="replace").read().split("\n")
+FN = re.compile(r"^(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{")
+# abertura de heredoc: <<TAG / <<'TAG' / <<-TAG seguida de fim de linha ou pontuação de shell (não <<< nem texto)
+HD = re.compile(r"(?<![<\w])<<-?(?!<)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1(?=\s*(?:$|[|;&)>]|\d?>))")
+WR = re.compile(r"(?:\bsed\b(?!\s+-n\b)|\bperl\s+-\S*p).*?(?:>\s*\"?(?:\$\{?\w|[\w./-])|\s-i\b|\s-i\S|\s-\w*i\w*\s)")
+MOT = re.compile(r'(?:>\s*|\s)"?[^"\s]+\.(?:sh|py|awk|js|mjs|pl)"?(?:\s|$)')
+MARK = re.compile(r"(?i)onion_mutante|mutant|\bmut\w*|_mut\b")
+DEVNULL = re.compile(r"\d?>\s*/dev/null")
+CTL = re.compile(r"\b(?:_prove_mutation|_mutant_clean_control)\b|mutate-and-restore\.sh")
+DECL = re.compile(r"^\s*#\s*controle-positivo:\s*\S.{4,}")
+FAM = re.compile(r"^run_[a-z0-9_]+_selftests\(\) \{")
+ENDS = {}
+for i, l in enumerate(L):
+    ENDS.setdefault(l.strip(), []).append(i)
+cur = None; out = []; st = {}; hd = None
+for i, ln in enumerate(L):
+    if hd is not None:
+        if ln.strip() == hd: hd = None
+        continue
+    m = FN.match(ln)
+    if m:
+        n = m.group(1); r = re.match(r"run_([a-z0-9_]+)_selftests$", n); cur = r.group(1) if r else n
+        if cur not in st: st[cur] = [0, 0]; out.append(cur)
+        continue
+    if cur is not None:
+        if DECL.match(ln): st[cur][1] = 1
+        elif not ln.lstrip().startswith("#"):
+            s = DEVNULL.sub("", ln.strip())
+            if CTL.search(s): st[cur][1] = 1
+            if WR.search(s) and (MOT.search(s) or MARK.search(s)): st[cur][0] += 1
+    h = None if ln.lstrip().startswith("#") else HD.search(ln)
+    # abertura dentro de aspas (`"x <<EOF;"`, `$'cat <<EOF`) não é heredoc; nem trecho que cruze o cabeçalho de
+    # uma família (o fim achado seria de outro heredoc) — refutador do SAC-1002, 2ª passada
+    if h and (ln[:h.start()].count('"') % 2 == 0) and (ln[:h.start()].count("'") % 2 == 0):
+        j = next((j for j in ENDS.get(h.group(2), []) if j > i), None)
+        if j is not None and not any(FAM.match(L[k]) for k in range(i + 1, j)): hd = h.group(2)
+for f in out:
+    if st[f][0] and not st[f][1]: print(f)
+PYMPC
+}
+_mpc_ratchet() {  # $1 = escopos achados (um por linha) · $2 = linha de base → «ok», «extra <lista> » ou «stale <lista> »
+  local want extra stale
+  want="$(grep -v '^#' "$2" | cut -f1 | grep -v '^$' | sort -u || true)"
+  extra="$(comm -23 <(printf '%s\n' "$1" | grep -v '^$' | sort -u || true) <(printf '%s\n' "${want}") | grep -v '^$' | tr '\n' ' ' || true)"
+  stale="$(comm -13 <(printf '%s\n' "$1" | grep -v '^$' | sort -u || true) <(printf '%s\n' "${want}") | grep -v '^$' | tr '\n' ' ' || true)"
+  if [ -n "${extra}" ]; then echo "extra ${extra}"; elif [ -n "${stale}" ]; then echo "stale ${stale}"; else echo ok; fi
+}
+_mpc_sig() { printf '%s\n' '# onion-mutant-positive-control-ledger v1'; }  # a assinatura da linha de base (1ª linha)
+_mpc_sig_re() { printf '^%s v[^ ]+$\n' "$(_mpc_sig | sed 's/ v[^ ]*$//')"; }  # o PREFIXO, com qualquer versão (v2, v2.0, v2-rc1), simétrico ao sed (13ª passada)
+_mpc_growth() {  # $1 = repo · $2 = ledger que a família da HEAD lê → «ok», «born», «grew <lista> », «unsigned», «misplaced <caminho>» ou «unmeasured <causa>»
+  # Compara com o PONTO DE PARTIDA do ramo (merge-base HEAD origin/main), não com a ponta da main: o CI faz checkout do
+  # head do PR, e a main que encolheu a linha de base depois do ramo sair dela não é crescimento deste ramo (refutador
+  # isolado do SAC-1002, achado 1).
+  # A IDENTIDADE da catraca é o CONTEÚDO, nunca um NOME: as passadas 8, 9 e 10 reprovaram pela mesma classe (o nome do
+  # ledger escapava pelo rename, depois pela cópia, e o nome da FAMÍLIA escapava pelo sed). O ledger se reconhece pela
+  # assinatura na 1ª linha (_mpc_sig), e o merge-base é lido inteiro atrás dela:
+  # (0) o ledger da HEAD fora de .claude/validation/ → «misplaced <caminho>» (✗, 12ª passada): o (2) só lê o merge-base
+  #     ali, então mover o ledger para outra pasta (.claude/data/) é pego no próprio PR, mas a partir do seguinte todo
+  #     PR sairia «born» e a catraca pararia de medir em silêncio. O ledger da catraca mora em .claude/validation/.
+  # (1) o ledger da HEAD sem a assinatura → «unsigned» (✗): tirar o cabeçalho não desliga a catraca.
+  # (2) todo arquivo versionado em .claude/validation/ no merge-base cuja 1ª linha é a assinatura, em QUALQUER versão
+  #     (_mpc_sig_re: subir v1 → v2 no mesmo PR que registra um escopo não faz a catraca «nascer», 11ª passada), entra
+  #     na UNIÃO das entradas antigas, seja qual for o nome dele ou o da família que o lia. Fora de .claude/validation/
+  #     não conta: uma cópia ou snapshot do ledger em docs/ engordaria a união e esconderia o crescimento. Nenhum → «born» (a catraca nasce neste PR; o (a) julga o
+  #     conteúdo — medido, nunca skip: em STRICT o skip reprovava o PR que a cria, 7ª passada). Entrada da HEAD fora da
+  #     união → «grew»; o resto → «ok».
+  #     Só a 1ª ocorrência de cada arquivo vale, a da linha 1: a assinatura repetida no meio de um ledger é linha
+  #     comum (comentário), e não zera nem reabre o contexto.
+  # (3) sem origin/main ou sem merge-base (clone raso), ou a leitura do merge-base com erro → «unmeasured <causa>»
+  #     (skip, que em STRICT reprova). O `git grep` com blob ilegível sai rc 0 e só reclama no stderr (medido em
+  #     2026-12-10): por isso o stderr vem junto e qualquer linha que não seja do formato da saída é erro.
+  # Teto declarado: apagar a assinatura E a catraca no mesmo PR é sabotagem deliberada, e quem a pega é a guarda de
+  # inventário das famílias (a família some da bancada), não esta. Teto declarado também: CRLF ou BOM na 1ª linha não casa a
+  # assinatura. Na HEAD isso sai «unsigned» (✗, falha fechada); no merge-base daria «born», mas só se a main já
+  # estivesse vermelha por esse mesmo «unsigned».
+  local sig mb out rc=0 bad signed grew rel
+  rel="$(realpath -m --relative-to="$1" "$2" 2>/dev/null)" || rel=""
+  case "${rel}" in .claude/validation/?*) ;; *) echo "misplaced ${rel:-$2}"; return 0 ;; esac
+  sig="$(_mpc_sig)"  # na HEAD, a assinatura ATUAL exata
+  [ "$(head -n 1 "$2" 2>/dev/null || true)" = "${sig}" ] || { echo unsigned; return 0; }
+  mb="$(git -C "$1" merge-base HEAD origin/main 2>/dev/null)" || { echo "unmeasured sem origin/main ou sem merge-base com ela (clone raso)"; return 0; }
+  out="$(git -C "$1" grep -h -n -a -E -A 1000000 -e "$(_mpc_sig_re)" "${mb}" -- .claude/validation/ 2>&1)" || rc=$?
+  bad="$(grep -vE '^([0-9]+[:-]|--$|$)' <<<"${out}" | head -1 || true)"
+  if [ "${rc}" -gt 1 ] || [ -n "${bad}" ]; then echo "unmeasured a leitura do merge-base ${mb:0:12} falhou (rc=${rc}): ${bad}"; return 0; fi
+  # saída do -h -n -A: «N:linha» casou, «N-linha» é contexto, «--» separa arquivos; só vale o arquivo que casa na
+  # linha 1, e um casamento depois dela, no mesmo arquivo, é conteúdo (não zera o contexto)
+  signed="$(awk '/^--$/ { k = 0; next }
+    match($0, /^[0-9]+[:-]/) { n = substr($0, 1, RLENGTH - 1) + 0; t = substr($0, RLENGTH + 1)
+      if (substr($0, RLENGTH, 1) == ":" && n == 1) { k = 1; print "\001SIGNED"; next }
+      if (k) print t }' <<<"${out}")"
+  grep -q $'^\001SIGNED$' <<<"${signed}" || { echo born; return 0; }
+  grew="$(comm -23 <(grep -v '^#' "$2" | cut -f1 | grep -v '^$' | sort -u || true) \
+                   <(grep -v $'^\001SIGNED$' <<<"${signed}" | grep -v '^#' | cut -f1 | grep -v '^$' | sort -u || true) | tr '\n' ' ' || true)"
+  if [ -z "${grew}" ]; then echo ok; else echo "grew ${grew}"; fi
+}
+run_mutant_positive_control_selftests() {
+  # selftest-covers: .claude/validation/lint-selftest.sh .claude/validation/mutant-positive-control-ledger.txt
+  # controle-positivo: o caso (b-e) roda o leitor intacto nas mesmas fixtures em que o mutante (f) tem de mudar o veredito
+  local base="${SCRIPT_DIR}/mutant-positive-control-ledger.txt" self="${SCRIPT_DIR}/lint-selftest.sh" d got
+  if ! command -v python3 >/dev/null 2>&1; then record_skip "mutant-positive-control: python3 ausente → skip (não-SUT)"; return; fi
+  if [ ! -f "${base}" ]; then record_fail "mutant-positive-control: linha de base" "arquivo ausente: ${base}"; return; fi
+  d="$(mktemp -d)"
+  # (b)/(c)/(d)/(e) o leitor em fixtures: a família sem controle acusa; com controle, não (o controle positivo da
+  # própria catraca: sem ele, um leitor que acusa TUDO passaria no caso (b))
+  _mpc_fx() {  # $1 = nome · $2 = corpo da família
+    printf 'run_%s_selftests() {\n%s\n}\n' "$1" "$2"
+  }
+  { _mpc_fx sem_ctl '  sed '"'"'s/a/b/'"'"' "${sut}" > "${tmp}/m.sh"'
+    _mpc_fx com_ctl '  sed '"'"'s/a/b/'"'"' "${sut}" > "${tmp}/m.sh"
+  _mutant_clean_control "x" 0'
+    _mpc_fx com_decl '  # controle-positivo: o caso (a) roda a cópia limpa no mesmo dir
+  sed '"'"'s/a/b/'"'"' "${sut}" > "${tmp}/m.py"'
+    _mpc_fx decl_vazia '  # controle-positivo:
+  sed '"'"'s/a/b/'"'"' "${sut}" > "${tmp}/m.py"'
+    _mpc_fx inplace '  cp "${sut}" "${tmp}/m.sh"; sed -i '"'"'s/a/b/'"'"' "${tmp}/m.sh"'
+    _mpc_fx extrai '  sed -n '"'"'/^a/,/^b/p'"'"' "${sut}" > "${tmp}/pred.sh"'
+    _mpc_fx nada '  echo ok > "${tmp}/m.sh"'
+    # as formas que o 1º leitor não via (refutador do SAC-1002, achados 2 e 3)
+    _mpc_fx alvo_var '  sed '"'"'s/a/b/'"'"' "${sut}" > "${mut}"'
+    _mpc_fx perl_mut '  perl -pe '"'"'s/a/b/'"'"' "${sut}" > "${tmp}/m.sh"'
+    _mpc_fx dado_txt '  sed '"'"'s/a/b/'"'"' "${fx}" > "${tmp}/dados.txt"'
+    printf '_ajudante_mut() {\n  sed "s/a/b/" "$1" > "$2/m.py"\n}\n'
+    printf 'run_heredoc_selftests() {\n  cat > "${t}/x" <<EOF\n}\nf() {\nEOF\n  sed "s/a/b/" "${sut}" > "${t}/m.sh"\n}\n'
+    # heredoc FALSO (dentro de aspas) não engole a família seguinte
+    printf 'run_aspas_selftests() {\n  x="run <<EOF;"\n}\nrun_depois_selftests() {\n  sed "s/a/b/" "${sut}" > "${t}/m.sh"\n}\nEOF\n'
+  } > "${d}/fx.sh"
+  local want_fx="sem_ctl decl_vazia inplace alvo_var perl_mut _ajudante_mut heredoc depois "
+  if ! got="$(_mpc_scan "${d}/fx.sh")"; then
+    record_fail "mutant-positive-control: (b-e) leitor em fixtures" "o leitor (_mpc_scan) falhou (rc≠0): veredito não medido"
+  elif got="$(printf '%s\n' "${got}" | grep -v '^$' | tr '\n' ' ' || true)"; [ "${got}" = "${want_fx}" ]; then
+    record_pass "mutant-positive-control: (b-e) o leitor acusa sem controle, sed -i, declaração vazia, alvo em variável, perl, helper de topo e família com heredoc; poupa controle, declaração, extração e dado"
+  else record_fail "mutant-positive-control: (b-e) leitor em fixtures" "esperado '${want_fx}', veio '${got}'"; fi
+  # (f) mutante do leitor: sem o reconhecimento do controle, o com_ctl passa a acusar (o caso b-e discrimina)
+  sed 's/^CTL = re.compile(.*/CTL = re.compile(r"ONION_MUTANTE_NUNCA_CASA")/' "${self}" > "${d}/self-mut.sh"
+  if ! cmp -s "${self}" "${d}/self-mut.sh" \
+     && [ "$(bash -c 'source <(sed -n "/^_mpc_scan() {/,/^}/p" "$1"); _mpc_scan "$2"' _ "${d}/self-mut.sh" "${d}/fx.sh" | tr '\n' ' ')" = "sem_ctl com_ctl decl_vazia inplace alvo_var perl_mut _ajudante_mut heredoc depois " ]; then
+    record_pass "mutant-positive-control: (f) mutante do leitor (sem reconhecer o controle) muda o veredito do caso (b-e)"
+  else record_fail "mutant-positive-control: (f) mutante do leitor" "o mutante não aplicou ou não mudou o veredito"; fi
+  # (g) o helper do controle positivo: verde registra ✓ e devolve 0; vermelho registra ✗ e devolve 1 (o chamador não
+  # conta os mutantes). Num subshell, para o ✗ de propósito não entrar na soma da bancada.
+  local g0 g1
+  g0="$( (PASS=0; FAIL=0; _mutant_clean_control "x" 0 >/dev/null; echo "$? ${PASS} ${FAIL}") )"
+  g1="$( (PASS=0; FAIL=0; _mutant_clean_control "x" 3 "d" >/dev/null; echo "$? ${PASS} ${FAIL}") )"
+  if [ "${g0}" = "0 1 0" ] && [ "${g1}" = "1 0 1" ]; then
+    record_pass "mutant-positive-control: (g) _mutant_clean_control: cópia limpa verde → ✓ rc 0; vermelha → ✗ rc 1"
+  else record_fail "mutant-positive-control: (g) _mutant_clean_control" "verde='${g0}' (0 1 0) vermelha='${g1}' (1 0 1)"; fi
+  # (h) o comparador da catraca em fixtures: entrada a mais vira stale, a menos vira extra, comentário e linha em
+  # branco da linha de base não contam (refutador do pre-pr: só o caminho verde era provado)
+  printf '# c\n\nalfa\tx\nbeta\tx\n' > "${d}/bl.txt"
+  local h_ok h_extra h_stale
+  h_ok="$(_mpc_ratchet "$(printf 'alfa\nbeta\n')" "${d}/bl.txt")"
+  h_extra="$(_mpc_ratchet "$(printf 'alfa\nbeta\ngama\n')" "${d}/bl.txt")"
+  h_stale="$(_mpc_ratchet "$(printf 'alfa\n')" "${d}/bl.txt")"
+  if [ "${h_ok}" = "ok" ] && [ "${h_extra}" = "extra gama " ] && [ "${h_stale}" = "stale beta " ]; then
+    record_pass "mutant-positive-control: (h) comparador: igual → ok; escopo a mais → extra; entrada defasada → stale; comentário e branco não contam"
+  else record_fail "mutant-positive-control: (h) comparador" "ok='${h_ok}' extra='${h_extra}' stale='${h_stale}'"; fi
+  # (a) a bancada viva contra a linha de base, nos DOIS sentidos
+  local verdict
+  if got="$(_mpc_scan "${self}")"; then got="$(printf '%s\n' "${got}" | sort)"; verdict="$(_mpc_ratchet "${got}" "${base}")"
+  else verdict="leitor_falhou"; fi
+  case "${verdict}" in
+    leitor_falhou) record_fail "mutant-positive-control: (a) o leitor (_mpc_scan) falhou na bancada viva" "rc≠0: a catraca não mediu nada (não é família nova)" ;;
+    extra\ *) record_fail "mutant-positive-control: (a) família nova com mutante em cópia SEM controle positivo" "${verdict#extra }— rode a cópia limpa no arranjo do mutante (_mutant_clean_control) ou declare '# controle-positivo: <razão>' na família" ;;
+    stale\ *) record_fail "mutant-positive-control: (a) linha de base defasada (a catraca só encolhe)" "${verdict#stale }— ganhou controle ou sumiu: tire da ${base##*/}" ;;
+    *) record_pass "mutant-positive-control: (a) bancada viva = linha de base ($(printf '%s\n' "${got}" | grep -c . || true) escopos, cada um com a evidência da sonda do SAC-1002)" ;;
+  esac
+  # (i) SÓ ENCOLHE contra o ponto de partida do ramo (merge-base HEAD origin/main): entrada nova na linha de base (que
+  # o leitor também acha) passaria no (a); aqui ela vira ✗. Primeiro o comparador em fixture git, um caso por veredito
+  # e um por ramo de «unmeasured» (trocar qualquer ramo por «ok» deixa a fixture vermelha): sem origin/main →
+  # unmeasured; família ausente no merge-base → born; ledger sem assinatura no merge-base → born; só a main encolheu
+  # depois do ramo sair dela → ok (o falso «CRESCEU» do achado 1); cresceu → grew; rename do ledger + cresce → grew (8ª
+  # passada); cópia + cresce → grew (9ª); rename da FAMÍLIA + cresce → grew (10ª); ledger da HEAD sem assinatura →
+  # unsigned; bump v1 → v2 + cresce → grew (11ª passada: o merge-base casa o PREFIXO, não a versão); cópia assinada em
+  # docs/ com uma entrada a mais no merge-base → ignorada (grew); bump v1 → v2.0 + cresce → grew (12ª: o sed tira
+  # « v[^ ]*», não só dígitos); ledger da HEAD movido para .claude/data/ → misplaced (12ª); ledger marcado -diff no .gitattributes + cresce →
+  # grew (pre-pr: o -I do git grep pulava o ledger que o atributo marca binário, e saía «born»; por isso -a); blob do merge-base ilegível → unmeasured. O notas.md cita a assinatura FORA da linha 1 seguida de «gama»:
+  # só a linha 1 identifica um ledger, senão a citação engordaria a união e esconderia o crescimento.
+  local gr="${d}/gr" bn="${base##*/}" om i_rc sig i_none i_born i_bare i_main i_grow i_ren i_cp i_fam i_uns i_bump i_bump20 i_mis i_doc i_attr i_bad blob sig_v2 sig_v20
+  local gc=(-c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false)
+  local V="${gr}/.claude/validation"
+  sig="$(_mpc_sig)"; sig_v2="${sig% v*} v2"; sig_v20="${sig% v*} v2.0-rc.1"  # sig_v2 com outro nome: o _mpc_growth sombreia «sig» (escopo dinâmico)
+  _mpc_lfx() {  # $1 = arquivo · $2 = assinado (1) ou não (0) · demais = entradas
+    local f="$1" s="$2"; shift 2
+    { [ "${s}" = 1 ] && printf '%s\n' "${sig}"; printf '# c\n'; printf '%s\tx\n' "$@"; } > "${f}"
+  }
+  _mpc_gco() { git -C "${gr}" -c core.hooksPath=/dev/null checkout "$@"; }
+  if git init -q "${gr}" 2>/dev/null && mkdir -p "${V}" \
+     && git -C "${gr}" "${gc[@]}" commit -q --allow-empty -m vazio \
+     && _mpc_lfx "${V}/${bn}" 1 alfa beta && i_none="$(_mpc_growth "${gr}" "${V}/${bn}")" \
+     && git -C "${gr}" update-ref refs/remotes/origin/main HEAD \
+     && i_born="$(_mpc_growth "${gr}" "${V}/${bn}")" \
+     && _mpc_lfx "${V}/${bn}" 0 alfa beta \
+     && printf 'run_mutant_positive_control_selftests() {\n  local base="${SCRIPT_DIR}/%s"\n}\n' "${bn}" > "${V}/lint-selftest.sh" \
+     && git -C "${gr}" add -A && git -C "${gr}" "${gc[@]}" commit -qm sem-assinatura \
+     && git -C "${gr}" update-ref refs/remotes/origin/main HEAD \
+     && _mpc_lfx "${V}/${bn}" 1 alfa beta gama && i_bare="$(_mpc_growth "${gr}" "${V}/${bn}")" \
+     && _mpc_lfx "${V}/${bn}" 1 alfa beta && printf 'nota\n%s\ngama\tx\n' "${sig}" > "${V}/notas.md" \
+     && mkdir -p "${gr}/docs" && _mpc_lfx "${gr}/docs/snapshot-${bn}" 1 alfa beta gama \
+     && git -C "${gr}" add -A && git -C "${gr}" "${gc[@]}" commit -qm base \
+     && git -C "${gr}" update-ref refs/remotes/origin/main HEAD \
+     && _mpc_gco -qb main-encolhe && _mpc_lfx "${V}/${bn}" 1 alfa && git -C "${gr}" "${gc[@]}" commit -qam encolhe \
+     && git -C "${gr}" update-ref refs/remotes/origin/main HEAD && _mpc_gco -q - \
+     && i_main="$(_mpc_growth "${gr}" "${V}/${bn}")" \
+     && printf 'gama\tx\n' >> "${V}/${bn}" && git -C "${gr}" "${gc[@]}" commit -qam cresce \
+     && i_grow="$(_mpc_growth "${gr}" "${V}/${bn}")" \
+     && _mpc_gco -qb renomeia origin/main && git -C "${gr}" mv ".claude/validation/${bn}" ".claude/validation/renomeado-${bn}" \
+     && printf 'gama\tx\n' >> "${V}/renomeado-${bn}" && git -C "${gr}" "${gc[@]}" commit -qam renomeia-e-cresce \
+     && i_ren="$(_mpc_growth "${gr}" "${V}/renomeado-${bn}")" \
+     && _mpc_gco -qb copia origin/main && cp "${V}/${bn}" "${V}/copia-${bn}" && printf 'gama\tx\n' >> "${V}/copia-${bn}" \
+     && git -C "${gr}" add -A && git -C "${gr}" "${gc[@]}" commit -qm copia-e-cresce \
+     && i_cp="$(_mpc_growth "${gr}" "${V}/copia-${bn}")" \
+     && _mpc_gco -qb familia origin/main \
+     && printf 'run_outro_nome_selftests() {\n  local base="${SCRIPT_DIR}/%s"\n}\n' "${bn}" > "${V}/lint-selftest.sh" \
+     && printf 'gama\tx\n' >> "${V}/${bn}" && git -C "${gr}" "${gc[@]}" commit -qam renomeia-familia-e-cresce \
+     && i_fam="$(_mpc_growth "${gr}" "${V}/${bn}")" \
+     && _mpc_gco -qb sem-assinatura origin/main && _mpc_lfx "${V}/${bn}" 0 alfa \
+     && git -C "${gr}" "${gc[@]}" commit -qam tira-a-assinatura \
+     && i_uns="$(_mpc_growth "${gr}" "${V}/${bn}")" \
+     && _mpc_gco -qb bump origin/main && { printf '%s\n' "${sig_v2}"; printf 'alfa\tx\ngama\tx\n'; } > "${V}/${bn}" \
+     && git -C "${gr}" "${gc[@]}" commit -qam sobe-a-versao-e-cresce \
+     && i_bump="$(_mpc_sig() { printf '%s\n' "${sig_v2}"; }; _mpc_growth "${gr}" "${V}/${bn}")" \
+     && _mpc_gco -qb bump20 origin/main && { printf '%s\n' "${sig_v20}"; printf 'alfa\tx\ngama\tx\n'; } > "${V}/${bn}" \
+     && git -C "${gr}" "${gc[@]}" commit -qam sobe-para-v2.0-e-cresce \
+     && i_bump20="$(_mpc_sig() { printf '%s\n' "${sig_v20}"; }; _mpc_growth "${gr}" "${V}/${bn}")" \
+     && om="$(git -C "${gr}" rev-parse origin/main)" && git -C "${gr}" update-ref refs/remotes/origin/main HEAD \
+     && printf 'delta\tx\n' >> "${V}/${bn}" && git -C "${gr}" "${gc[@]}" commit -qam main-em-rc-e-pr-seguinte-cresce \
+     && i_rc="$(_mpc_sig() { printf '%s\n' "${sig_v20}"; }; _mpc_growth "${gr}" "${V}/${bn}")" \
+     && git -C "${gr}" update-ref refs/remotes/origin/main "${om}" \
+     && _mpc_gco -qb muda-de-pasta origin/main && mkdir -p "${gr}/.claude/data" \
+     && git -C "${gr}" mv ".claude/validation/${bn}" ".claude/data/${bn}" && git -C "${gr}" "${gc[@]}" commit -qm muda-de-pasta \
+     && i_mis="$(_mpc_growth "${gr}" "${gr}/.claude/data/${bn}")" \
+     && _mpc_gco -qb doc origin/main && printf 'gama\tx\n' >> "${V}/${bn}" && git -C "${gr}" "${gc[@]}" commit -qam cresce-com-copia-em-docs \
+     && i_doc="$(_mpc_growth "${gr}" "${V}/${bn}")" \
+     && _mpc_gco -qb atributo origin/main && printf '.claude/validation/*.txt -diff\n' > "${gr}/.gitattributes" \
+     && printf 'gama\tx\n' >> "${V}/${bn}" && git -C "${gr}" add -A && git -C "${gr}" "${gc[@]}" commit -qm marca-binario-e-cresce \
+     && i_attr="$(_mpc_growth "${gr}" "${V}/${bn}")" \
+     && _mpc_gco -q main-encolhe && blob="$(git -C "${gr}" rev-parse "origin/main:.claude/validation/${bn}")" \
+     && [ -f "${gr}/.git/objects/${blob:0:2}/${blob:2}" ] && rm -f "${gr}/.git/objects/${blob:0:2}/${blob:2}" \
+     && i_bad="$(_mpc_growth "${gr}" "${V}/${bn}")"; then
+    if [ "${i_none%% *}" = "unmeasured" ] && [ "${i_born}" = "born" ] && [ "${i_bare}" = "born" ] && [ "${i_main}" = "ok" ] \
+       && [ "${i_grow}" = "grew gama " ] && [ "${i_ren}" = "grew gama " ] && [ "${i_cp}" = "grew gama " ] \
+       && [ "${i_fam}" = "grew gama " ] && [ "${i_uns}" = "unsigned" ] && [ "${i_bump}" = "grew gama " ] \
+       && [ "${i_bump20}" = "grew gama " ] && [ "${i_rc}" = "grew delta " ] && [ "${i_mis}" = "misplaced .claude/data/${bn}" ] && [ "${i_doc}" = "grew gama " ] && [ "${i_attr}" = "grew gama " ] && [ "${i_bad%% *}" = "unmeasured" ]; then
+      record_pass "mutant-positive-control: (i) comparador pela assinatura em fixture: sem origin/main → unmeasured; família ou assinatura ausente no merge-base → born; só a main encolheu → ok; cresceu, rename do ledger, cópia, rename da família e bump de versão (v2 e v2.0) com crescimento → grew; cópia assinada em docs/ ignorada → grew; ledger marcado -diff no .gitattributes + cresce → grew; HEAD sem assinatura → unsigned; ledger da HEAD fora de .claude/validation/ → misplaced; blob ilegível → unmeasured"
+    else record_fail "mutant-positive-control: (i) comparador em fixture" "none='${i_none}' (unmeasured …) born='${i_born}' bare='${i_bare}' (born) main='${i_main}' (ok) grew='${i_grow}' rename='${i_ren}' copia='${i_cp}' familia='${i_fam}' (grew gama ) uns='${i_uns}' (unsigned) bump='${i_bump}' bump20='${i_bump20}' rc='${i_rc}' (grew delta : main já em v2.0-rc.1, PR seguinte cresce) doc='${i_doc}' (grew gama ) attr='${i_attr}' (grew gama : -diff no .gitattributes) mis='${i_mis}' (misplaced .claude/data/${bn}) bad='${i_bad}' (unmeasured …)"; fi
+  else record_fail "mutant-positive-control: (i) fixture git" "não montou o repo de fixture"; fi
+  unset -f _mpc_lfx _mpc_gco
+  # a bancada viva: sem ledger assinado no merge-base, a catraca nasce neste ramo e é medida (born → ✓: o conteúdo é
+  # julgado pelo (a)); sem assinatura na HEAD → ✗; «unmeasured <causa>» é skip com a causa (em STRICT, FALHA)
+  local growth; growth="$(_mpc_growth "${REPO_ROOT}" "${base}")"
+  case "${growth}" in
+    ok) record_pass "mutant-positive-control: (i) a linha de base não cresceu contra o merge-base com a origin/main" ;;
+    born) record_pass "mutant-positive-control: (i) a catraca nasce neste PR (nenhum ledger assinado no merge-base com a origin/main); o conteúdo é julgado pelo (a)" ;;
+    unsigned) record_fail "mutant-positive-control: (i) a linha de base não tem a assinatura na 1ª linha" "ponha '$(_mpc_sig)' na 1ª linha de ${base##*/}: a catraca se reconhece pelo conteúdo, e sem a assinatura o próximo ramo a veria nascer de novo" ;;
+    misplaced\ *) record_fail "mutant-positive-control: (i) a linha de base está fora de .claude/validation/" "${growth#misplaced } — o ledger da catraca mora em .claude/validation/: o merge-base só é lido ali, e fora dela todo PR seguinte sairia «born» e a catraca pararia de medir. Devolva-o para lá" ;;
+    grew\ *) record_fail "mutant-positive-control: (i) a linha de base CRESCEU contra o merge-base com a origin/main (a catraca só encolhe)" "${growth#grew }— ponha controle positivo no escopo novo em vez de tolerá-lo" ;;
+    *) record_skip "mutant-positive-control: (i) crescimento não medido: ${growth#unmeasured }" ;;
+  esac
+  unset -f _mpc_fx
+  rm -rf "${d}"
+}
 run_member_path_selftests() {
   local helper="${REPO_ROOT}/.claude/utils/co-evolution/member-path.sh"
   if [ ! -f "${helper}" ]; then record_fail "member-path" "resolvedor ausente: ${helper}"; return; fi
@@ -17655,12 +18443,21 @@ run_private_name_selftests() {
   if [ "${_rc}" -eq 0 ]; then record_pass "private-name: polaridades ($(tail -1 <<< "${_out}"))"
   else record_fail "private-name: polaridades" "$(grep '✗' <<< "${_out}" | head -3 | tr '\n' ' ')"; fi
   local tmp; tmp="$(mktemp -d)" || { record_fail "private-name" "mktemp falhou"; return; }
+  # CONTROLE POSITIVO (SAC-1002, 2026-12-08): o motor acha o irmão pelo próprio dir (`${_HERE}/projection-safety.sh`).
+  # Copiado SOZINHO para o tmp, a cópia LIMPA já saía rc 1 (2 casos: a lista declarada e o modo CI), e os dois
+  # mutantes "morriam" por isso, não pelos casos deles: catraca vácua, medida pela sonda do SAC-1002. O irmão vai
+  # junto, e a cópia limpa no mesmo dir tem de passar antes de qualquer mutante contar.
+  cp "${REPO_ROOT}/.claude/validation/projection-safety.sh" "${tmp}/" 2>/dev/null || true
+  cp "${helper}" "${tmp}/clean.sh"; _rc=0; LC_ALL=C bash "${tmp}/clean.sh" --selftest >/dev/null 2>&1 || _rc=$?
+  # vermelho: ✗ e os mutantes não contam (o laço roda vazio); o caso --tsv abaixo segue (refutador, achado 4)
+  local _muts="m1 m2"
+  _mutant_clean_control "private-name: (m0) cópia limpa ao lado do irmão" "${_rc}" || _muts=""
   # mutante 1: NÃO DERIVA (o conjunto da máquina vazio = a guarda por lista que falhou em 2026-11-04)
   sed 's/^derived = {c for c in cands if c.lower() not in fed and len(c) >= 4}$/derived = set()/' "${helper}" > "${tmp}/m1.sh"
   # mutante 2: IMPRIME O TERMO no lugar do hash
   sed 's/acrescenta um nome privado (hash {h8(t)})"/acrescenta um nome privado (hash {t})"/' "${helper}" > "${tmp}/m2.sh"
   local _m _name
-  for _m in m1 m2; do
+  for _m in ${_muts}; do
     case "${_m}" in m1) _name="o mutante que não deriva" ;; m2) _name="o mutante que imprime o termo" ;; esac
     if cmp -s "${helper}" "${tmp}/${_m}.sh"; then record_fail "private-name: ${_name}" "a âncora do mutante não casou (o sed não mudou nada)"; continue; fi
     _rc=0; LC_ALL=C bash "${tmp}/${_m}.sh" --selftest >/dev/null 2>&1 || _rc=$?
@@ -24323,7 +25120,7 @@ run_empty_result_guard_selftests() {
   # Projeto HERMÉTICO para o create: desde 2026-10-07 o aviso confere o resíduo commitado na branch,
   # e rodar no checkout vivo faria (j) depender de a branch corrente ter resíduo.
   local _pj; _pj="$(mktemp -d)"; git -C "${_pj}" init -q
-  git -C "${_pj}" -c user.name=t -c user.email=t@t commit -q --allow-empty -m i
+  git -C "${_pj}" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -q --allow-empty -m i
   git -C "${_pj}" checkout -q -b feat/x; mkdir -p "${_pj}/.claude/validation"; : > "${_pj}/.claude/validation/lint-artifacts.sh"
   mkdir -p "${_pj}/.github/workflows"; : > "${_pj}/.github/workflows/onion-review.yml"   # (j) cita a FONTE do revisor
   local mg_ok=1 v
@@ -24356,7 +25153,7 @@ run_empty_result_guard_selftests() {
   # `_residuo_commitado` reprova (s) e (u); tirar o `_repo_derivado` reprova (t).
   local _ok; _ok="$(mktemp -d)"; cp -r "${_pj}/." "${_ok}/"
   mkdir -p "${_ok}/docs/evolution/review"; echo r > "${_ok}/docs/evolution/review/feat-x.md"
-  git -C "${_ok}" add -A; git -C "${_ok}" -c user.name=t -c user.email=t@t commit -qm r
+  git -C "${_ok}" add -A; git -C "${_ok}" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm r
   out="$(CLAUDE_PROJECT_DIR="${_ok}" _erg '"gh pr create --fill"' '"ok"' || true)"
   if ! grep -q 'PR-SEM-PASSADA' <<< "${out}"; then
     record_pass "empty-result-guard: (s) create com resíduo COMMITADO na branch → SILENCIOSO (quem seguiu o ritual não é avisado)"
@@ -25760,6 +26557,31 @@ if all(cands) and not any(all(a[k] == b[k] for a in combo for b in combo for k i
     print('amarra ⟨F⟩⟨B⟩⟨I⟩ entre trechos')
 CDPY
   }
+  # BINARIO SO-BYTECODE (2026-12-11, SAC-1076): do 2.1.339 em diante o executavel NAO embute mais o fonte JS, e os
+  #   3 trechos nao existem como texto: so as 3 regex sobrevivem, sem barras nem flags, no pool de constantes. Medido
+  #   (grep -aoF | wc -l) nos binarios presentes no host: marcas `// @bun @bytecode` 3517 (2.1.330) e 4235 (2.1.337)
+  #   contra 2 em 2.1.339, .340, .341 e .345; o literal com barras do trecho 2, 1 contra 0. A 1a leitura disso foi
+  #   "o comportamento mudou, re-extraia" — falso: nao ha o que extrair. O veredito separa as duas coisas:
+  #   FONTE (mais de 50 marcas, ou o literal com barras do trecho 2) → molde estrutural inteiro; SO-BYTECODE (nenhum
+  #   dos dois) → as 3 regex no pool como SUBSTRING (o pool concatena atomos sem separador: regex estendida ou
+  #   ancorada passa), e o rotulo DIZ que mascara, laco, flags e extensao NAO foram medidos ali.
+  #   Furo declarado (N1b do refutador): fonte embutido SEM marcas (build sem --bytecode, cli.js do npm) e com o
+  #   trecho 2 reescrito cai no ramo do pool. Nenhum Claude Code do host tem essa forma hoje.
+  #   O detector de fonte NAO pode depender so do trecho vigiado (B1 do refutador): com `jFr=` reescrito e a mascara
+  #   mutada, o binario caia no ramo do pool e a deriva passava verde. A contagem de marcas e independente dele.
+  #   Prova de comportamento do 2.1.345 (medida uma vez, nao repetida aqui por custar uma chamada ao modelo):
+  #   `claude -p /probe` executou bloco cercado, crase dupla, diretiva-bloco e prosa, e NAO executou o
+  #   span mascarado nem o `!` sem espaco antes — exatamente o que o `yDe` copiado acha no mesmo arquivo.
+  _cd_bin_verdict() {  # <arquivo> → "fonte|bytecode<TAB>ausentes" (ausentes vazio = paridade)
+    local _bm _mk; _mk="$(LC_ALL=C grep -aoF '// @bun @bytecode' "$1" | wc -l || true)"
+    if [ "${_mk:-0}" -gt 50 ] || LC_ALL=C grep -aqF '/```!\s*\n?([\s\S]*?)\n?```/' "$1"; then
+      _bm="$(_cd_struct "$1" | tr '\n' ' ')"; printf 'fonte\t%s' "${_bm}"; return; fi
+    _bm=""; local _rx
+    for _rx in '`[^`\n]+`' '```!\s*\n?([\s\S]*?)\n?```' '(?<=^|\s)!`([^`]+)`'; do
+      LC_ALL=C grep -aqF -- "${_rx}" "$1" || _bm="${_bm}regex:${_rx} "
+    done
+    printf 'bytecode\t%s' "${_bm}"
+  }
   _miss="$(_cd_struct "${chk}" | sed 's/^/ guarda:/' | tr '\n' ' ')"
   # ⚠️ SEM BINARIO NAO E SKIP: o CI nao tem Claude Code instalado e roda em STRICT (skip = FALHA) —
   #    a 1a redacao pintou o #914 de vermelho por isso. O lado da COPIA e medido sempre; o lado do
@@ -25768,9 +26590,11 @@ CDPY
     if [ -z "${_miss}" ]; then record_pass "cited-directive: (f) a COPIA contem a estrutura dos 3 trechos (binario ausente neste host: a deriva do Claude Code NAO foi medida aqui)"
     else record_fail "cited-directive: (f) copia mutada" "${_miss}"; fi
   else
-    _miss="${_miss}$(_cd_struct "${_bin}" | sed 's/^/ binario:/' | tr '\n' ' ')"
-    if [ -z "${_miss}" ]; then record_pass "cited-directive: (f) a estrutura dos 3 trechos esta no binario instalado E na guarda (renomear nao e deriva)"
-    else record_fail "cited-directive: (f) DERIVA" "ausente em:${_miss} — o COMPORTAMENTO do motor mudou no binario ${_bin##*/}: re-extraia (TETO do cited-directive-check.sh)"; fi
+    local _bv _bmode; _bv="$(_cd_bin_verdict "${_bin}")"; _bmode="${_bv%%$'\t'*}"
+    [ -z "${_bv#*$'\t'}" ] || _miss="${_miss} binario:${_bv#*$'\t'}"
+    if [ -n "${_miss}" ]; then record_fail "cited-directive: (f) DERIVA" "ausente em:${_miss} — o COMPORTAMENTO do motor mudou no binario ${_bin##*/} (${_bmode}): re-extraia (TETO do cited-directive-check.sh)"
+    elif [ "${_bmode}" = fonte ]; then record_pass "cited-directive: (f) a estrutura dos 3 trechos esta no binario instalado E na guarda (renomear nao e deriva)"
+    else record_pass "cited-directive: (f) binario ${_bin##*/} so-bytecode: as 3 regex estao no pool dele como substring e a estrutura na guarda (mascara, laco, flags e extensao das regex do binario NAO medidos aqui)"; fi
   fi
   # (g) O MOLDE NAS DUAS METADES, sem depender do binario do host (o CI nao tem): (g1) a forma do 2.1.337,
   #     verbatim e com TODAS as locais renomeadas (`n,r,s`->`o,s,g`), tem de PASSAR — renomear nao e deriva;
@@ -25799,6 +26623,28 @@ CDPY
     if cmp -s "${_gd}/ok" "${_gd}/mut"; then _gbad="${_gbad} [mutante nao aplicou: ${_gm}]"
     elif [ -z "$(_cd_struct "${_gd}/mut")" ]; then _gbad="${_gbad} [mutante passou: ${_gm}]"; fi
   done
+  # (g3) O VEREDITO DO BINARIO nas duas formas, sem depender do host: pool so-bytecode com as 3 regex passa
+  #      como `bytecode`; tirar QUALQUER uma das 3 do pool reprova (B2 do refutador: so o lookbehind mordia);
+  #      FONTE com a mascara mutada E o trecho 2 reescrito sem o literal com barras (`jFr=/(?:)```!...`) NAO
+  #      cai no ramo do pool, porque as marcas de fonte o seguram (B1 do refutador).
+  local _g3="" _pi _pp; local -a _pr=('`[^`\n]+`' '```!\s*\n?([\s\S]*?)\n?```' '(?<=^|\s)!`([^`]+)`')
+  #      O pool leva as 2 marcas que o binario so-bytecode real tem (N3 do refutador: com 0 marcas, o limiar
+  #      mutado para -gt 1 sobrevivia ao (g3) e so o host o pegava).
+  printf 'x%sy%sz%sw\n// @bun @bytecode\n// @bun @bytecode\n' "${_pr[0]}" "${_pr[1]}" "${_pr[2]}" > "${_gd}/pool"
+  [ "$(_cd_bin_verdict "${_gd}/pool")" = "$(printf 'bytecode\t')" ] || _g3="${_g3} [pool integro: $(_cd_bin_verdict "${_gd}/pool")]"
+  for _pi in 0 1 2; do
+    _pp=("${_pr[@]}"); _pp[${_pi}]="${_pp[${_pi}]%?}"
+    printf 'x%sy%sz%sw\n// @bun @bytecode\n// @bun @bytecode\n' "${_pp[0]}" "${_pp[1]}" "${_pp[2]}" > "${_gd}/poolm"
+    case "$(_cd_bin_verdict "${_gd}/poolm")" in bytecode$'\t'regex:*) ;; *) _g3="${_g3} [pool sem a regex ${_pi} passou: $(_cd_bin_verdict "${_gd}/poolm")]" ;; esac
+  done
+  { LC_ALL=C sed 's/return g==="!"||g==="`"/return g==="`"/; s/jFr=\/```!/jFr=\/(?:)```!/' "${_gd}/ok"; cat "${_gd}/pool"
+    for _pi in $(seq 60); do printf '// @bun @bytecode\n'; done; } > "${_gd}/srcm"
+  case "$(_cd_bin_verdict "${_gd}/srcm")" in fonte$'\t'?*) ;; *) _g3="${_g3} [fonte mutado caiu no pool: $(_cd_bin_verdict "${_gd}/srcm")]" ;; esac
+  #      E o outro sinal de fonte: sem marcas, o literal com barras do trecho 2 sozinho segura o ramo FONTE.
+  { LC_ALL=C sed 's/return g==="!"||g==="`"/return g==="`"/' "${_gd}/ok"; cat "${_gd}/pool"; } > "${_gd}/srcm2"
+  case "$(_cd_bin_verdict "${_gd}/srcm2")" in fonte$'\t'?*) ;; *) _g3="${_g3} [fonte sem marcas caiu no pool: $(_cd_bin_verdict "${_gd}/srcm2")]" ;; esac
+  if [ -z "${_g3}" ]; then record_pass "cited-directive: (g3) veredito do binario: pool so-bytecode integro passa, pool sem qualquer das 3 regex reprova, fonte com mascara mutada e trecho 2 reescrito nao cai no ramo do pool"
+  else record_fail "cited-directive: (g3) veredito do binario" "${_g3}"; fi
   rm -rf "${_gd}"
   if [ -z "${_gbad}" ]; then record_pass "cited-directive: (g2) 10 mutantes de comportamento (regex, mascara, retorno, colisoes de nome, amarra entre trechos) reprovam no molde"
   else record_fail "cited-directive: (g2) mutante de comportamento" "${_gbad}"; fi
@@ -26578,14 +27424,24 @@ run_kg_radar_integrity_selftests() {
   if grep -q '^HARD.*CONTRADICAO.*integrity.refutes-unreconciled' <<< "${out}" && grep -q 'lida do contrato KG-SSOT' <<< "${hum}"; then
     record_pass "kg-integridade: (m) com o vendor, a contradição vem do contrato (refutes-unreconciled escalado a HARD) e a saída o declara"
   else record_fail "kg-integridade: (m)" "caminho do contrato não reprovou ou não se declarou: ${out} / ${hum}"; fi
-  # (o) MUTANTE: sem a escalada, o mesmo grafo passaria — prova que a escalada sustenta a catraca
-  local mut="$d/mut-integrity.sh"
-  sed 's/^ESCALATE = {"integrity.refutes-unreconciled"}/ESCALATE = set()/' "${helper}" > "${mut}"
-  if cmp -s "${helper}" "${mut}"; then record_fail "kg-integridade: (o)" "âncora do mutante não casou (ESCALATE)"
+  # (o) MUTANTE: sem a escalada, o mesmo grafo passaria — prova que a escalada sustenta a catraca.
+  #     O mutante mora em $d/.claude/validation/, ao lado do predicado de fixture (_lib_beside) e com o vendor do
+  #     sandbox. Até 2026-12-11 ele ficava em $d/ e morria por rc 2 (predicado ausente) ANTES de julgar: o caso
+  #     passava vacuamente desde que o predicado virou fail-closed (achado do test-planner no SAC-1094). Agora o
+  #     mutante tem de sair rc 0, e a cópia SEM mutação tem de reproduzir o HARD (o ambiente do mutante julga).
+  local mut="$d/.claude/validation/mut-integrity.sh" mrc=0
+  cp "${helper}" "${mut}"
+  out="$(cd "$d" && bash "${mut}" "$d" --format tsv 2>/dev/null)" && mrc=0 || mrc=$?
+  if [ "${mrc}" -ne 1 ] || ! grep -q '^HARD.*integrity.refutes-unreconciled' <<< "${out}"; then
+    record_fail "kg-integridade: (o)" "a cópia sem mutação não reproduz o HARD (rc ${mrc}): o ambiente do mutante não julga — ${out}"
   else
-    out="$(cd "$d" && bash "${mut}" "$d" --format tsv 2>/dev/null || true)"
-    if ! grep -q '^HARD' <<< "${out}"; then record_pass "kg-integridade: (o) mutante sem a escalada deixa a contradição passar (a escalada é carga, não enfeite)"
-    else record_fail "kg-integridade: (o)" "mutante sobreviveu: ${out}"; fi
+    sed 's/^ESCALATE = {"integrity.refutes-unreconciled"}/ESCALATE = set()/' "${helper}" > "${mut}"
+    if cmp -s "${helper}" "${mut}"; then record_fail "kg-integridade: (o)" "âncora do mutante não casou (ESCALATE)"
+    else
+      out="$(cd "$d" && bash "${mut}" "$d" --format tsv 2>/dev/null)" && mrc=0 || mrc=$?
+      if [ "${mrc}" -eq 0 ] && ! grep -q '^HARD' <<< "${out}"; then record_pass "kg-integridade: (o) mutante sem a escalada deixa a contradição passar (a escalada é carga, não enfeite)"
+      else record_fail "kg-integridade: (o)" "mutante sobreviveu ou não julgou (rc ${mrc}): ${out}"; fi
+    fi
   fi
   rm -rf "$d"
   # (n) reconciliado → silêncio também pelo contrato (não reprova sempre)
@@ -26602,6 +27458,260 @@ run_kg_radar_integrity_selftests() {
     record_pass "kg-integridade: (p) sem o leitor, o radar próprio reprova igual e a saída declara a troca"
   else record_fail "kg-integridade: (p)" "fallback não reprovou ou não se declarou: ${out} / ${hum}"; fi
   rm -rf "$d"
+
+  # (y)–(ah) PONTA EXTERNA E MODO --staged (2026-12-11, SAC-1094). A chamada ia sem `--corpus` e o leitor nem
+  #     emitia `integrity.dangling-external`: renomear o nó que OUTRO grafo cita por external_edges passava verde
+  #     (medido no core: rc 0 e 0 linhas). Dois grafos: a.kg.yaml tem C_T; b.kg.yaml o cita. As ferramentas vêm
+  #     do vendor do repo por KG_SSOT_TOOLS (o resolver único), sem copiar o vendor para o sandbox; por isso o
+  #     sandbox leva o resolver e a lista de --exclude em .claude/utils/kg/. Todo caso confere o RC, não só o texto.
+  local _kt="${REPO_ROOT}/vendor/kg-ssot/tools"
+  if [ ! -f "${_kt}/kg_gate.py" ] || ! grep -q -- '--staged' "${_kt}/kg_gate.py"; then
+    record_skip "kg-integridade: (y)-(ah) vendor sem kg_gate --staged (anterior à 4.70) → ponta externa não exercitável"
+    return
+  fi
+  _mkx_g() { # $1=meta.id $2=id do nó-alvo
+    printf 'meta:\n  id: %s\n  schema_version: "1"\nnodes:\n' "$1"
+    printf '  - id: %s\n    node_type: claim\n    plane: DEV\n    impact: 3\n    confidence: 0.5\n    status: open\n    label: "x"\n' "$2"
+    printf '  - id: %s_2\n    node_type: claim\n    plane: DEV\n    impact: 3\n    confidence: 0.5\n    status: open\n    label: "y"\n' "$2"
+    printf 'edges:\n  - from: %s_2\n    to: %s\n    edge_type: SUPPORTS\n' "$2" "$2"
+  }
+  _mkx() { # $1=dir [$2=nome do arquivo que cita, default b.kg.yaml]
+    mkdir -p "$1/.claude/validation" "$1/.claude/utils/kg" "$1/docs/onion/graph"
+    cp "${REPO_ROOT}/.claude/validation/kg-radar.sh" "$1/.claude/validation/"; _lib_beside "$1/.claude/validation"
+    cp "${REPO_ROOT}/.claude/utils/kg/kgssot-tools.sh" "${REPO_ROOT}/.claude/utils/kg/kg-gate-excludes.sh" "$1/.claude/utils/kg/"
+    _mkx_g a C_T > "$1/docs/onion/graph/a.kg.yaml"
+    { _mkx_g b C_B; printf 'external_edges:\n  - from: C_B\n    to: "docs/onion/graph/a.kg.yaml#C_T"\n    edge_type: SUPPORTS\n'; } \
+      > "$1/docs/onion/graph/${2:-b.kg.yaml}"
+    ( cd "$1" && git init -q . && git add -A && git -c user.email=t@t -c user.name=t commit -qm x ) 2>/dev/null
+  }
+  _cm() { ( cd "$1" && git add -A && git -c user.email=t@t -c user.name=t commit -qm y ) 2>/dev/null; }
+  # _ix <dir> <script> [args...] → saída em ${out}, rc em ${xrc} (o rc é o contrato; nunca engolido)
+  _ix() { local _d="$1" _s="$2"; shift 2
+    out="$(cd "${_d}" && KG_SSOT_TOOLS="${_kt}" bash "${_s}" "${_d}" --format tsv "$@" 2>/dev/null)" && xrc=0 || xrc=$?; }
+  local xrc
+  # (z) CONTROLE: a aresta externa resolve → silêncio e rc 0 no modo completo (a guarda não reprova sempre).
+  d="$(mktemp -d)"; _mkx "$d"
+  _ix "$d" "${helper}"
+  if [ "${xrc}" -eq 0 ] && [ -z "${out}" ]; then record_pass "kg-integridade: (z) aresta externa que resolve → silêncio e rc 0 no corpus inteiro"
+  else record_fail "kg-integridade: (z)" "falso-positivo com a ponta externa sã (rc ${xrc}): ${out}"; fi
+  # (y) O CASO DO SINAL: o nó citado é renomeado e commitado → rc 1 e HARD em quem cita (b), pelo código do contrato.
+  sed -i 's/C_T/C_RENOMEADO/g' "$d/docs/onion/graph/a.kg.yaml"; _cm "$d"
+  _ix "$d" "${helper}"
+  if [ "${xrc}" -eq 1 ] && grep -q $'^HARD\tCONTRADICAO\tdocs/onion/graph/b.kg.yaml\t.*integrity.dangling-external' <<< "${out}"; then
+    record_pass "kg-integridade: (y) nó citado por external_edges renomeado → rc 1 e HARD em quem cita (integrity.dangling-external)"
+  else record_fail "kg-integridade: (y)" "a ponta externa quebrada passou (rc ${xrc}): ${out}"; fi
+  # (aa)/(ab) MUTANTES. Moram em $d/.claude/validation/ (ao lado do predicado de fixture, do radar e do resolver):
+  #     fora dali morrem por rc 2 antes de julgar e o caso passa vacuamente. A cópia SEM mutação tem de reproduzir
+  #     o (y); o mutante tem de sair rc 0 e sem HARD.
+  local mutx="$d/.claude/validation/mut-integrity.sh"
+  cp "${helper}" "${mutx}"; _ix "$d" "${mutx}"
+  if [ "${xrc}" -ne 1 ] || ! grep -q 'integrity.dangling-external' <<< "${out}"; then
+    record_fail "kg-integridade: (aa)/(ab)" "a cópia sem mutação não reproduz o (y) (rc ${xrc}): o ambiente do mutante não julga — ${out}"
+  else
+    # (aa) MUTANTE 1: o código sai do HARD_MUST. Âncora = a linha única do código.
+    sed '/^    "integrity.dangling-external",$/d' "${helper}" > "${mutx}"
+    if cmp -s "${helper}" "${mutx}"; then record_fail "kg-integridade: (aa)" "âncora do mutante não casou (HARD_MUST)"
+    else
+      _ix "$d" "${mutx}"
+      if [ "${xrc}" -eq 0 ] && ! grep -q '^HARD' <<< "${out}"; then
+        record_pass "kg-integridade: (aa) (MUT) sem integrity.dangling-external no HARD_MUST a ponta quebrada passa (rc 0) — o caso (y) morde"
+      else record_fail "kg-integridade: (aa)" "mutante do HARD_MUST sobreviveu ou não julgou (rc ${xrc}): ${out}"; fi
+    fi
+    # (ab) MUTANTE 2: a chamada perde o --corpus → o leitor nem emite o código.
+    sed 's/^CORPUS_ARGS=(--corpus "${REPO_ROOT}")$/CORPUS_ARGS=()/' "${helper}" > "${mutx}"
+    if cmp -s "${helper}" "${mutx}"; then record_fail "kg-integridade: (ab)" "âncora do mutante não casou (CORPUS_ARGS)"
+    else
+      _ix "$d" "${mutx}"
+      if [ "${xrc}" -eq 0 ] && ! grep -q '^HARD' <<< "${out}"; then
+        record_pass "kg-integridade: (ab) (MUT) sem --corpus a ponta quebrada passa (rc 0) — o --corpus é carga"
+      else record_fail "kg-integridade: (ab)" "mutante sem --corpus sobreviveu ou não julgou (rc ${xrc}): ${out}"; fi
+    fi
+  fi
+  rm -rf "$d"
+  # (ag) MODO PROPOSTA: o fragmento que cita para fora tem a referência relaxada (como o -local) → SOFT, nunca HARD.
+  d="$(mktemp -d)"; _mkx "$d" b.proposal.kg.yaml
+  sed -i 's/C_T/C_RENOMEADO/g' "$d/docs/onion/graph/a.kg.yaml"; _cm "$d"
+  _ix "$d" "${helper}"
+  if [ "${xrc}" -eq 0 ] && ! grep -q '^HARD' <<< "${out}" && grep -q $'^SOFT\tMODO-PROPOSTA\tdocs/onion/graph/b.proposal.kg.yaml' <<< "${out}"; then
+    record_pass "kg-integridade: (ag) proposta citando nó inexistente de outro grafo → SOFT MODO-PROPOSTA, sem HARD"
+  else record_fail "kg-integridade: (ag)" "o modo proposta não relaxou a ponta externa (rc ${xrc}): ${out}"; fi
+  rm -rf "$d"
+  # (ac) --staged sem nada staged → silêncio e rc 0 (o rename só no disco não é do commit).
+  d="$(mktemp -d)"; _mkx "$d"
+  sed -i 's/C_T/C_RENOMEADO/g' "$d/docs/onion/graph/a.kg.yaml"
+  _ix "$d" "${helper}" --staged
+  if [ "${xrc}" -eq 0 ] && [ -z "${out}" ]; then record_pass "kg-integridade: (ac) --staged sem grafo staged → silêncio e rc 0"
+  else record_fail "kg-integridade: (ac)" "o modo staged julgou o que o commit não carrega (rc ${xrc}): ${out}"; fi
+  # (ac2) CONTROLE do (ad): uma edição inócua STAGED no grafo citado → silêncio e rc 0 (o HARD do (ad) é do rename,
+  #      não do sandbox sem base .kg-ssot/gate/).
+  git -C "$d" checkout -q -- docs/onion/graph/a.kg.yaml
+  sed -i 's/label: "x"/label: "x2"/' "$d/docs/onion/graph/a.kg.yaml"; git -C "$d" add -A
+  _ix "$d" "${helper}" --staged
+  if [ "${xrc}" -eq 0 ] && [ -z "${out}" ]; then record_pass "kg-integridade: (ac2) --staged com edição inócua no grafo citado → silêncio e rc 0"
+  else record_fail "kg-integridade: (ac2)" "falso-positivo do modo staged (rc ${xrc}): ${out}"; fi
+  # (ad) --staged com o rename STAGED → o filtro acusa (rc 1), a régua da casa julga o corpus com --corpus, e o HARD
+  #      cai no dependente reverso (a aresta que CHEGA), nomeado pelo caminho dele.
+  sed -i 's/C_T/C_RENOMEADO/g' "$d/docs/onion/graph/a.kg.yaml"; git -C "$d" add -A
+  _ix "$d" "${helper}" --staged
+  if [ "${xrc}" -eq 1 ] && grep -q $'^HARD\tCONTRADICAO\tdocs/onion/graph/b.kg.yaml\t.*integrity.dangling-external' <<< "${out}" \
+     && grep -q $'^SOFT\tSTAGED-RECONFERIDO' <<< "${out}"; then
+    record_pass "kg-integridade: (ad) --staged com o nó citado renomeado → rc 1 e HARD no dependente reverso"
+  else record_fail "kg-integridade: (ad)" "o pre-commit deixou passar a aresta que chega (rc ${xrc}): ${out}"; fi
+  _cm "$d"
+  # Ferramentas falsas: o vendor por symlink, com um kg_gate.py que grava o argv e sai com STUB_RC.
+  local _ft="$d/fake-tools" _f; mkdir -p "${_ft}"
+  for _f in "${_kt}"/*; do ln -s "${_f}" "${_ft}/"; done
+  rm -f "${_ft}/kg_gate.py"
+  printf 'import os, sys\nopen(os.environ["STUB_ARGV"], "w").write("\\n".join(sys.argv[1:]))\nsys.exit(int(os.environ.get("STUB_RC", "0")))\n' > "${_ft}/kg_gate.py"
+  _fx() { out="$(cd "$d" && KG_SSOT_TOOLS="${_ft}" STUB_ARGV="$d/argv" STUB_RC="$1" bash "${helper}" "$d" --format tsv --staged 2>/dev/null)" && xrc=0 || xrc=$?; }
+  # (af) --staged sem o modo (kg_gate sai rc 2, como um vendor anterior à 4.70) → SOFT declarando a troca e o corpus
+  #      inteiro julgado com a ponta externa: o rename commitado ainda reprova (rc 1). Nunca verde por ausência.
+  _fx 2
+  if [ "${xrc}" -eq 1 ] && grep -q $'^SOFT\tSTAGED-INDISPONIVEL' <<< "${out}" && grep -q $'^HARD\tCONTRADICAO\tdocs/onion/graph/b.kg.yaml' <<< "${out}"; then
+    record_pass "kg-integridade: (af) --staged sem o modo → SOFT declarado e o corpus inteiro reprova a ponta quebrada (rc 1)"
+  else record_fail "kg-integridade: (af)" "a queda do --staged não se declarou ou ficou verde (rc ${xrc}): ${out}"; fi
+  # (ah) O FILTRO NÃO DECIDE SOZINHO: rc 1 do kg_gate com o corpus são → a régua da casa reconfere e sai rc 0, com o
+  #      SOFT que declara a reconferência. Sem isto, o MUST inteiro do contrato barraria o que a casa isenta.
+  git -C "$d" checkout -q HEAD~1 -- docs/onion/graph/a.kg.yaml; _cm "$d"   # a ponta volta a resolver no corpus
+  _fx 1
+  if [ "${xrc}" -eq 0 ] && ! grep -q '^HARD' <<< "${out}" && grep -q $'^SOFT\tSTAGED-RECONFERIDO' <<< "${out}"; then
+    record_pass "kg-integridade: (ah) filtro --staged rc 1 com o corpus são → a régua da casa reconfere e sai rc 0"
+  else record_fail "kg-integridade: (ah)" "o rc 1 do filtro reprovou sem a régua da casa (rc ${xrc}): ${out}"; fi
+  # (ae) os --exclude chegam ao kg_gate --staged pela fonte única: o argv gravado traz os dois globs da lista.
+  _fx 0
+  local _want _miss=0
+  for _want in 'docs/evolution/kg-inbox/_rejected/*' 'docs/evolution/kg-inbox/_sealed/*'; do
+    grep -qxF -- "${_want}" "$d/argv" 2>/dev/null || _miss=$(( _miss + 1 ))
+  done
+  if [ "${xrc}" -eq 0 ] && [ "${_miss}" -eq 0 ] && grep -qx -- '--staged' "$d/argv"; then
+    record_pass "kg-integridade: (ae) o kg_gate --staged recebe os --exclude da fonte única (kg-gate-excludes.sh)"
+  else record_fail "kg-integridade: (ae)" "argv do gate sem os excludes da fonte única (rc ${xrc}, faltam ${_miss}): $(tr '\n' ' ' < "$d/argv" 2>/dev/null)"; fi
+  rm -rf "$d"
+  # (aj) O FALSO VERMELHO que o desenho evita (medido no core em 2026-12-11: 3 nós de evidência sem provenance): um
+  #      grafo staged com dívida MUST do contrato FORA do HARD_MUST da casa → o filtro real acusa (rc 1) e a régua da
+  #      casa não reprova (rc 0). O controle é o próprio filtro: ele tem de ter acusado (SOFT STAGED-RECONFERIDO).
+  d="$(mktemp -d)"; _mkx "$d"
+  { printf 'meta:\n  id: c\n  schema_version: "1"\nnodes:\n'
+    printf '  - id: C_C\n    node_type: claim\n    plane: DEV\n    impact: 3\n    confidence: 0.5\n    status: open\n    label: "c"\n'
+    printf '  - id: E_SEM_PROVENIENCIA\n    node_type: evidence\n    plane: DEV\n    impact: 3\n    confidence: 0.5\n    status: confirmed\n    label: "e"\n'
+    printf 'edges:\n  - from: E_SEM_PROVENIENCIA\n    to: C_C\n    edge_type: SUPPORTS\n'; } > "$d/docs/onion/graph/c.kg.yaml"
+  git -C "$d" add -A
+  _ix "$d" "${helper}" --staged
+  if [ "${xrc}" -eq 0 ] && ! grep -q '^HARD' <<< "${out}" && grep -q $'^SOFT\tSTAGED-RECONFERIDO' <<< "${out}"; then
+    record_pass "kg-integridade: (aj) grafo staged com dívida MUST fora do HARD_MUST → o filtro acusa e a casa não reprova (rc 0)"
+  else record_fail "kg-integridade: (aj)" "falso vermelho do filtro ou filtro mudo (rc ${xrc}): ${out}"; fi
+  rm -rf "$d"
+  # (ak) O CAMINHO PRINCIPAL DO PRE-COMMIT (filtro rc 0) ainda aplica a régua da casa aos staged: REFUTES local staged
+  #      sobre nó open → rc 1 e HARD, SEM reconferência (o filtro não acusou). Mutante: o GRAPHS dos staged zerado
+  #      (achado BLOCKING da passada adversarial do SAC-1094: a bancada não exigia nada deste caminho).
+  d="$(mktemp -d)"; _mkx "$d"
+  sed -i 's/edge_type: SUPPORTS/edge_type: REFUTES/' "$d/docs/onion/graph/a.kg.yaml"; git -C "$d" add -A
+  _ix "$d" "${helper}" --staged
+  if [ "${xrc}" -eq 1 ] && grep -q $'^HARD\tCONTRADICAO\tdocs/onion/graph/a.kg.yaml\t.*refutes-unreconciled' <<< "${out}" \
+     && ! grep -q 'STAGED-RECONFERIDO' <<< "${out}"; then
+    record_pass "kg-integridade: (ak) --staged, filtro rc 0: REFUTES local staged sobre nó open → rc 1 e HARD pela régua da casa"
+  else record_fail "kg-integridade: (ak)" "o caminho principal do pre-commit não aplicou a régua da casa (rc ${xrc}): ${out}"; fi
+  mutx="$d/.claude/validation/mut-integrity.sh"
+  cp "${helper}" "${mutx}"; _ix "$d" "${mutx}" --staged
+  if [ "${xrc}" -ne 1 ]; then record_fail "kg-integridade: (ak-MUT)" "a cópia sem mutação não reproduz o (ak) (rc ${xrc}): ${out}"
+  else
+    sed 's|^    GRAPHS="$(git diff --cached --name-only --diff-filter=ACMR -- .\*\.kg\.yaml. \| bash "${_KFP}" --filter)"$|    GRAPHS=""|' "${helper}" > "${mutx}"
+    if cmp -s "${helper}" "${mutx}"; then record_fail "kg-integridade: (ak-MUT)" "âncora do mutante não casou (GRAPHS dos staged)"
+    else
+      _ix "$d" "${mutx}" --staged
+      if [ "${xrc}" -eq 0 ] && ! grep -q '^HARD' <<< "${out}"; then
+        record_pass "kg-integridade: (ak-MUT) sem os grafos staged a régua da casa cala (rc 0) — o caso (ak) morde"
+      else record_fail "kg-integridade: (ak-MUT)" "mutante do GRAPHS staged sobreviveu ou não julgou (rc ${xrc}): ${out}"; fi
+    fi
+  fi
+  rm -rf "$d"
+  # (al) O REFUTES QUE CHEGA por external_edges (de outro grafo sobre nó local): só o --corpus o conta. Com filtro rc 0,
+  #      o grafo staged que o declara mantém o --corpus → rc 1 e HARD, como o CI. Mutante: o --corpus sempre cai.
+  d="$(mktemp -d)"; _mkx "$d"
+  printf 'external_edges:\n  - from: "docs/onion/graph/b.kg.yaml#C_B"\n    to: C_T\n    edge_type: REFUTES\n' >> "$d/docs/onion/graph/a.kg.yaml"
+  git -C "$d" add -A
+  _ix "$d" "${helper}" --staged
+  if [ "${xrc}" -eq 1 ] && grep -q $'^HARD\tCONTRADICAO\tdocs/onion/graph/a.kg.yaml\t.*refutes-unreconciled' <<< "${out}"; then
+    record_pass "kg-integridade: (al) --staged: REFUTES externo staged sobre nó open → rc 1 e HARD (paridade com o CI)"
+  else record_fail "kg-integridade: (al)" "o pre-commit deixou passar o REFUTES que chega (rc ${xrc}): ${out}"; fi
+  mutx="$d/.claude/validation/mut-integrity.sh"
+  cp "${helper}" "${mutx}"; _ix "$d" "${mutx}" --staged
+  if [ "${xrc}" -ne 1 ]; then record_fail "kg-integridade: (al-MUT)" "a cópia sem mutação não reproduz o (al) (rc ${xrc}): ${out}"; else
+  sed 's|^    \[ "${_keep_corpus}" = 1 \] \|\| CORPUS_ARGS=()$|    CORPUS_ARGS=()|' "${helper}" > "${mutx}"
+  if cmp -s "${helper}" "${mutx}"; then record_fail "kg-integridade: (al-MUT)" "âncora do mutante não casou (_keep_corpus)"
+  else
+    _ix "$d" "${mutx}" --staged
+    if [ "${xrc}" -eq 0 ] && ! grep -q '^HARD' <<< "${out}"; then
+      record_pass "kg-integridade: (al-MUT) sem manter o --corpus o REFUTES externo passa (rc 0) — o caso (al) morde"
+    else record_fail "kg-integridade: (al-MUT)" "mutante do _keep_corpus sobreviveu ou não julgou (rc ${xrc}): ${out}"; fi
+  fi
+  fi
+  rm -rf "$d"
+  # (ao) a forma INLINE do external_edges (fluxo YAML) com REFUTES também mantém o --corpus (o awk por bloco a perdia).
+  d="$(mktemp -d)"; _mkx "$d"
+  printf 'external_edges: [{from: "docs/onion/graph/b.kg.yaml#C_B", to: C_T, edge_type: REFUTES}]\n' >> "$d/docs/onion/graph/a.kg.yaml"
+  git -C "$d" add -A
+  _ix "$d" "${helper}" --staged
+  if [ "${xrc}" -eq 1 ] && grep -q $'^HARD\tCONTRADICAO\tdocs/onion/graph/a.kg.yaml\t.*refutes-unreconciled' <<< "${out}"; then
+    record_pass "kg-integridade: (ao) --staged: REFUTES externo na forma inline → rc 1 e HARD (o --corpus se mantém)"
+  else record_fail "kg-integridade: (ao)" "a forma inline escapou do --corpus (rc ${xrc}): ${out}"; fi
+  rm -rf "$d"
+  # (am) O DISCO NÃO DESMENTE O ÍNDICE: o rename vai staged e o disco volta ao original → o filtro acusa o índice
+  #      (rc 1) e o helper sai HARD STAGED-DISCO-DIVERGE, nunca o verde do disco.
+  d="$(mktemp -d)"; _mkx "$d"
+  sed -i 's/C_T/C_RENOMEADO/g' "$d/docs/onion/graph/a.kg.yaml"; git -C "$d" add -A
+  git -C "$d" show HEAD:docs/onion/graph/a.kg.yaml > "$d/docs/onion/graph/a.kg.yaml"
+  _ix "$d" "${helper}" --staged
+  if [ "${xrc}" -eq 1 ] && grep -q $'^HARD\tSTAGED-DISCO-DIVERGE\t.*docs/onion/graph/a.kg.yaml' <<< "${out}"; then
+    record_pass "kg-integridade: (am) filtro rc 1 com o disco diferente do índice → HARD STAGED-DISCO-DIVERGE (o verde do disco não vale)"
+  else record_fail "kg-integridade: (am)" "o disco desmentiu o índice e o commit passou (rc ${xrc}): ${out}"; fi
+  rm -rf "$d"
+  # (ap) BLOB GRANDE (> 64 KB, o tamanho em que `git show | grep -q` morre de SIGPIPE sob pipefail): REFUTES externo no
+  #      topo e o resto preenchido → o --corpus se mantém (rc 1 e HARD). 3ª passada adversarial: verde falso a 292 KB.
+  _pad() { awk 'BEGIN{for(i=0;i<6000;i++) printf "# enchimento %06d xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n", i}'; }
+  d="$(mktemp -d)"; _mkx "$d"
+  { printf 'external_edges:\n  - from: "docs/onion/graph/b.kg.yaml#C_B"\n    to: C_T\n    edge_type: REFUTES\n'; _pad; } >> "$d/docs/onion/graph/a.kg.yaml"
+  git -C "$d" add -A
+  _ix "$d" "${helper}" --staged
+  if [ "$(wc -c < "$d/docs/onion/graph/a.kg.yaml")" -gt 65536 ] && [ "${xrc}" -eq 1 ] \
+     && grep -q $'^HARD\tCONTRADICAO\tdocs/onion/graph/a.kg.yaml\t.*refutes-unreconciled' <<< "${out}"; then
+    record_pass "kg-integridade: (ap) blob staged > 64 KB com REFUTES externo → rc 1 e HARD (sem SIGPIPE virando «não casou»)"
+  else record_fail "kg-integridade: (ap)" "blob grande escapou do --corpus (rc ${xrc}): ${out}"; fi
+  rm -rf "$d"
+  # (aq) RENAME staged (git mv a → a2) e o dependente b corrigido só no disco para citar a2 → o caminho antigo entra no
+  #      cruzamento (--no-renames) e sai HARD STAGED-DISCO-DIVERGE em b. Variante com b > 64 KB (o mesmo SIGPIPE).
+  local _big
+  for _big in 0 1; do
+    d="$(mktemp -d)"; _mkx "$d"
+    [ "${_big}" = 1 ] && { _pad >> "$d/docs/onion/graph/b.kg.yaml"; _cm "$d"; }
+    git -C "$d" mv docs/onion/graph/a.kg.yaml docs/onion/graph/a2.kg.yaml
+    sed -i 's#docs/onion/graph/a.kg.yaml#docs/onion/graph/a2.kg.yaml#' "$d/docs/onion/graph/b.kg.yaml"
+    _ix "$d" "${helper}" --staged
+    if [ "${xrc}" -eq 1 ] && grep -q $'^HARD\tSTAGED-DISCO-DIVERGE\t.*docs/onion/graph/b.kg.yaml' <<< "${out}"; then
+      record_pass "kg-integridade: (aq) rename staged + dependente corrigido só no disco (b grande=${_big}) → HARD STAGED-DISCO-DIVERGE"
+    else record_fail "kg-integridade: (aq) b grande=${_big}" "o rename escondeu o dependente divergente (rc ${xrc}): ${out}"; fi
+    rm -rf "$d"
+  done
+  # (an) CONTROLE do (am): o filtro acusa só a dívida herdada de um grafo staged sem relação (c) e há WIP não staged em
+  #      OUTRO grafo (b) → rc 0, sem STAGED-DISCO-DIVERGE (o WIP alheio não trava o commit).
+  d="$(mktemp -d)"; _mkx "$d"
+  { printf 'meta:\n  id: c\n  schema_version: "1"\nnodes:\n'
+    printf '  - id: C_C\n    node_type: claim\n    plane: DEV\n    impact: 3\n    confidence: 0.5\n    status: open\n    label: "c"\n'
+    printf '  - id: E_SEM\n    node_type: evidence\n    plane: DEV\n    impact: 3\n    confidence: 0.5\n    status: confirmed\n    label: "e"\n'
+    printf 'edges:\n  - from: E_SEM\n    to: C_C\n    edge_type: SUPPORTS\n'; } > "$d/docs/onion/graph/c.kg.yaml"
+  git -C "$d" add -A
+  sed -i 's/label: "y"/label: "wip"/' "$d/docs/onion/graph/b.kg.yaml"
+  _ix "$d" "${helper}" --staged
+  if [ "${xrc}" -eq 0 ] && ! grep -q 'STAGED-DISCO-DIVERGE' <<< "${out}" && grep -q $'^SOFT\tSTAGED-RECONFERIDO' <<< "${out}"; then
+    record_pass "kg-integridade: (an) dívida herdada staged + WIP em grafo alheio → rc 0, sem STAGED-DISCO-DIVERGE"
+  else record_fail "kg-integridade: (an)" "WIP alheio travou o commit (rc ${xrc}): ${out}"; fi
+  rm -rf "$d"
+  # (ai) O FIO: o pre-commit liga o modo e o lint o repassa. Âncora nas linhas que EXECUTAM, nunca em comentário.
+  if grep -qE '^ONION_KG_INTEGRITY_STAGED=1 bash "\$\{LINT\}"' "${REPO_ROOT}/.githooks/pre-commit" \
+     && grep -qE '^  \[ "\$\{ONION_KG_INTEGRITY_STAGED:-\}" = 1 \] && mode=\(--staged\)$' "${SCRIPT_DIR}/lint-artifacts.sh" \
+     && grep -qE '^  out="\$\(bash "\$\{helper\}" "\$\{REPO_ROOT\}" --format tsv "\$\{mode\[@\]\}"' "${SCRIPT_DIR}/lint-artifacts.sh"; then
+    record_pass "kg-integridade: (ai) o pre-commit exporta ONION_KG_INTEGRITY_STAGED=1 e a REGRA 52 do lint repassa --staged"
+  else record_fail "kg-integridade: (ai)" "o fio pre-commit → lint → --staged está partido"; fi
 }
 
 run_kg_census_parity_selftests() {
@@ -27703,11 +28813,23 @@ run_vps_exposure_selftests() {
   #    original tentava casar a alternancia inteira do `case` e o escape se perdia ao atravessar o
   #    heredoc que gerava este bloco. Agora e literal e simples: casa so `0.0.0.0:*`, que basta para
   #    provar que o predicado de bind e um alvo REAL no arquivo — que e o que este caso afirma.
+  # ⚠️ E O MUTANTE NAO RODAVA (SAC-1002, 2026-12-08): o caso so conferia que o `sed` mudou o arquivo, e
+  #    "aplicada" nao e "morta" — nenhum comportamento era julgado. Agora um `docker` dublê publica
+  #    `0.0.0.0:8080`; a copia LIMPA, no mesmo dir do mutante, tem de acusar BIND-PUBLICO (controle positivo)
+  #    e o mutante tem de calar (o predicado de bind e o que acusa).
   sed 's/0\.0\.0\.0:\*/__NUNCA_CASA__:*/' "${g}" > "$d/mut.sh"
+  cp "${g}" "$d/clean.sh"; mkdir -p "$d/bin"
+  printf '%s\n' '#!/bin/sh' 'case "$*" in' '  "ps -q") echo c0ffee ;;' \
+    "  *'{{.Ports}}'*) printf 'web\\t0.0.0.0:8080->80/tcp\\n' ;;" "  *'{{.Names}}'*) echo web ;;" 'esac' > "$d/bin/docker"
+  chmod +x "$d/bin/docker"
+  local _vc _vm
+  _vc="$(PATH="$d/bin:${PATH}" bash "$d/clean.sh" --format tsv 2>/dev/null | grep -c $'^HARD\tBIND-PUBLICO\tweb' || true)"
+  _vm="$(PATH="$d/bin:${PATH}" bash "$d/mut.sh" --format tsv 2>/dev/null | grep -c $'^HARD\tBIND-PUBLICO' || true)"
   if cmp -s "${g}" "$d/mut.sh"; then
     record_fail "vps-exposure: (c)" "GUARDA-DA-GUARDA: a mutacao NAO foi aplicada (arquivos identicos) — o sed virou no-op"
-  else
-    record_pass "vps-exposure: (c) MUTATION aplicada — o predicado de bind e um alvo real no arquivo"
+  elif _mutant_clean_control "vps-exposure: (c0) copia limpa acusa o bind 0.0.0.0 do docker duble" "$([ "${_vc}" = 1 ]; echo $?)" "BIND-PUBLICO=${_vc} (esperado 1)"; then
+    if [ "${_vm}" = 0 ]; then record_pass "vps-exposure: (c) o mutante sem o predicado de bind cala o BIND-PUBLICO que a copia limpa acusa"
+    else record_fail "vps-exposure: (c)" "o mutante sem o predicado ainda acusa (BIND-PUBLICO=${_vm}) — o predicado nao e load-bearing"; fi
   fi
   rm -rf "$d"
 }
@@ -28262,11 +29384,13 @@ run_task_manager_hook_selftests() {
     record_pass "task-manager-hook: (a) ambiente setado → anuncia do ambiente (fonte do adapter)"
   else record_fail "task-manager-hook: (a)" "não leu o ambiente: ${out}"; fi
 
-  # (b) ambiente vazio + .env com provider → avisa HONESTO (adapter cego), não anuncia cosmético
+  # (b) ambiente vazio + .env com provider → avisa HONESTO (declarado, fora do ambiente), não anuncia cosmético.
+  #     Desde SAC-1190 o aviso cita o tm.sh, nunca o source: o provider com executável é lido do .env como dado; sem
+  #     executável (esta fixture não tem adapters/), o aviso diz que falta e aponta o ambiente (env-exposure (s)).
   d="$(mktemp -d)"; printf 'TASK_MANAGER_PROVIDER=linear\n' > "${d}/.env"
   out="$(cd "${d}" && env -u TASK_MANAGER_PROVIDER CLAUDE_PROJECT_DIR="${d}" bash "${hook}" 2>/dev/null)"
-  if grep -q 'declarado no .env' <<< "${out}"&& grep -q 'cego' <<< "${out}"; then
-    record_pass "task-manager-hook: (b) só no .env → aviso honesto (adapter cego), não cosmético"
+  if grep -q 'declarado no .env' <<< "${out}" && grep -q 'fora do ambiente' <<< "${out}" && grep -q 'tm\.sh' <<< "${out}"; then
+    record_pass "task-manager-hook: (b) só no .env → aviso honesto (declarado, fora do ambiente, aponta o tm.sh), não cosmético"
   else record_fail "task-manager-hook: (b)" "não avisou sobre .env não-carregado: ${out}"; fi
   rm -rf "${d}"
 
@@ -29691,6 +30815,13 @@ STUB
   CR_BASE=develop _crs "(op5) organização com opt-in e --ci-inoperante ⇒ recusa (é dispensa de CI)" 1 "é dispensa de CI" "${d}/s-org" "${_pi}" --repo orgx/repo --ci-inoperante --motivo x
   git init -q "${d}/s-orgz"; git -C "${d}/s-orgz" remote add origin https://github.com/orgz/repo.git
   CR_BASE=develop _crs "(op7) o opt-in amarrado a outro repo (remote trocado no registro) ⇒ não vale aqui, recusa pelo dono" 1 "que este repo não declara" "${d}/s-orgz" "${_pi}" --repo orgz/repo
+  _crm() { # $1=rótulo $2=sed do mutante (sobre $3) $3=script base ; resto = os args do _crs (esperado trecho cwd -- args)
+    local lbl="$1" mut="$2" base="$3"; shift 3
+    sed "${mut}" "${base}" > "${fc}/ops/pmv-mut.sh"
+    if cmp -s "${base}" "${fc}/ops/pmv-mut.sh"; then record_fail "pr-merge-verified: ${lbl}" "a âncora do mutante sumiu"; return; fi
+    local w="$1" t="$2" c="$3"; shift 3
+    _crs "${lbl}" "${w}" "${t}" "${c}" "${fc}/ops/pmv-mut.sh" "$@"
+  }
   CR_BASE=develop _crm "(op7-MUT) sem conferir o repo do valor, o opt-in de orgx valeria em orgz — o amarre é a causa" \
     's/if (at > 1 \&\& tolower(substr(opt, at + 1)) == want) out = substr(opt, 1, at - 1)/if (at > 1) out = substr(opt, 1, at - 1)/' "${_pi}" 0 "registro do merge de organização" "${d}/s-orgz" --repo orgz/repo
   CR_BASE=develop CR_DEFAULT=develop _crs "(op6) o opt-in aponta a branch padrão do repo (a produção) ⇒ recusa" 1 "a branch padrão do repo" "${d}/s-org" "${_pi}" --repo orgx/repo
@@ -29705,13 +30836,6 @@ STUB
   if cmp -s "${_pi}" "${fc}/ops/pmv-mut.sh"; then record_fail "pr-merge-verified: (cr2-MUT)" "a âncora da recusa pelo dono sumiu"
   else _crs "(cr2-MUT) sem a recusa pelo dono, o cliente listado mergearia — o dono é a causa" 0 "sessão dona cliente" "${_cr_cli}" "${fc}/ops/pmv-mut.sh" --repo cliente/repo; fi
   # ── a revisão separada do cf2729c53 (REJECTED, 2026-11-18): A1, A2, A3, M1 e B1, cada um com caso e mutante ──────
-  _crm() { # $1=rótulo $2=sed do mutante (sobre $3) $3=script base ; resto = os args do _crs (esperado trecho cwd -- args)
-    local lbl="$1" mut="$2" base="$3"; shift 3
-    sed "${mut}" "${base}" > "${fc}/ops/pmv-mut.sh"
-    if cmp -s "${base}" "${fc}/ops/pmv-mut.sh"; then record_fail "pr-merge-verified: ${lbl}" "a âncora do mutante sumiu"; return; fi
-    local w="$1" t="$2" c="$3"; shift 3
-    _crs "${lbl}" "${w}" "${t}" "${c}" "${fc}/ops/pmv-mut.sh" "$@"
-  }
   # A1: --maestro numa sessão de OUTRO repo não pula a catraca
   _crs "(a1) sessão da peça com --repo cliente/repo --maestro ⇒ recusa (o --maestro só vale na sessão do core)" 1 "repo de cliente ou de empresa" "${_cr_peca}" "${_pi}" --repo cliente/repo --maestro
   _crm "(a1-MUT) com o --maestro pulando a catraca em qualquer sessão, o cliente mergearia" \
@@ -30064,6 +31188,97 @@ print(json.dumps(e))' "$@" >> "${_ottp}"
   if [ "${_otrc}" -eq 0 ] && [ ! -s "${d}/merge-args" ] && grep -qF "merge onion-bancada/core#999 @deadbee (feat/x) — responda: pode rodar" <<< "${_oto}"; then
     record_pass "pr-merge-verified: (ot1) --one-touch-request ⇒ grava o pedido e mostra uma linha «responda: pode rodar», sem merge"
   else record_fail "pr-merge-verified: (ot1)" "rc=${_otrc} out=$(tail -2 <<< "${_oto}" | tr '\n' '|')"; fi
+  # (ot30..ot32, SAC-917, medido no merge do #1857 em 07/12) o hook ecoava o `run` do pedido, texto livre de quem pediu: o
+  # pedido feito à mão com `--run "… --maestro"` virou «Rode agora: … --maestro», que o veto do MOAT nega à sessão. A cura:
+  # o hook diz o `--one-touch` do executor, e o `request` à mão recusa o --run que não é ele.
+  local _otreq="${d}/otstate/onion/approvals/requests/${_otsid}.json" _otmf="--mae""stro"
+  _otforge() { # $1=run → regrava o pedido vivo com outro `run` e o hash recalculado (o pedido à mão de antes da cura)
+    python3 -I -c 'import json,subprocess,sys
+p,eng,run=sys.argv[1:4]; r=json.load(open(p)); r["executor"]["run"]=run; r.pop("hash",None)
+r["hash"]=subprocess.run(["python3","-I",eng,"canon"],input=json.dumps(r),capture_output=True,text=True).stdout.strip()
+json.dump(r,open(p,"w"))' "${_otreq}" "${_otx}" "$1"
+  }
+  _otforge "bash ops/pr-merge-verified.sh 999 ${_otmf}"
+  o="$(_othook "pode rodar" pid-ot30)"
+  if grep -qF -- "pr-merge-verified.sh 999 --one-touch" <<< "${o}" && ! grep -qF -- "${_otmf}" <<< "${o}" && grep -qF -- "--one-touch-request" <<< "${o}"; then
+    record_pass "pr-merge-verified: (ot30) pedido com --run do maestro + «pode rodar» ⇒ o hook manda rodar <N> --one-touch, sem a flag do maestro, e aponta o --one-touch-request"
+  else record_fail "pr-merge-verified: (ot30)" "out=${o}"; fi
+  rm -f "${_otappr}"
+  _otmut 's/^    run, note = session_run(req)$/    run, note = (req.get("executor") or {}).get("run", ""), ""/' "(ot30-MUT)"
+  o="$(_othook "pode rodar" pid-ot30m)"
+  if grep -qF -- "999 ${_otmf}" <<< "${o}"; then record_pass "pr-merge-verified: (ot30-MUT) ecoando o run do pedido, o hook mandaria rodar o --maestro — o roteamento é a causa"
+  else record_fail "pr-merge-verified: (ot30-MUT)" "o mutante não ecoou a flag: ${o}"; fi
+  _otrestore; rm -f "${_otappr}"
+  # (ot31) o pedido à mão com --run do maestro é recusado e aponta o --one-touch-request (nada se grava). A flag vai entre
+  # aspas e o --run termina em --one-touch, como a shell leria: só a flag reprova (revisão isolada, A2/A3). O --run nomeia o
+  # executor como o próprio executor grava: ${_PMV_DIR}/ops/pr-merge-verified.sh
+  local _otex="${fc}/ops/pr-merge-verified.sh"
+  local _otr26=(request --act merge --repo onion-bancada/core --ref refs/heads/feat/x --sha "${_otc40}" --pr 999 --session "${_otsid}" --script "${_pi}" --run "bash ${_otex} 999 '${_otmf}' --one-touch")
+  _otreqrun() { # $1=--run → rc e saída do request à mão (o pedido do _otr26 com outro --run)
+    o="$(XDG_STATE_HOME="${_otst}" python3 -I "${_ote}" "${_otr26[@]:0:15}" --run "$1" 2>&1)"; _otrc=$?
+  }
+  _otreqrun "${_otr26[16]}"
+  if [ "${_otrc}" -eq 1 ] && grep -qF -- "--one-touch-request" <<< "${o}" && grep -qF -- "--run recusado" <<< "${o}"; then
+    record_pass "pr-merge-verified: (ot31) one_touch.py request à mão com --run do maestro ⇒ recusa e aponta o --one-touch-request"
+  else record_fail "pr-merge-verified: (ot31) rc=${_otrc}" "out=${o}"; fi
+  # cada mutante tira uma peça da conferência; o caso dele tem de passar a gravar (rc 0): $1=sed|rótulo $2=--run do caso
+  _otm26() { # o motor intacto recusa o caso primeiro (senão o mutante não prova mordida), depois o mutante grava
+    _otreqrun "$2"; [ "${_otrc}" -eq 1 ] || record_fail "pr-merge-verified: (ot31-MUT ${1#*|})" "o motor intacto já aceitava o caso: rc=${_otrc} ${o}"
+    _otmut "${1%%|*}" "(ot31-MUT ${1#*|})"; _otreqrun "$2"
+    if [ "${_otrc}" -eq 0 ]; then record_pass "pr-merge-verified: (ot31-MUT) ${1#*|}, o --run errado se gravaria — a peça é a causa"
+    else record_fail "pr-merge-verified: (ot31-MUT ${1#*|})" "o mutante também recusou: rc=${_otrc} ${o}"; fi
+    _otrestore
+  }
+  _otm26 's/^    why = run_problem(a.get("run", ""), {.*})$/    why = ""/|sem conferir o --run' "${_otr26[16]}"
+  _otm26 's/^            bad.append(f)$/            pass/|sem a lista permitida de flags' "${_otr26[16]}"
+  # (ot31b) o script do --run: o executor pelo caminho absoluto literal, nem outro nome, nem relativo, nem com metacaractere
+  local _otsc
+  for _otsc in "${d}/outro.sh|sem o nome do executor|s/ or os.path.basename(toks\[1\]) != \"pr-merge-verified.sh\":$/:/" \
+      "pr-merge-verified.sh|sem exigir o caminho absoluto|s/^    if not toks\[1\].startswith(\"\/\") or SHELL_META.search(toks\[1\]) or os/    if SHELL_META.search(toks[1]) or os/" \
+      "/tmp/a;b/pr-merge-verified.sh|sem os metacaracteres no script|s/ or SHELL_META.search(toks\[1\]) or os.path.basename/ or os.path.basename/"; do
+    _otreqrun "bash ${_otsc%%|*} 999 --one-touch"
+    if [ "${_otrc}" -eq 1 ] && grep -qF "não é o executor do merge verificado" <<< "${o}"; then record_pass "pr-merge-verified: (ot31b) script ${_otsc%%|*} no --run ⇒ recusa"
+    else record_fail "pr-merge-verified: (ot31b ${_otsc%%|*}) rc=${_otrc}" "out=${o}"; fi
+    local _otsp="${_otsc%%|*}"; _otsc="${_otsc#*|}"; _otm26 "${_otsc#*|}|${_otsc%%|*}" "bash ${_otsp} 999 --one-touch"
+  done
+  # (ot31c) a polaridade honesta: o --run na forma do executor, com o caminho entre aspas e flags da lista, grava (rc 0)
+  local _otok="cd '${fc}' && bash '${_otex}' 999 --repo onion-bancada/core --keep-branch --assert-ancestor onion/v --one-touch"
+  _otreqrun "${_otok}"
+  if [ "${_otrc}" -eq 0 ]; then record_pass "pr-merge-verified: (ot31c) --run na forma do executor (cd, aspas, flags da lista) ⇒ grava"
+  else record_fail "pr-merge-verified: (ot31c) rc=${_otrc}" "out=${o}"; fi
+  _otmut 's/^        toks = shlex.split(raw)$/        toks = raw.split()/' "(ot31c-MUT)"
+  _otreqrun "${_otok}"
+  if [ "${_otrc}" -eq 1 ]; then record_pass "pr-merge-verified: (ot31c-MUT) lendo sem as aspas da shell, o pedido legítimo seria recusado — o shlex é a causa"
+  else record_fail "pr-merge-verified: (ot31c-MUT)" "o mutante gravou: ${o}"; fi
+  _otrestore
+  # (ot31d) a quebra de linha encadeia comando na shell: «bash S 999⏎--one-touch» é recusado
+  _otreqrun "bash ${_otex} 999"$'\n'"--one-touch"
+  if [ "${_otrc}" -eq 1 ] && grep -qF "caractere de controle" <<< "${o}"; then record_pass "pr-merge-verified: (ot31d) --run com quebra de linha ⇒ recusa"
+  else record_fail "pr-merge-verified: (ot31d) rc=${_otrc}" "out=${o}"; fi
+  _otm26 's/^    if re.search(r"\[\\x00-\\x1f\\x7f\]", raw):$/    if False:/|sem a recusa do caractere de controle' "bash ${_otex} 999"$'\n'"--one-touch"
+  # (ot31e) operador e expansão colados no diretório do cd (o shlex só separa por espaço): o bash rodaria outro comando
+  _otreqrun "cd /tmp;{touch,${d}/ot31e-pwned} && bash ${_otex} 999 --one-touch"
+  if [ "${_otrc}" -eq 1 ] && grep -qF "caminho absoluto literal" <<< "${o}"; then record_pass "pr-merge-verified: (ot31e) cd com operador e chaves colados ⇒ recusa"
+  else record_fail "pr-merge-verified: (ot31e) rc=${_otrc}" "out=${o}"; fi
+  _otm26 's/^        if not toks\[1\].startswith("\/") or SHELL_META.search(toks\[1\]):   # o executor grava o caminho absoluto literal$/        if not toks[1].startswith("\/"):/|sem os metacaracteres no cd' "cd /tmp;{touch,${d}/ot31e-pwned} && bash ${_otex} 999 --one-touch"
+  # (ot31f) as flags com valor: o valor com operador, ou que é outra flag (a do maestro), não entra (4ª passada, A1)
+  _otreqrun "bash ${_otex} 999 --assert-ancestor ${_otmf} --one-touch"
+  if [ "${_otrc}" -eq 1 ] && grep -qF -- "${_otmf}" <<< "${o}"; then record_pass "pr-merge-verified: (ot31f) --assert-ancestor com a flag do maestro como valor ⇒ recusa"
+  else record_fail "pr-merge-verified: (ot31f) rc=${_otrc}" "out=${o}"; fi
+  _otm26 's/^        elif f == "--assert-ancestor" and re.fullmatch(r"\[A-Za-z0-9._\]\[A-Za-z0-9._\/-\]\*", nxt):$/        elif f == "--assert-ancestor" and re.fullmatch(r"[A-Za-z0-9._\/-]+", nxt):/|com o valor podendo começar por «-»' "bash ${_otex} 999 --assert-ancestor ${_otmf} --one-touch"
+  _otm26 's/^        elif f == "--assert-ancestor" and re.fullmatch(r"\[A-Za-z0-9._\]\[A-Za-z0-9._\/-\]\*", nxt):$/        elif f == "--assert-ancestor":/|sem a forma do --assert-ancestor' "bash ${_otex} 999 --assert-ancestor 'a;b' --one-touch"
+  _otm26 's/^        elif f == "--repo" and nxt\[:1\] not in ("", "-") and not SHELL_META.search(nxt) and slug_norm(nxt) and slug_norm(nxt) == (target.get("repo") or slug_norm(nxt)):$/        elif f == "--repo":/|sem a forma do --repo' "bash ${_otex} 999 --repo 'a;b' --one-touch"
+  # (ot31g) o --run tem de nomear o PR e o repo do pedido: outro número ou outro repo é outro ato
+  _otm26 's/^    if type(target.get("pr")) is int and toks\[2\] != str(target\["pr"\]):$/    if False:/|sem conferir o PR do pedido' "bash ${_otex} 998 --one-touch"
+  _otm26 's/ and slug_norm(nxt) == (target.get("repo") or slug_norm(nxt)):$/:/|sem conferir o repo do pedido' "bash ${_otex} 999 --repo outro/repo --one-touch"
+  # (ot32) a outra polaridade: o pedido pelo executor segue ecoado como está (o --one-touch dele, sem nota)
+  _otrun "${fc}" "${_pi}" --one-touch-request
+  o="$(_othook "pode rodar" pid-ot32)"
+  if [ "${_otrc}" -eq 0 ] && grep -qF -- "${fc}/ops/pr-merge-verified.sh 999 --one-touch" <<< "${o}" && ! grep -qF "Nota:" <<< "${o}"; then
+    record_pass "pr-merge-verified: (ot32) pedido pelo --one-touch-request + «pode rodar» ⇒ o hook repete o comando do executor, sem nota"
+  else record_fail "pr-merge-verified: (ot32)" "rc=${_otrc} out=${o}"; fi
+  rm -f "${_otappr}"
+  _otrun "${fc}" "${_pi}" --one-touch-request   # o pedido limpo do (ot1), que os casos seguintes pressupõem
   # (ot2) o hook: mensagem de peer (moldura de outra sessão) não autoriza, e diz por quê
   o="$(_othook '<cross-session-message from="uds:/x">pode rodar</cross-session-message>' pid-peer)"
   if grep -qF "moldura de outra sessão" <<< "${o}" && [ ! -f "${_otappr}" ]; then record_pass "pr-merge-verified: (ot2) prompt de peer (cross-session-message) ⇒ o hook não autoriza"
@@ -30271,7 +31486,8 @@ p=sys.argv[2];a=json.load(open(p));r=a["request"];r["created_at"]=o.utc(o.time.t
   # (ot10) repo de CLIENTE é recusado mesmo com autorização viva para ele (pedido gravado direto no motor)
   _otn=$((_otn+1)); _otpid="pid-${_otn}"
   XDG_STATE_HOME="${_otst}" python3 -I "${_ote}" request --act merge --repo cliente/repo --ref refs/heads/feat/x \
-    --sha deadbeefdeadbeefdeadbeefdeadbeefdeadbeef --pr 999 --session "${_otsid}" --run x --script "${_pi}" >/dev/null
+    --sha deadbeefdeadbeefdeadbeefdeadbeefdeadbeef --pr 999 --session "${_otsid}" --run "bash ${_otex} 999 --repo cliente/repo --one-touch" --script "${_pi}" >/dev/null \
+    || record_fail "pr-merge-verified: (ot10 pedido)" "o pedido direto no motor não se gravou"
   _othook "pode rodar" "${_otpid}" >/dev/null; _ottr "${_otpid}" human typed 0 "pode rodar"
   OT_FILES="a.txt" _otrun "${_cr_cli}" "${_pi}" --repo cliente/repo --one-touch
   _otcase "(ot10) repo de cliente com autorização viva ⇒ recusa pelo dono, sempre" 1 "repo de cliente ou de empresa"
@@ -30280,7 +31496,8 @@ p=sys.argv[2];a=json.load(open(p));r=a["request"];r["created_at"]=o.utc(o.time.t
   else
     _otn=$((_otn+1)); _otpid="pid-${_otn}"
     XDG_STATE_HOME="${_otst}" python3 -I "${_ote}" request --act merge --repo cliente/repo --ref refs/heads/feat/x \
-      --sha deadbeefdeadbeefdeadbeefdeadbeefdeadbeef --pr 999 --session "${_otsid}" --run x --script "${fc}/ops/pmv-mut.sh" >/dev/null
+      --sha deadbeefdeadbeefdeadbeefdeadbeefdeadbeef --pr 999 --session "${_otsid}" --run "bash ${_otex} 999 --repo cliente/repo --one-touch" --script "${fc}/ops/pmv-mut.sh" >/dev/null \
+      || record_fail "pr-merge-verified: (ot10-MUT pedido)" "o pedido direto no motor não se gravou"
     _othook "pode rodar" "${_otpid}" >/dev/null; _ottr "${_otpid}" human typed 0 "pode rodar"
     OT_FILES="a.txt" _otrun "${_cr_cli}" "${fc}/ops/pmv-mut.sh" --repo cliente/repo --one-touch
     _otcase "(ot10-MUT) sem a recusa pelo dono, o cliente autorizado mergearia — a recusa é a causa" 0 "autorização viva"
@@ -33711,7 +34928,7 @@ run_corelay_selftests() {
   mk_adopter "${d}" adopted
   printf '# já existe (versão do core)\n' > "${core}/${SIG}"
   git -C "${core}" add -A >/dev/null 2>&1
-  git -C "${core}" -c user.name=t -c user.email=t@t commit -qm triado >/dev/null 2>&1
+  git -C "${core}" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm triado >/dev/null 2>&1
   local out_h; rc=0; out_h="$( ( cd "${d}" && bash "${helper}" --target "${core}" ) 2>&1)" || rc=$?
   if [ "${rc}" -eq 0 ] && grep -q 'versão do core' "${core}/${SIG}" && grep -q 'JÁ COMMITOU' <<< "${out_h}"; then
     record_pass "co-relay: never-clobber do tracked (no-op que DIZ como entregar a atualização)"
@@ -33929,7 +35146,7 @@ run_corelay_selftests() {
     printf 'role: adopted\n' > "$1/.claude/.onion-version"
     printf '%s\n' "$2" > "$1/A.md"; printf 'schema\n' > "$1/spec/s.json"
     git -C "$1" add -A >/dev/null 2>&1
-    git -C "$1" -c user.name=t -c user.email=t@t commit -qm "$3" >/dev/null 2>&1
+    git -C "$1" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm "$3" >/dev/null 2>&1
     git -C "$1" -c user.name=t -c user.email=t@t tag -a prod-v1.0.0 -m rel >/dev/null 2>&1
   }
   _mk_vendor_stamp() {  # $1 = remetente; $2 = conteúdo de A.md vendorizado (o sha256 vai ao carimbo)
@@ -34724,7 +35941,7 @@ sys.exit(0 if any(h.get("command","").endswith("co-evolution-inbox-check.sh\" pr
 
   # (I1) homônimo TRACKED com conteúdo novo: fica no spool, o hook avisa 📮, a árvore commitada intacta
   _sp_fixture; printf '# versao commitada\n' > "${core}/${SIG}"
-  git -C "${core}" add "${SIG}" && git -C "${core}" -c user.name=t -c user.email=t@t commit -qm t
+  git -C "${core}" add "${SIG}" && git -C "${core}" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm t
   mkdir -p "${sp}/${slug}"; printf '# versao nova\n' > "${sp}/${slug}/${B}"
   hk="$(_sp_hook "${hook}")"
   if grep -q '📮.*1 sinal' <<< "${hk}" && [ "$(cat "${core}/${SIG}")" = "# versao commitada" ] && [ -f "${sp}/${slug}/${B}" ]; then
@@ -35325,14 +36542,7 @@ VPY
   # Mutantes: cada condição da regra, removida, tem de virar AUTORIZADO em pelo menos um caso acima. A âncora de
   # cada sed é conferida antes (sed que não casa devolve a cópia limpa, e o mutante «morreria» por nada).
   local mut="$(mktemp)" mname mexpr mfrom mto mact anchor
-  while IFS='|' read -r mname anchor mexpr mfrom mto mact; do
-    if ! grep -qF -- "${anchor}" "${chk}"; then record_fail "trust: mutante ${mname}" "âncora ausente no script: ${anchor}"; continue; fi
-    sed -e "${mexpr}" "${chk}" > "${mut}"
-    if [ "$(diff "${chk}" "${mut}" | grep -c '^>')" != 1 ]; then record_fail "trust: mutante ${mname}" "o sed não trocou EXATAMENTE uma linha"; continue; fi
-    rc=0; bash "${mut}" --from "${mfrom}" --to "${mto}" --action "${mact}" --repo "${d}" --dry-run >/dev/null 2>&1 || rc=$?
-    if [ "${rc}" -eq 0 ]; then record_pass "trust: mutante ${mname} morde (${mfrom}→${mto} vira AUTORIZADO)"
-    else record_fail "trust: mutante ${mname}" "sobreviveu: ${mfrom}→${mto} [${mact}] seguiu rc ${rc}"; fi
-  done <<'MUT'
+  local tt_muts; tt_muts="$(cat <<'MUT'
 sem-kind-method|f.get("kind") == "method"|s/f.get("kind") == "method"/True/|svc-adopter|solo-d|relay
 sem-class-internal|f.get("class") == "internal"|s/f.get("class") == "internal"/True/|svc-client|solo-d|relay
 sem-destino-standalone|t.get("role") == "standalone"|s/t.get("role") == "standalone"/True/|svc-int|hub-b|relay
@@ -35342,6 +36552,28 @@ sem-sends-to|if T not in extras:|s/if T not in extras:/if False:/|svc-nosend|sol
 sem-can-receive|if F not in cr:|s/if F not in cr:/if False:/|svc-int|solo-e|relay
 extra-inclui-o-principal|extras = st[1:] if|s/extras = st\[1:\] if/extras = st if/|svc-first|solo-d|relay
 MUT
+)"
+  # CONTROLE POSITIVO (SAC-1002): a cópia LIMPA no MESMO arquivo dos mutantes (${mut}, fora do lugar do motor)
+  # tem de BLOQUEAR (rc 1) cada caso que um mutante deve virar AUTORIZADO, e AUTORIZAR (rc 0) o par legítimo
+  # svc-int→solo-d. Sem isso, um mutante que «vira rc 0» poderia ser a cópia que já autoriza por acidente.
+  local tt_ctl=0 tt_bad=""
+  cp "${chk}" "${mut}"
+  rc=0; bash "${mut}" --from svc-int --to solo-d --action relay --repo "${d}" --dry-run >/dev/null 2>&1 || rc=$?
+  [ "${rc}" -eq 0 ] || { tt_ctl=1; tt_bad="svc-int→solo-d rc ${rc} (esperado 0)"; }
+  while IFS='|' read -r mname anchor mexpr mfrom mto mact; do
+    rc=0; bash "${mut}" --from "${mfrom}" --to "${mto}" --action "${mact}" --repo "${d}" --dry-run >/dev/null 2>&1 || rc=$?
+    [ "${rc}" -eq 1 ] || { tt_ctl=1; tt_bad="${tt_bad} ${mfrom}→${mto} [${mact}] rc ${rc} (esperado 1)"; }
+  done <<< "${tt_muts}"
+  _mutant_clean_control "trust: (m0) cópia limpa no arquivo dos mutantes bloqueia os casos deles e autoriza o par legítimo" "${tt_ctl}" "${tt_bad}" || tt_muts=""
+  while IFS='|' read -r mname anchor mexpr mfrom mto mact; do
+    [ -n "${mname}" ] || continue
+    if ! grep -qF -- "${anchor}" "${chk}"; then record_fail "trust: mutante ${mname}" "âncora ausente no script: ${anchor}"; continue; fi
+    sed -e "${mexpr}" "${chk}" > "${mut}"
+    if [ "$(diff "${chk}" "${mut}" | grep -c '^>')" != 1 ]; then record_fail "trust: mutante ${mname}" "o sed não trocou EXATAMENTE uma linha"; continue; fi
+    rc=0; bash "${mut}" --from "${mfrom}" --to "${mto}" --action "${mact}" --repo "${d}" --dry-run >/dev/null 2>&1 || rc=$?
+    if [ "${rc}" -eq 0 ]; then record_pass "trust: mutante ${mname} morde (${mfrom}→${mto} vira AUTORIZADO)"
+    else record_fail "trust: mutante ${mname}" "sobreviveu: ${mfrom}→${mto} [${mact}] seguiu rc ${rc}"; fi
+  done <<< "${tt_muts}"
   rm -f "${mut}"
 
   rm -rf "${d}"
@@ -35755,6 +36987,15 @@ _df_make_repo() {
   printf '%s\n' '# lexical' 'O lineup vigente e X; latest.'                                     > "${kc}/lexical.md"
   # code-fence: `latest` só DENTRO de ``` (tag Docker) — é código, não prosa doutrinária → NÃO flaga.
   printf '%s\n' '# codefence' 'Sem gatilho na prosa aqui.' '```yaml' 'image: pg:latest' '```'   > "${kc}/codefence.md"
+  # SAC-1186: crase inline e limite de identificador. `pulse-latest.tsv` e `latest` em crase são código;
+  # foo_latest e pulse-latest.meta em prosa são identificador; «a versão latest» em prosa é afirmação.
+  printf '%s\n' '# crase' 'Lê o `pulse-latest.tsv` e o `latest` do registro.'                 > "${kc}/crase.md"
+  printf '%s\n' '# ident' 'O campo foo_latest e o arquivo pulse-latest.meta, em v1/latest.'     > "${kc}/ident.md"
+  printf '%s\n' '# prosa' 'Use a versão latest do pacote.'                                       > "${kc}/prosa.md"
+  printf '%s\n' '# fimfrase' 'O canal recomendado hoje é o latest.'                             > "${kc}/fimfrase.md"
+  printf '%s\n' '# identesq' 'O pulse-latest acende hoje.'                                     > "${kc}/identesq.md"
+  printf '%s\n' '# identdir' 'O canal latest-stable e o arquivo latest.tsv, fora de crase.'    > "${kc}/identdir.md"
+  printf '%s\n' '# palavra' 'A versão atualizada é a 4.2.'                                     > "${kc}/palavra.md"
   { for f in fresh missing passivo malformed future stale nosource; do
       printf 'docs/knowledge-base/concepts/%s.md\n' "$f"; done; } > "${d}/.claude/validation/df-list.txt"
   printf '# baseline\ndocs/knowledge-base/concepts/passivo.md\n' > "${d}/.claude/validation/doctrine-freshness-baseline.txt"
@@ -35826,6 +37067,33 @@ run_doctrine_freshness_selftests() {
   if _df_has "${out}" SOFT LEXICAL 'docs/knowledge-base/concepts/codefence\.md'; then
     record_fail "doctrine: skip-fence" "'latest' em bloco de código foi flagado — o guard varre código (falso-positivo)"
   else record_pass "doctrine: (NÍVEL B skip-fence) 'latest' só em code fence → NÃO flaga (só a prosa conta)"; fi
+
+  # (SKIP-INLINE / IDENTIFICADOR, SAC-1186) o falso-positivo de campo: `pulse-latest.tsv` em crase acendia
+  # SOFT em todo adotante (scene-projection.md, 2→3 num adotante). Crase e identificador não são prosa;
+  # «a versão latest» em prosa sem verified_at segue SOFT LEXICAL como antes.
+  if _df_has "${out}" SOFT LEXICAL 'docs/knowledge-base/concepts/crase\.md'; then
+    record_fail "doctrine: skip-inline" "'latest' em crase (código inline) foi flagado — falso-positivo do SAC-1186"
+  else record_pass "doctrine: (NÍVEL B skip-inline) \`pulse-latest.tsv\` e \`latest\` em crase → NÃO flaga"; fi
+  if _df_has "${out}" SOFT LEXICAL 'docs/knowledge-base/concepts/ident\.md'; then
+    record_fail "doctrine: identificador" "'latest' colado a - _ . / (foo_latest, pulse-latest.meta) foi flagado"
+  else record_pass "doctrine: (NÍVEL B identificador) foo_latest / pulse-latest.meta / v1/latest em prosa → NÃO flaga"; fi
+  # cada lado da borda tem o seu caso (achado 3 do refutador do SAC-1186): o '-' só à esquerda e o identificador só à direita
+  if _df_has "${out}" SOFT LEXICAL 'docs/knowledge-base/concepts/identesq\.md'; then
+    record_fail "doctrine: identificador à esquerda" "'pulse-latest' (só a borda esquerda) foi flagado"
+  else record_pass "doctrine: (NÍVEL B identificador à esquerda) pulse-latest → NÃO flaga"; fi
+  if _df_has "${out}" SOFT LEXICAL 'docs/knowledge-base/concepts/identdir\.md'; then
+    record_fail "doctrine: identificador à direita" "'latest-stable' / 'latest.tsv' (só a borda direita) foi flagado"
+  else record_pass "doctrine: (NÍVEL B identificador à direita) latest-stable / latest.tsv → NÃO flaga"; fi
+  # o corte por letra ou número é limite de palavra (3ª passada do refutador do SAC-1186): «atualizada» não é «atual»
+  if _df_has "${out}" SOFT LEXICAL 'docs/knowledge-base/concepts/palavra\.md'; then
+    record_fail "doctrine: limite de palavra" "'versão atualizada' casou 'versão atual' — a borda de letra/número não vale"
+  else record_pass "doctrine: (NÍVEL B limite de palavra) «A versão atualizada é a 4.2.» → NÃO flaga"; fi
+  _df_has "${out}" SOFT LEXICAL 'docs/knowledge-base/concepts/prosa\.md' \
+    && record_pass "doctrine: (NÍVEL B) «a versão latest» em prosa sem verified_at → segue SOFT LEXICAL" \
+    || record_fail "doctrine: prosa" "a cura afrouxou demais: 'a versão latest' em prosa deixou de acender LEXICAL"
+  _df_has "${out}" SOFT LEXICAL 'docs/knowledge-base/concepts/fimfrase\.md' \
+    && record_pass "doctrine: (NÍVEL B) «… é o latest.» (ponto de fim de frase) → segue SOFT LEXICAL" \
+    || record_fail "doctrine: fim-de-frase" "'latest.' no fim da frase virou identificador — a exceção do ponto não vale"
 
   [ "${_DF_RC}" -eq 1 ] \
     && record_pass "doctrine: (P2) DECIDIDO SÓ COM O REPO — sandbox sem git/rede/home produziu veredito HARD (rc=1); não é no-op no CI" \
@@ -35899,6 +37167,41 @@ run_doctrine_freshness_selftests() {
     else
       record_pass "doctrine: (MUTATION TEST) severidade é load-bearing — flip HARD→SOFT quebra 'missing → HARD' (rc ${_DF_RC}→${mrc})"
     fi
+  fi
+
+  # MUTANTES do SAC-1186: cada corte do Nível B é load-bearing. (M1) tirar a exclusão da crase faz o
+  # caso 'crase' reprovar; (M2) tirar a borda de identificador faz o caso 'ident' reprovar.
+  local mi mmi mout2
+  mi="$(_df_make_repo)"; mmi="${mi}/.claude/validation/doctrine-freshness.sh"
+  sed -i.bak '/sed -E .s\/`\[^`\]\*`\/\/g. \\$/d' "${mmi}"
+  if grep -qF "sed -E 's/\`[^\`]*\`//g'" "${mmi}"; then
+    record_fail "doctrine: (MUTATION crase)" "a mutação não foi aplicada — âncora do sed mudou; teste não prova nada"
+  else
+    mout2="$(DOCTRINE_CLOCK_TRUST=attested bash "${mmi}" "${mi}" --list-file "${mi}/.claude/validation/df-list.txt" --format tsv 2>/dev/null || true)"
+    _df_has "${mout2}" SOFT LEXICAL 'docs/knowledge-base/concepts/crase\.md' \
+      && record_pass "doctrine: (MUTATION crase) sem a exclusão da crase, o caso \`latest\` em crase reprova — o corte é load-bearing" \
+      || record_fail "doctrine: (MUTATION crase)" "sem a exclusão da crase o caso 'crase' ainda passou — o corte não é load-bearing"
+  fi
+  mi="$(_df_make_repo)"; mmi="${mi}/.claude/validation/doctrine-freshness.sh"
+  sed -i.bak 's/grep -ioE "(^|\[^-_.\/\[:alnum:\]\])(\${_re})(\[^-_.\/\[:alnum:\]\]|\[.\](\[^\[:alnum:\]\]|\$)|\$)"/grep -ioE "${_re}"/' "${mmi}"
+  if grep -qF '[^-_./[:alnum:]])(${_re})' "${mmi}"; then
+    record_fail "doctrine: (MUTATION identificador)" "a mutação não foi aplicada — âncora do sed mudou; teste não prova nada"
+  else
+    mout2="$(DOCTRINE_CLOCK_TRUST=attested bash "${mmi}" "${mi}" --list-file "${mi}/.claude/validation/df-list.txt" --format tsv 2>/dev/null || true)"
+    _df_has "${mout2}" SOFT LEXICAL 'docs/knowledge-base/concepts/ident\.md' \
+      && record_pass "doctrine: (MUTATION identificador) sem a borda de identificador, foo_latest reprova — o corte é load-bearing" \
+      || record_fail "doctrine: (MUTATION identificador)" "sem a borda o caso 'ident' ainda passou — o corte não é load-bearing"
+  fi
+  # (M3) tirar a exceção do ponto de fim de frase faz «… é o latest.» sumir (falso negativo).
+  mi="$(_df_make_repo)"; mmi="${mi}/.claude/validation/doctrine-freshness.sh"
+  sed -i.bak 's/|\[.\](\[^\[:alnum:\]\]|\$)|\$)"/|$)"/' "${mmi}"
+  if grep -qF '|[.]([^[:alnum:]]|$)|$)"' "${mmi}"; then
+    record_fail "doctrine: (MUTATION fim-de-frase)" "a mutação não foi aplicada — âncora do sed mudou; teste não prova nada"
+  else
+    mout2="$(DOCTRINE_CLOCK_TRUST=attested bash "${mmi}" "${mi}" --list-file "${mi}/.claude/validation/df-list.txt" --format tsv 2>/dev/null || true)"
+    _df_has "${mout2}" SOFT LEXICAL 'docs/knowledge-base/concepts/fimfrase\.md' \
+      && record_fail "doctrine: (MUTATION fim-de-frase)" "sem a exceção do ponto, 'latest.' no fim da frase ainda acendeu — a exceção não é load-bearing" \
+      || record_pass "doctrine: (MUTATION fim-de-frase) sem a exceção do ponto, «… é o latest.» some — a exceção é load-bearing"
   fi
 
   # =========================================================================
@@ -37714,6 +39017,7 @@ _family run_forced_model_selftests
 _family run_pre_push_selftests
 _family run_resolve_target_selftests
 _family run_member_path_selftests
+_family run_mutant_positive_control_selftests
 _family run_private_name_selftests
 
 # Modo reconcile-inputs — insumos determinísticos do /meta:co-announce --reconcile (conciliação de backlog).
@@ -38067,7 +39371,438 @@ run_session_velocity_selftests() {
 _family run_session_velocity_selftests
 
 # Modo githook — idem (hook nativo Onion; cenários self-contained em mktemp).
+# ── pre-merge-commit (SAC-1023): o merge SEM conflito chama o pre-merge-commit, não o pre-commit (githooks(5));
+# sem ele o gate do Onion não roda nesse caminho. Repo de brinquedo com gate falso (barra quando o índice traz
+# GATE_FAIL); cada caso roda contra o hook intacto e contra o mutante, e o _prove_mutation exige que o mutante morda.
+run_pre_merge_commit_selftests() {
+  local hook="${REPO_ROOT}/.githooks/pre-merge-commit"
+  local tpl="${REPO_ROOT}/.claude/utils/adopt/githook-pre-merge-commit-onion.tpl"
+  local helper="${REPO_ROOT}/.claude/utils/adopt/install-onion-githook.sh"
+  local f; for f in "${hook}" "${tpl}" "${helper}"; do [ -f "${f}" ] || { record_fail "pre-merge-commit" "ausente: ${f}"; return; }; done
+  local base; base="$(mktemp -d)"
+  # _pmc_toy <dir> <hook> <gate: fail|ok|noexec> → repo com main e feat divergentes, sem conflito; o merge fica por fazer
+  _pmc_toy() {
+    local r="$1"; mkdir -p "${r}/.githooks"
+    git -C "${r}" init -q -b main; git -C "${r}" config user.email t@t; git -C "${r}" config user.name t
+    git -C "${r}" config core.hooksPath .githooks
+    cp "$2" "${r}/.githooks/pre-merge-commit"; chmod +x "${r}/.githooks/pre-merge-commit"
+    if [ "$3" = fix ]; then printf '#!/bin/sh\necho regen > projection.md; git add projection.md\nexit 0\n' > "${r}/.githooks/pre-commit"
+    else printf '#!/bin/sh\ncase "$(git diff --cached --name-only)" in *GATE_FAIL*) echo gate-barrou >&2; exit 1;; esac\nexit 0\n' > "${r}/.githooks/pre-commit"; fi
+    [ "$3" = noexec ] || chmod +x "${r}/.githooks/pre-commit"
+    echo a > "${r}/a"; git -C "${r}" add a; git -C "${r}" commit -qm a --no-verify
+    git -C "${r}" checkout -qb feat; echo b > "${r}/b"; git -C "${r}" add b; git -C "${r}" commit -qm b --no-verify
+    git -C "${r}" checkout -q main
+    if [ "$3" = ok ] || [ "$3" = fix ]; then echo c > "${r}/c"; git -C "${r}" add c; else echo x > "${r}/GATE_FAIL"; git -C "${r}" add GATE_FAIL; fi
+    git -C "${r}" commit -qm c --no-verify; git -C "${r}" checkout -q feat
+  }
+  # (m1) gate que falha ⇒ o merge sem conflito aborta antes do commit (HEAD fica no b)
+  _pmc_m1() { local r="${base}/m1-$2" h0 rc=0; _pmc_toy "${r}" "$1" fail; h0="$(git -C "${r}" rev-parse HEAD)"
+    git -C "${r}" merge -q --no-edit main >"${r}.out" 2>&1 || rc=$?
+    [ "${rc}" != 0 ] && [ "$(git -C "${r}" rev-parse HEAD)" = "${h0}" ] && grep -q gate-barrou "${r}.out"; }
+  # (m2) gate que passa ⇒ o merge sai com o commit de merge (o hook não barra tudo)
+  _pmc_m2() { local r="${base}/m2-$2"; _pmc_toy "${r}" "$1" ok; git -C "${r}" merge -q --no-edit main >/dev/null 2>&1 \
+    && [ "$(git -C "${r}" rev-list --parents -n1 HEAD | wc -w)" = 3 ]; }
+  # (m3) pre-commit irmão NÃO executável ⇒ o merge falha fechado, dizendo por quê
+  _pmc_m3() { local r="${base}/m3-$2" rc=0; _pmc_toy "${r}" "$1" noexec
+    git -C "${r}" merge -q --no-edit main >"${r}.out" 2>&1 || rc=$?; [ "${rc}" != 0 ] && grep -q 'não é executável' "${r}.out"; }
+  local ri rm_
+  _pmc_m1 "${hook}" i && ri=0 || ri=1
+  sed 's|^ONION_PRE_MERGE_COMMIT=1 "${_onion_pc}" "$@" \|\| exit $?$|true|' "${hook}" > "${base}/mut1"; _pmc_m1 "${base}/mut1" m && rm_=0 || rm_=1
+  _prove_mutation "pre-merge-commit: (m1) merge sem conflito com gate falho aborta antes do commit" "${hook}" "${base}/mut1" "${ri}" "${rm_}"
+  _pmc_m2 "${hook}" i && ri=0 || ri=1
+  printf '#!/usr/bin/env bash\nexit 1\n' > "${base}/mut2"; _pmc_m2 "${base}/mut2" m && rm_=0 || rm_=1
+  _prove_mutation "pre-merge-commit: (m2) merge sem conflito com gate ok sai com o commit de merge" "${hook}" "${base}/mut2" "${ri}" "${rm_}"
+  _pmc_m3 "${hook}" i && ri=0 || ri=1
+  sed 's|^if ! \[ -x "${_onion_pc}" \]; then$|if false; then|' "${hook}" > "${base}/mut3"; _pmc_m3 "${base}/mut3" m && rm_=0 || rm_=1
+  _prove_mutation "pre-merge-commit: (m3) pre-commit não executável faz o merge falhar fechado, dizendo por quê" "${hook}" "${base}/mut3" "${ri}" "${rm_}"
+  # (m7) o gate que corrige o índice (projeção regenerada, recarimbo) faz o merge parar com o MERGE_HEAD, em vez de o
+  #      git gravar a árvore de antes da correção (refutador do SAC-1023); o `git commit` seguinte grava com ela
+  _pmc_m7() { local r="${base}/m7-$2" h0 rc=0; _pmc_toy "${r}" "$1" fix; h0="$(git -C "${r}" rev-parse HEAD)"
+    git -C "${r}" merge -q --no-edit main >"${r}.out" 2>&1 || rc=$?
+    [ "${rc}" != 0 ] && [ "$(git -C "${r}" rev-parse HEAD)" = "${h0}" ] && grep -q 'corrigiu o índice' "${r}.out" \
+      && git -C "${r}" rev-parse -q --verify MERGE_HEAD >/dev/null && git -C "${r}" commit -q --no-edit >/dev/null 2>&1 \
+      && git -C "${r}" cat-file -e HEAD:projection.md 2>/dev/null; }
+  _pmc_m7 "${hook}" i && ri=0 || ri=1
+  sed 's|^if \[ "${_onion_t0}" != "${_onion_t1}" \]; then$|if false; then|' "${hook}" > "${base}/mut7"; _pmc_m7 "${base}/mut7" m && rm_=0 || rm_=1
+  _prove_mutation "pre-merge-commit: (m7) gate que corrige o índice para o merge, e o git commit grava a correção" "${hook}" "${base}/mut7" "${ri}" "${rm_}"
+  # (m4) o hook do core é cópia do template do adotante: um só conteúdo, sem deriva
+  if cmp -s "${hook}" "${tpl}"; then record_pass "pre-merge-commit: (m4) o hook do core é o template do adotante"
+  else record_fail "pre-merge-commit: (m4)" "o .githooks/pre-merge-commit divergiu do githook-pre-merge-commit-onion.tpl"; fi
+  # (m5) a instalação no adotante provisiona o pre-merge-commit executável; o de terceiro vira sidecar; o Onion
+  #      antigo é refrescado. O mutante grava o hook com outro nome (o git não o chamaria).
+  _pmc_m5() { local d="${base}/m5-$2"; mkdir -p "${d}/a" "${d}/b/.githooks" "${d}/c/.githooks"
+    git -C "${d}/a" init -q; git -C "${d}/b" init -q; git -C "${d}/c" init -q
+    printf '#!/bin/sh\necho meu-merge\n' > "${d}/b/.githooks/pre-merge-commit"
+    printf '#!/bin/sh\n# Onion — pre-merge-commit hook NATIVO (versão velha)\nexit 0\n' > "${d}/c/.githooks/pre-merge-commit"
+    bash "$1" "${d}/a" >/dev/null 2>&1; bash "$1" "${d}/b" >/dev/null 2>&1; bash "$1" "${d}/c" >/dev/null 2>&1
+    [ -x "${d}/a/.githooks/pre-merge-commit" ] && cmp -s "${tpl}" "${d}/a/.githooks/pre-merge-commit" \
+      && grep -q meu-merge "${d}/b/.githooks/pre-merge-commit" && [ -f "${d}/b/.githooks/pre-merge-commit.onion" ] \
+      && cmp -s "${tpl}" "${d}/c/.githooks/pre-merge-commit"; }
+  # os mutantes dos helpers vivem numa CÓPIA do diretório adopt/ (o helper acha template e irmãos pelo próprio
+  # diretório), nunca na árvore viva (refutador do SAC-1023: rodada interrompida deixava o mutante untracked)
+  local adc="${base}/adopt"; cp -r "${helper%/*}" "${adc}"
+  _pmc_m5 "${helper}" i && ri=0 || ri=1
+  sed 's|^MHOOK="${HOOKDIR}/pre-merge-commit"$|MHOOK="${HOOKDIR}/pre-merge-commit.off"|' "${helper}" > "${adc}/install-onion-githook.sh"
+  _pmc_m5 "${adc}/install-onion-githook.sh" m && rm_=0 || rm_=1
+  cp "${adc}/install-onion-githook.sh" "${base}/mut5"; cp "${helper}" "${adc}/install-onion-githook.sh"
+  _prove_mutation "pre-merge-commit: (m5) a instalação no adotante provisiona, respeita o de terceiro e refresca o Onion antigo" "${helper}" "${base}/mut5" "${ri}" "${rm_}"
+  # (m6) desenho (B) do SAC-1023: o --update deixa o merge do framework PENDENTE (MERGE_HEAD, delta no índice), sem
+  #      hook pulado; o commit durável o conclui com os hooks ligados. O mutante tira o --no-commit.
+  local vb="${helper%/*}/vendor-branch.sh" dc="${helper%/*}/durable-commit.sh"
+  export GIT_AUTHOR_NAME=onion-selftest GIT_AUTHOR_EMAIL=ci@onion.test GIT_COMMITTER_NAME=onion-selftest GIT_COMMITTER_EMAIL=ci@onion.test
+  # _pmc_vb <vendor-branch> <tag> <modo: ok|bad|same|untracked> → "rc MH|semMH <spec>" depois do update de v1 para v2.
+  #   O gate de brinquedo barra se o STAGED tem GATE_FAIL e registra o que viu em <alvo>.gate; o commit-msg registra em <alvo>.msg.
+  _pmc_vb() { local c="${base}/vb-$2/c" t="${base}/vb-$2/a" ib rc=0; mkdir -p "${c}/docs/meta-specs" "${t}/src"
+    git -C "${c}" init -q; printf 'spec v1\n' > "${c}/docs/meta-specs/spec.md"; git -C "${c}" add -A; git -C "${c}" commit -qm v1
+    git -C "${t}" init -q; printf 'produto\n' > "${t}/src/app.js"; git -C "${c}" archive HEAD -- docs | tar -x -C "${t}"
+    git -C "${t}" add -A; git -C "${t}" commit -qm adopt; ib="$(git -C "${t}" rev-parse --abbrev-ref HEAD)"
+    bash "$1" seed "${t}" "${ib}" >/dev/null 2>&1
+    printf 'produto v2\n' > "${t}/src/app.js"; git -C "${t}" commit -qam "produto anda"
+    mkdir -p "${t}/.githooks"; cp "${hook}" "${t}/.githooks/pre-merge-commit"
+    printf '#!/bin/sh\ngit diff --cached --name-only >> "%s.gate"\ncase "$(git diff --cached --name-only)" in *GATE_FAIL*) echo gate-barrou >&2; exit 1;; esac\nexit 0\n' "${t}" > "${t}/.githooks/pre-commit"
+    printf '#!/bin/sh\necho msg >> "%s.msg"\n' "${t}" > "${t}/.githooks/commit-msg"
+    chmod +x "${t}/.githooks/"*; git -C "${t}" add .githooks; git -C "${t}" commit -qm hooks --no-verify
+    git -C "${t}" config core.hooksPath .githooks; : > "${t}.gate"
+    printf 'spec v2\n' > "${c}/docs/meta-specs/spec.md"
+    [ "$3" = bad ] && printf 'x\n' > "${c}/docs/meta-specs/GATE_FAIL.md"
+    [ "$3" = untracked ] && printf 'novo\n' > "${c}/docs/meta-specs/novo.md" && printf 'meu\n' > "${t}/docs/meta-specs/novo.md"
+    git -C "${c}" add -A; git -C "${c}" commit -qm v2
+    [ "$3" = same ] && printf 'spec v2\n' > "${t}/docs/meta-specs/spec.md" && git -C "${t}" commit -qam "à mão" --no-verify
+    bash "$1" update "${t}" "${c}" "$(git -C "${c}" rev-parse --short=12 HEAD)" "${ib}" >/dev/null 2>&1 || rc=$?
+    echo "${rc} $(git -C "${t}" rev-parse -q --verify MERGE_HEAD >/dev/null && echo MH || echo semMH) $(cat "${t}/docs/meta-specs/spec.md")"; }
+  local o6; o6="$(_pmc_vb "${vb}" i6 ok)"; [ "${o6}" = "0 MH spec v2" ] && ri=0 || ri=1
+  sed 's|merge --no-commit --no-ff "\$VENDOR"|merge --no-ff "$VENDOR"|' "${vb}" > "${base}/mut6"
+  cp "${base}/mut6" "${adc}/vendor-branch.sh"; [ "$(_pmc_vb "${adc}/vendor-branch.sh" m6 ok)" = "0 MH spec v2" ] && rm_=0 || rm_=1
+  cp "${vb}" "${adc}/vendor-branch.sh"
+  _prove_mutation "pre-merge-commit: (m6) o --update deixa o merge do framework pendente, sem hook pulado (${o6})" "${vb}" "${base}/mut6" "${ri}" "${rm_}"
+  # (m13) merge que FALHA sem conflito (untracked do alvo seria sobrescrito: git rc 2, sem MERGE_HEAD) é erro rc 15,
+  #       nunca «nada a mergear» rc 0 (achado 5 da passada). O mutante devolve o ramo antigo.
+  local o13; o13="$(_pmc_vb "${vb}" i13 untracked)"; [ "${o13}" = "15 semMH spec v1" ] && ri=0 || ri=1
+  python3 - "${vb}" "${base}/mut13" <<'PMC_PY'
+import sys
+s = open(sys.argv[1], encoding='utf-8').read()
+i = s.index('  # Sem conflito e merge NÃO-ZERO é sempre erro'); j = s.index('  return 15\n', i) + len('  return 15\n')
+open(sys.argv[2], 'w', encoding='utf-8').write(s[:i] + '  echo "Onion: nada a mergear."; return 0\n' + s[j:])
+PMC_PY
+  cp "${base}/mut13" "${adc}/vendor-branch.sh"; [ "$(_pmc_vb "${adc}/vendor-branch.sh" m13 untracked)" = "15 semMH spec v1" ] && rm_=0 || rm_=1
+  cp "${vb}" "${adc}/vendor-branch.sh"
+  _prove_mutation "pre-merge-commit: (m13) merge que falha sem conflito sai rc 15, não «nada a mergear» (${o13})" "${vb}" "${base}/mut13" "${ri}" "${rm_}"
+  # (m9) o commit durável CONCLUI o merge com o gate (sem ONION_DURABLE_VERIFY): o framework traz GATE_FAIL ⇒ rc 1 e o
+  #      merge segue pendente. (m9b) gate verde ⇒ merge de 2 pais, o pre-commit viu o delta do framework e o commit-msg
+  #      rodou. O mutante liga o --no-verify no commit final.
+  # _pmc_dc <durable> <tag> <modo> [BR] → "rc MH|semMH pais gate-viu-spec msg"
+  _pmc_dc() { local t="${base}/vb-$2/a" br rc=0; _pmc_vb "${vb}" "$2" "$3" >/dev/null; br="${4:-$(git -C "${t}" rev-parse --abbrev-ref HEAD)}"
+    bash "$1" "${t}" update pin "${br}" >/dev/null 2>&1 || rc=$?
+    echo "${rc} $(git -C "${t}" rev-parse -q --verify MERGE_HEAD >/dev/null && echo MH || echo semMH) $(($(git -C "${t}" rev-list --parents -n1 HEAD | wc -w)-1)) $(grep -c 'spec.md' "${t}.gate") $([ -s "${t}.msg" ] && echo msg || echo semmsg) $(grep -q 'atualizar o Onion para o pin' <<< "$(git -C "${t}" log -1 --format=%s)" && echo msgmerge || echo msgoutra)"; }
+  sed 's|^\[ "${_merging}" = 1 \] && _nv=().*$|:|' "${dc}" > "${base}/mut9"
+  local o9; o9="$(_pmc_dc "${dc}" i9 bad)"; case "${o9}" in "1 MH 1 "[1-9]*) ri=0;; *) ri=1;; esac
+  case "$(_pmc_dc "${base}/mut9" m9 bad)" in "1 MH 1 "[1-9]*) rm_=0;; *) rm_=1;; esac
+  _prove_mutation "pre-merge-commit: (m9) o commit durável conclui o merge com o gate, e o gate vermelho o deixa pendente (${o9})" "${dc}" "${base}/mut9" "${ri}" "${rm_}"
+  local o9b; o9b="$(_pmc_dc "${dc}" i9b ok)"; case "${o9b}" in "0 semMH 2 "[1-9]*" msg "*) ri=0;; *) ri=1;; esac
+  case "$(_pmc_dc "${base}/mut9" m9b ok)" in "0 semMH 2 "[1-9]*" msg "*) rm_=0;; *) rm_=1;; esac
+  _prove_mutation "pre-merge-commit: (m9b) gate verde: merge de 2 pais, o pre-commit viu o framework e o commit-msg rodou (${o9b})" "${dc}" "${base}/mut9" "${ri}" "${rm_}"
+  # (m9c) a conclusão leva a mensagem do merge (MERGE_MSG do helper), não a de instalação. O mutante tira o -F.
+  sed 's|^  \[ -n "${_mm}" \] \&\& \[ -s "${_mm}" \] \&\& _msg=(--cleanup=strip -F "${_mm}")$|  :|' "${dc}" > "${base}/mut9c"
+  case "${o9b}" in *" msgmerge") ri=0;; *) ri=1;; esac
+  case "$(_pmc_dc "${base}/mut9c" m9c ok)" in *" msgmerge") rm_=0;; *) rm_=1;; esac
+  _prove_mutation "pre-merge-commit: (m9c) o commit durável conclui o merge com a mensagem do helper (MERGE_MSG)" "${dc}" "${base}/mut9c" "${ri}" "${rm_}"
+  # (m11) com merge pendente, BR diferente da branch atual ⇒ rc 4 e o merge intacto (medido: checkout -b apaga o
+  #       MERGE_HEAD calado). O mutante troca a recusa pelo checkout -b.
+  python3 - "${dc}" "${base}/mut11" <<'PMC_PY'
+import sys
+s = open(sys.argv[1], encoding='utf-8').read()
+i = s.index('  if [ "${_cur}" != "${BR}" ]; then'); j = s.index('    exit 4\n  fi\n', i) + len('    exit 4\n  fi\n')
+open(sys.argv[2], 'w', encoding='utf-8').write(s[:i] + '  git -C "${DEST}" checkout -b "${BR}" >/dev/null 2>&1 || true\n' + s[j:])
+PMC_PY
+  local o11; o11="$(_pmc_dc "${dc}" i11 ok outra)"; case "${o11}" in "4 MH 1 "*) ri=0;; *) ri=1;; esac
+  case "$(_pmc_dc "${base}/mut11" m11 ok outra)" in "4 MH 1 "*) rm_=0;; *) rm_=1;; esac
+  _prove_mutation "pre-merge-commit: (m11) merge pendente e BR de outra branch: recusa rc 4, nunca troca de branch (${o11})" "${dc}" "${base}/mut11" "${ri}" "${rm_}"
+  # (m12) merge pendente com índice igual ao HEAD (o adotante já tinha o conteúdo): o durável conclui o merge, não sai
+  #       «nada novo a commitar» com o MERGE_HEAD pendurado. O mutante tira a guarda do _merging.
+  sed 's|^if \[ "${_merging}" = 0 \] && git -C "${DEST}" diff --cached --quiet|if git -C "${DEST}" diff --cached --quiet|' "${dc}" > "${base}/mut12"
+  local o12; o12="$(_pmc_dc "${dc}" i12 same)"; case "${o12}" in "0 semMH 2 "*) ri=0;; *) ri=1;; esac
+  case "$(_pmc_dc "${base}/mut12" m12 same)" in "0 semMH 2 "*) rm_=0;; *) rm_=1;; esac
+  _prove_mutation "pre-merge-commit: (m12) merge pendente sem mudança de árvore: o durável conclui o merge (${o12})" "${dc}" "${base}/mut12" "${ri}" "${rm_}"
+  # (m9d) depois de um conflito o MERGE_MSG traz o bloco «Conflicts:» comentado: a conclusão o tira, com o commentChar
+  #       do adotante (aqui «;», a 4ª passada mediu o awk antigo deixando-o no corpo). O mutante tira o --cleanup=strip.
+  _pmc_m9d() { local t="${base}/vb-$2/a" br mm; _pmc_vb "${vb}" "$2" ok >/dev/null; br="$(git -C "${t}" rev-parse --abbrev-ref HEAD)"
+    git -C "${t}" config core.commentChar ';'
+    mm="$(git -C "${t}" rev-parse --path-format=absolute --git-path MERGE_MSG)"; printf '\n; Conflicts:\n;\tdocs/x.md\n' >> "${mm}"
+    bash "$1" "${t}" update pin "${br}" >/dev/null 2>&1 || return 1
+    ! grep -q 'Conflicts' <<< "$(git -C "${t}" log -1 --format=%B)"; }
+  _pmc_m9d "${dc}" i9d && ri=0 || ri=1
+  sed 's|_msg=(--cleanup=strip -F "${_mm}")|_msg=(-F "${_mm}")|' "${dc}" > "${base}/mut9d"; _pmc_m9d "${base}/mut9d" m9d && rm_=0 || rm_=1
+  _prove_mutation "pre-merge-commit: (m9d) a conclusão tira o bloco «Conflicts:» do MERGE_MSG, com o commentChar do adotante" "${dc}" "${base}/mut9d" "${ri}" "${rm_}"
+  # (m9e) core.commentChar=auto: o merge grava o bloco com «#», e a conclusão o tira (o auto do commit escolheria outro
+  #       caractere e não tiraria nada: 5ª passada). O mutante tira a fixação do «#».
+  _pmc_m9e() { local t="${base}/vb-$2/a" br mm; _pmc_vb "${vb}" "$2" ok >/dev/null; br="$(git -C "${t}" rev-parse --abbrev-ref HEAD)"
+    git -C "${t}" config core.commentChar auto
+    mm="$(git -C "${t}" rev-parse --path-format=absolute --git-path MERGE_MSG)"; printf '\n# Conflicts:\n#\tdocs/x.md\n' >> "${mm}"
+    bash "$1" "${t}" update pin "${br}" >/dev/null 2>&1 || return 1
+    ! grep -q 'Conflicts' <<< "$(git -C "${t}" log -1 --format=%B)"; }
+  _pmc_m9e "${dc}" i9e && ri=0 || ri=1
+  sed 's|\[Aa\]\[Uu\]\[Tt\]\[Oo\]) _gcc=(-c core.commentChar=.#.) ;;|[Aa][Uu][Tt][Oo]) : ;;|' "${dc}" > "${base}/mut9e"; _pmc_m9e "${base}/mut9e" m9e && rm_=0 || rm_=1
+  _prove_mutation "pre-merge-commit: (m9e) com core.commentChar=auto a conclusão tira o bloco «# Conflicts:» do merge" "${dc}" "${base}/mut9e" "${ri}" "${rm_}"
+  # (m19) os arrays que podem sair VAZIOS na linha do commit (_gcc, _nv) expandem pela forma ${a[@]+"${a[@]}"}: no bash
+  #       3.2 (macOS) e 4.3, "${a[@]}" vazio sob set -u é «unbound variable» e o commit durável cai (6ª passada, medido
+  #       em container). Guarda estática, porque a bancada roda no bash do sistema. O mutante volta à forma crua.
+  _pmc_m19() { grep -q 'git ${_gcc\[@\]+"${_gcc\[@\]}"} -C "${DEST}" commit ${_nv\[@\]+"${_nv\[@\]}"}' "$1"; }
+  _pmc_m19 "${dc}" && ri=0 || ri=1
+  sed 's|git ${_gcc\[@\]+"${_gcc\[@\]}"} -C "${DEST}" commit ${_nv\[@\]+"${_nv\[@\]}"}|git "${_gcc[@]}" -C "${DEST}" commit "${_nv[@]}"|' "${dc}" > "${base}/mut19"
+  _pmc_m19 "${base}/mut19" && rm_=0 || rm_=1
+  _prove_mutation "pre-merge-commit: (m19) a linha do commit durável expande os arrays vazios na forma segura do bash 3.2/4.3" "${dc}" "${base}/mut19" "${ri}" "${rm_}"
+  # Passada final do SAC-1023 (a que leu a branch inteira): nada no fluxo do --update pode concluir ou apagar o merge
+  # pendente, e o pre-merge-commit não roda pre-commit de terceiro. Os mutantes são feitos por python (troca exata).
+  _pmc_mut() { python3 -I -c 'import sys; s=open(sys.argv[1],encoding="utf-8").read(); o=sys.argv[3]; assert s.count(o)==1, o; open(sys.argv[2],"w",encoding="utf-8").write(s.replace(o,sys.argv[4]))' "$@"; }
+  # (m20) re-rodar o --update com o merge pendente PARA (rc 2) e o MERGE_HEAD fica (o checkout o apagava calado)
+  _pmc_m20() { local t="${base}/vb-$2/a" c="${base}/vb-$2/c" ib rc=0; [ "$(_pmc_vb "$1" "$2" ok)" = "0 MH spec v2" ] || return 1
+    ib="$(git -C "${t}" rev-parse --abbrev-ref HEAD)"
+    bash "$1" update "${t}" "${c}" "$(git -C "${c}" rev-parse --short=12 HEAD)" "${ib}" >"${t}.rr" 2>&1 || rc=$?
+    [ "${rc}" = 2 ] && git -C "${t}" rev-parse -q --verify MERGE_HEAD >/dev/null && grep -q 'merge PENDENTE' "${t}.rr"; }
+  _pmc_m20 "${vb}" i20 && ri=0 || ri=1
+  _pmc_mut "${vb}" "${base}/mut20" '  if git -C "$T" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+    echo "ERRO: há um merge PENDENTE' '  if false; then
+    echo "ERRO: há um merge PENDENTE'
+  cp "${base}/mut20" "${adc}/vendor-branch.sh"; _pmc_m20 "${adc}/vendor-branch.sh" m20 && rm_=0 || rm_=1; cp "${vb}" "${adc}/vendor-branch.sh"
+  _prove_mutation "pre-merge-commit: (m20) re-rodar o --update com o merge pendente para rc 2 sem apagar o MERGE_HEAD" "${vb}" "${base}/mut20" "${ri}" "${rm_}"
+  # (m21) a prova de vida do gate recusa com merge pendente: o commit-sonda + reset --soft o concluía e apagava
+  local vg="${REPO_ROOT}/ops/verify-adopter-gate.sh"
+  _pmc_m21() { local t="${base}/vb-$2/a" rc=0; [ "$(_pmc_vb "${vb}" "$2" ok)" = "0 MH spec v2" ] || return 1
+    bash "$1" "${t}" >"${t}.vr" 2>&1 || rc=$?; [ "${rc}" != 0 ] && git -C "${t}" rev-parse -q --verify MERGE_HEAD >/dev/null; }
+  _pmc_m21 "${vg}" i21 && ri=0 || ri=1
+  _pmc_mut "${vg}" "${base}/mut21" 'if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+  echo "✗ há um merge PENDENTE' 'if false; then
+  echo "✗ há um merge PENDENTE'
+  _pmc_m21 "${base}/mut21" m21 && rm_=0 || rm_=1
+  _prove_mutation "pre-merge-commit: (m21) a prova de vida do gate recusa com merge pendente e o MERGE_HEAD fica" "${vg}" "${base}/mut21" "${ri}" "${rm_}"
+  # (m21b) o instalador ADIA a prova com merge pendente (rc 0), em vez de falhar a adoção
+  _pmc_m21b() { local t="${base}/vb-$2/a" rc=0; [ "$(_pmc_vb "${vb}" "$2" ok)" = "0 MH spec v2" ] || return 1
+    mkdir -p "${t}/.claude/validation"; printf '#!/bin/sh\nexit 0\n' > "${t}/.claude/validation/lint-artifacts.sh"  # passa do «alvo sem lint»
+    bash "$1" "${t}" >"${t}.ir" 2>&1 || rc=$?
+    [ "${rc}" = 0 ] && grep -q 'merge PENDENTE no alvo' "${t}.ir" && git -C "${t}" rev-parse -q --verify MERGE_HEAD >/dev/null; }
+  _pmc_m21b "${helper}" i21b && ri=0 || ri=1
+  _pmc_mut "${helper}" "${base}/mut21b" 'if git -C "${DEST}" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+  # o --update' 'if false; then
+  # o --update'
+  cp "${base}/mut21b" "${adc}/install-onion-githook.sh"; _pmc_m21b "${adc}/install-onion-githook.sh" m21b && rm_=0 || rm_=1
+  cp "${helper}" "${adc}/install-onion-githook.sh"
+  _prove_mutation "pre-merge-commit: (m21b) o instalador adia a prova de vida com merge pendente, rc 0" "${helper}" "${base}/mut21b" "${ri}" "${rm_}"
+  # (m22) pre-commit ATIVO de terceiro: o pre-merge-commit do Onion vai para o sidecar (o novo e o já instalado)
+  _pmc_m22() { local d="${base}/m22-$2"; mkdir -p "${d}/n/.githooks" "${d}/o/.githooks"; git -C "${d}/n" init -q; git -C "${d}/o" init -q
+    printf '#!/bin/sh\nnpx prettier --write .\n' | tee "${d}/n/.githooks/pre-commit" > "${d}/o/.githooks/pre-commit"
+    cp "${tpl}" "${d}/o/.githooks/pre-merge-commit"
+    bash "$1" "${d}/n" >/dev/null 2>&1; bash "$1" "${d}/o" >/dev/null 2>&1
+    [ ! -e "${d}/n/.githooks/pre-merge-commit" ] && [ -x "${d}/n/.githooks/pre-merge-commit.onion" ] \
+      && [ ! -e "${d}/o/.githooks/pre-merge-commit" ] && [ -x "${d}/o/.githooks/pre-merge-commit.onion" ]; }
+  _pmc_m22 "${helper}" i && ri=0 || ri=1
+  _pmc_mut "${helper}" "${base}/mut22" 'elif [ -f "${HOOK}" ] && ! grep -qF "${ONION_MARK}" "${HOOK}" 2>/dev/null; then
+  # O pre-commit ATIVO' 'elif false; then
+  # O pre-commit ATIVO'
+  cp "${base}/mut22" "${adc}/install-onion-githook.sh"; _pmc_m22 "${adc}/install-onion-githook.sh" m && rm_=0 || rm_=1
+  cp "${helper}" "${adc}/install-onion-githook.sh"
+  _prove_mutation "pre-merge-commit: (m22) pre-commit ativo de terceiro leva o pre-merge-commit do Onion para o sidecar" "${helper}" "${base}/mut22" "${ri}" "${rm_}"
+  # (m23) re-rodar o --update SEM farol com o merge pendente: o dedicated-branch.sh para rc 2 dizendo «nunca git
+  #       stash», em vez de mandar «guardar» (o stash apaga o MERGE_HEAD calado — 2ª passada final do SAC-1023)
+  local db="${REPO_ROOT}/.claude/utils/adopt/dedicated-branch.sh"
+  _pmc_m23() { local t="${base}/vb-$2/a" rc=0; [ "$(_pmc_vb "${vb}" "$2" ok)" = "0 MH spec v2" ] || return 1
+    bash "$1" "${t}" "chore/onion-update-x" "$(git -C "${t}" rev-parse --abbrev-ref HEAD)" >"${t}.db" 2>&1 || rc=$?
+    [ "${rc}" = 2 ] && grep -q 'Nunca git stash' "${t}.db" && git -C "${t}" rev-parse -q --verify MERGE_HEAD >/dev/null; }
+  _pmc_m23 "${db}" i23 && ri=0 || ri=1
+  _pmc_mut "${db}" "${base}/mut23" 'if git -C "${TOP}" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then' 'if false; then'
+  # a cópia em ${adc} só acha o farol (HERE/../../validation/session-beacon.sh) se ele estiver lá: sem ele o script
+  # vai para a worktree e o mutante «morderia» por outro motivo (3ª passada de verificação do SAC-1023)
+  local dbd="${base}/u/adopt"; mkdir -p "${dbd}" "${base}/validation"; cp "${REPO_ROOT}/.claude/validation/session-beacon.sh" "${base}/validation/"
+  cp "${adc}/"*.sh "${dbd}/" 2>/dev/null; cp "${db}" "${dbd}/dedicated-branch.sh"
+  _pmc_m23 "${dbd}/dedicated-branch.sh" c23 || record_fail "pre-merge-commit: (m23)" "o controle (cópia SEM mutação em ${dbd}) não dá rc 2: o mutante não provaria a guarda"
+  cp "${base}/mut23" "${dbd}/dedicated-branch.sh"; _pmc_m23 "${dbd}/dedicated-branch.sh" m23 && rm_=0 || rm_=1
+  _prove_mutation "pre-merge-commit: (m23) re-rodar o --update sem farol com merge pendente para rc 2 no dedicated-branch, sem stash" "${db}" "${base}/mut23" "${ri}" "${rm_}"
+  # (m24) o early-exit «Já atualizado» do adopt.md vem DEPOIS da parada por merge pendente (o re-carimbo no disco
+  #       faz o pin bater): guarda de ordem no doc, porque o trecho roda no fluxo do comando, não na bancada
+  local adm="${REPO_ROOT}/.claude/commands/meta/adopt.md"
+  _pmc_m24() { awk '/rev-parse -q --verify MERGE_HEAD .*merge PENDENTE em \$_w/{g=NR} /echo "Já atualizado \(\$NOW\)\./{e=NR} END{exit !(g && e && g<e)}' "$1"; }
+  _pmc_m24 "${adm}" && ri=0 || ri=1
+  grep -v 'merge PENDENTE em \$_w' "${adm}" > "${base}/mut24"; _pmc_m24 "${base}/mut24" && rm_=0 || rm_=1
+  _prove_mutation "pre-merge-commit: (m24) o adopt.md para no merge pendente antes do early-exit «Já atualizado»" "${adm}" "${base}/mut24" "${ri}" "${rm_}"
+  # (m25) a parada do adopt.md vê o merge pendente numa WORKTREE irmã chore/onion-update-* (o MERGE_HEAD é por
+  #       worktree; com farol o merge vive lá). Roda o trecho do próprio doc, extraído do comentário ao done.
+  _pmc_m25() { local r="${base}/m25-$2" rc=0; sed -n '/^# Merge PENDENTE de rodada anterior/,/^done < <(/p' "$1" > "${r}.sh"
+    [ -s "${r}.sh" ] || return 1
+    mkdir -p "${r}"; git -C "${r}" init -q -b main; echo a > "${r}/a"; git -C "${r}" add a; git -C "${r}" commit -qm a --no-verify
+    git -C "${r}" checkout -qb feat; echo b > "${r}/b"; git -C "${r}" add b; git -C "${r}" commit -qm b --no-verify; git -C "${r}" checkout -q main
+    git -C "${r}" worktree add -q -b chore/onion-update-x "${r}-wt" main; echo c > "${r}-wt/c"; git -C "${r}-wt" add c; git -C "${r}-wt" commit -qm c --no-verify
+    git -C "${r}-wt" merge -q --no-commit --no-ff feat >/dev/null 2>&1
+    git -C "${r}-wt" rev-parse -q --verify MERGE_HEAD >/dev/null || return 1
+    TARGET="${r}" bash "${r}.sh" >/dev/null 2>&1 || rc=$?; [ "${rc}" = 2 ]; }
+  _pmc_m25 "${adm}" i && ri=0 || ri=1
+  _pmc_mut "${adm}" "${base}/mut25" '/^branch refs\/heads\/chore\/onion-update-/{print w}' '/^NADA/{print w}'
+  _pmc_m25 "${base}/mut25" m && rm_=0 || rm_=1
+  _prove_mutation "pre-merge-commit: (m25) a parada do adopt.md vê o merge pendente na worktree irmã do update" "${adm}" "${base}/mut25" "${ri}" "${rm_}"
+  # (m18) merge da onion/vendor com arquivo ainda em CONFLITO: o commit durável recusa rc 4 e não grava marcadores
+  #       (3ª passada, A2: sem a checagem o `git add` stagearia os marcadores e o commit sairia rc 0). Mutante: if false.
+  _pmc_m18() { local r="${base}/m18-$2" rc=0; mkdir -p "${r}/.claude"; git -C "${r}" init -q -b feat
+    echo a > "${r}/.claude/f.md"; git -C "${r}" add -A; git -C "${r}" commit -qm a --no-verify
+    git -C "${r}" checkout -qb onion/vendor; echo v > "${r}/.claude/f.md"; git -C "${r}" commit -qam v --no-verify
+    git -C "${r}" checkout -q feat; echo meu > "${r}/.claude/f.md"; git -C "${r}" commit -qam meu --no-verify
+    git -C "${r}" merge -q --no-commit --no-ff onion/vendor >/dev/null 2>&1
+    bash "$1" "${r}" update pin feat >"${r}.out" 2>&1 || rc=$?
+    [ "${rc}" = 4 ] && git -C "${r}" rev-parse -q --verify MERGE_HEAD >/dev/null && grep -q 'em CONFLITO' "${r}.out"; }
+  _pmc_m18 "${dc}" i && ri=0 || ri=1
+  sed 's|^  if \[ -n "$(git -C "${DEST}" diff --name-only --diff-filter=U 2>/dev/null)" \]; then$|  if false; then|' "${dc}" > "${base}/mut18"; _pmc_m18 "${base}/mut18" m && rm_=0 || rm_=1
+  _prove_mutation "pre-merge-commit: (m18) merge da onion/vendor com conflito pendente: o commit durável recusa rc 4" "${dc}" "${base}/mut18" "${ri}" "${rm_}"
+  # (m16) merge pendente ALHEIO (MERGE_HEAD que não é o tip da onion/vendor) na mesma branch: o commit durável recusa
+  #       rc 4 e não o conclui (2ª passada, achado 6). O mutante tira a conferência por sha.
+  _pmc_m16() { local r="${base}/m16-$2" rc=0; mkdir -p "${r}/.claude"; git -C "${r}" init -q -b feat
+    echo a > "${r}/.claude/a.md"; git -C "${r}" add -A; git -C "${r}" commit -qm a --no-verify
+    git -C "${r}" branch onion/vendor; git -C "${r}" checkout -qb outra; echo o > "${r}/.claude/o.md"; git -C "${r}" add -A; git -C "${r}" commit -qm o --no-verify
+    git -C "${r}" checkout -q feat; echo m > "${r}/m"; git -C "${r}" add m; git -C "${r}" commit -qm m --no-verify
+    git -C "${r}" merge -q --no-commit --no-ff outra >/dev/null 2>&1
+    bash "$1" "${r}" update pin feat >"${r}.out" 2>&1 || rc=$?
+    [ "${rc}" = 4 ] && git -C "${r}" rev-parse -q --verify MERGE_HEAD >/dev/null && grep -q 'NÃO é o da onion/vendor' "${r}.out"; }
+  _pmc_m16 "${dc}" i && ri=0 || ri=1
+  sed 's|^  if \[ "${_mh}" != "${_vt}" \]; then$|  if false; then|' "${dc}" > "${base}/mut16"; _pmc_m16 "${base}/mut16" m && rm_=0 || rm_=1
+  _prove_mutation "pre-merge-commit: (m16) o commit durável recusa concluir um merge pendente alheio (rc 4)" "${dc}" "${base}/mut16" "${ri}" "${rm_}"
+  # (m17) o relatório do update mede o merge PENDENTE pelo índice, com a quebra por diretório (2ª passada, achado 5).
+  #       O mutante tira o ramo do MERGE_HEAD (o framework inteiro voltaria como «pendente», sem a quebra).
+  local adl="${helper%/*}/applied-delta.sh"
+  _pmc_m17() { local t="${base}/vb-$2/a" br; _pmc_vb "${vb}" "$2" ok >/dev/null; br="$(git -C "${t}" rev-parse --abbrev-ref HEAD)"
+    printf 'editado depois\n' >> "${t}/docs/meta-specs/spec.md"
+    bash "$1" "${t}" "${br}" >"${t}.ad" 2>&1; grep -q 'merge PENDENTE): [1-9][0-9]* no merge pendente + [1-9][0-9]* pendentes' "${t}.ad" && grep -q 'docs/meta-specs' "${t}.ad"; }
+  _pmc_m17 "${adl}" i17 && ri=0 || ri=1
+  sed 's|^if git -C "${W}" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then _to=(--cached)|if false; then _to=(--cached)|' "${adl}" > "${base}/mut17"
+  _pmc_m17 "${base}/mut17" m17 && rm_=0 || rm_=1
+  _prove_mutation "pre-merge-commit: (m17) o relatório do update mede o merge pendente pelo índice, por diretório" "${adl}" "${base}/mut17" "${ri}" "${rm_}"
+  # (m17b) com o merge pendente, o arquivo stageado e editado de novo (MM) é pendente: a parte fora do índice não entra
+  #        no commit. O mutante volta ao filtro antigo, que o descartava (4ª passada, A3).
+  python3 - "${adl}" "${base}/mut17b" <<'PMC_PY'
+import sys
+s = open(sys.argv[1], encoding='utf-8').read()
+o = "grep '^.[^ ]' <<<"
+assert s.count(o) == 1
+open(sys.argv[2], 'w', encoding='utf-8').write(s.replace(o, "grep -v '^[MADRCU][ MD]' <<<"))
+PMC_PY
+  _pmc_m17 "${base}/mut17b" m17b && rm_=0 || rm_=1
+  _prove_mutation "pre-merge-commit: (m17b) com o merge pendente, o arquivo editado fora do índice conta como pendente" "${adl}" "${base}/mut17b" "${ri}" "${rm_}"
+  # (m14) o lint-staged fica fora de TODO commit de merge (decisão do core): (A) concluir o merge da onion/vendor,
+  #       (B) concluir o merge de outra branch e (D) o merge automático pelo pre-merge-commit pulam, declarado com o sha;
+  #       (C) o commit comum roda o lint-staged. Mutante 1 liga o lint-staged no merge; mutante 2 o desliga no comum.
+  local pct="${helper%/*}/githook-pre-commit-onion.tpl"
+  _pmc_m14() { local r="${base}/m14-$2" a b c dd; mkdir -p "${r}/.githooks" "${r}/node_modules/.bin"
+    git -C "${r}" init -q -b feat; git -C "${r}" config core.hooksPath .githooks; cp "$1" "${r}/.githooks/pre-commit"; cp "${hook}" "${r}/.githooks/pre-merge-commit"
+    printf '#!/bin/sh\necho LS-RODOU >&2; exit 1\n' > "${r}/node_modules/.bin/lint-staged"; chmod +x "${r}/.githooks/"* "${r}/node_modules/.bin/lint-staged"
+    printf 'node_modules\n' > "${r}/.gitignore"; echo a > "${r}/a"; git -C "${r}" add -A; git -C "${r}" commit -qm a --no-verify
+    local x; for x in onion/vendor outra auto; do git -C "${r}" branch "${x}"; git -C "${r}" checkout -q "${x}"
+      echo "${x}" > "${r}/${x##*/}"; git -C "${r}" add -A; git -C "${r}" commit -qm "${x}" --no-verify; done
+    git -C "${r}" checkout -q feat; echo m > "${r}/m"; git -C "${r}" add m; git -C "${r}" commit -qm m --no-verify
+    git -C "${r}" merge -q --no-commit --no-ff onion/vendor >/dev/null 2>&1
+    git -C "${r}" commit -q --no-edit >"${r}.a" 2>&1 && grep -q "lint-staged pulado: commit de merge ($(git -C "${r}" rev-parse onion/vendor))" "${r}.a" && a=ok
+    git -C "${r}" merge -q --no-commit --no-ff outra >/dev/null 2>&1
+    git -C "${r}" commit -q --no-edit >"${r}.b" 2>&1 && grep -q "lint-staged pulado: commit de merge ($(git -C "${r}" rev-parse outra))" "${r}.b" && b=ok
+    git -C "${r}" merge -q --no-edit auto >"${r}.d" 2>&1 && grep -q "lint-staged pulado: commit de merge (em curso sobre HEAD" "${r}.d" && dd=ok
+    echo n > "${r}/n"; git -C "${r}" add n
+    git -C "${r}" commit -qm n >"${r}.c" 2>&1 || { grep -q LS-RODOU "${r}.c" && c=ok; }
+    echo "${a:-x}${b:-x}${dd:-x}${c:-x}"; }
+  local o14; o14="$(_pmc_m14 "${pct}" i)"; [ "${o14}" = okokokok ] && ri=0 || ri=1
+  sed 's#^if \[ "${ONION_PRE_MERGE_COMMIT:-}" = 1 \] || \[ -n "${_onion_mh}" \]; then$#if false; then#' "${pct}" > "${base}/mut14"
+  [ "$(_pmc_m14 "${base}/mut14" m)" = okokokok ] && rm_=0 || rm_=1
+  _prove_mutation "pre-merge-commit: (m14) o lint-staged pula em todo commit de merge, declarado com o sha (${o14})" "${pct}" "${base}/mut14" "${ri}" "${rm_}"
+  sed 's#^if \[ "${ONION_PRE_MERGE_COMMIT:-}" = 1 \] || \[ -n "${_onion_mh}" \]; then$#if true; then#' "${pct}" > "${base}/mut14b"
+  [ "$(_pmc_m14 "${base}/mut14b" n)" = okokokok ] && rm_=0 || rm_=1
+  _prove_mutation "pre-merge-commit: (m14b) num commit comum o lint-staged roda (a exceção não vaza)" "${pct}" "${base}/mut14b" "${ri}" "${rm_}"
+  # (m10) o /meta:adopt trata o rc 15 (merge que falhou sem conflito) como PARE, e o helper diz o motivo
+  local adoc="${REPO_ROOT}/.claude/commands/meta/adopt.md"
+  _pmc_m10() { grep -q '\*\*exit 15\*\* = o merge FALHOU sem conflito.*PARE' "$1" && grep -q 'FALHOU sem conflito' "${vb}"; }
+  _pmc_m10 "${adoc}" && ri=0 || ri=1
+  sed 's|\*\*exit 15\*\* = o merge FALHOU sem conflito|exit 15|' "${adoc}" > "${base}/mut10"; _pmc_m10 "${base}/mut10" && rm_=0 || rm_=1
+  _prove_mutation "pre-merge-commit: (m10) o /meta:adopt trata o rc 15 como PARE, e o helper diz o motivo" "${adoc}" "${base}/mut10" "${ri}" "${rm_}"
+  # (m15) merge local sem conflito na default branch do core: barrado de propósito (achado 4, decisão do core), e a
+  #       mensagem aponta o caminho (merge --abort, pull --ff-only, branch + PR). O mutante tira o ramo do merge.
+  local cpc="${REPO_ROOT}/.githooks/pre-commit"
+  _pmc_m15() { local r="${base}/m15-$2" rc=0; _pmc_toy "${r}" "${hook}" ok; cp "$1" "${r}/.githooks/pre-commit"; chmod +x "${r}/.githooks/pre-commit"
+    git -C "${r}" checkout -q main; git -C "${r}" merge -q --no-edit feat >"${r}.out" 2>&1 || rc=$?
+    [ "${rc}" != 0 ] && grep -q 'MERGE LOCAL na default branch' "${r}.out" && grep -q 'branch + PR' "${r}.out"; }
+  _pmc_m15 "${cpc}" i && ri=0 || ri=1
+  python3 - "${cpc}" "${base}/mut15" <<'PMC_PY'
+import sys
+s = open(sys.argv[1], encoding='utf-8').read()
+i = s.index('if [ "${_ONION_BRANCH}" = "${_ONION_DEFAULT}" ] && { [ "${ONION_PRE_MERGE_COMMIT:-}" = 1 ]'); j = s.index('  exit 1\nfi\n', i) + len('  exit 1\nfi\n')
+open(sys.argv[2], 'w', encoding='utf-8').write(s[:i] + s[j:])
+PMC_PY
+  _pmc_m15 "${base}/mut15" m && rm_=0 || rm_=1
+  _prove_mutation "pre-merge-commit: (m15) merge local na default branch é barrado e a mensagem aponta branch + PR" "${cpc}" "${base}/mut15" "${ri}" "${rm_}"
+  # (m8) a prova do gate recusa o pre-merge-commit presente e não executável (o git o ignoraria calado)
+  local pgb="${helper%/*}/prove-gate-blocks.sh"
+  _pmc_m8() { local r="${base}/m8-$2" rc=0; mkdir -p "${r}/.githooks"; git -C "${r}" init -q; git -C "${r}" config core.hooksPath .githooks
+    printf '#!/bin/sh\nexit 0\n' > "${r}/.githooks/pre-commit"; chmod +x "${r}/.githooks/pre-commit"
+    printf '#!/bin/sh\nexit 0\n' > "${r}/.githooks/pre-merge-commit"
+    git -C "${r}" commit -q --allow-empty -m x --no-verify; bash "$1" "${r}" >"${r}.out" 2>&1 || rc=$?
+    [ "${rc}" = 3 ] && grep -q 'pre-merge-commit' "${r}.out"; }
+  _pmc_m8 "${pgb}" i && ri=0 || ri=1
+  python3 - "${pgb}" "${adc}/prove-gate-blocks.sh" <<'PMC_PY'
+import sys
+s = open(sys.argv[1], encoding='utf-8').read()
+i = s.index('[ ! -e "${H}/pre-merge-commit" ]'); j = s.index('\n', s.index('\n', i) + 1) + 1
+open(sys.argv[2], 'w', encoding='utf-8').write(s[:i] + s[j:])
+PMC_PY
+  _pmc_m8 "${adc}/prove-gate-blocks.sh" m && rm_=0 || rm_=1
+  cp "${adc}/prove-gate-blocks.sh" "${base}/mut8"
+  _prove_mutation "pre-merge-commit: (m8) a prova do gate recusa o pre-merge-commit presente e não executável (rc 3)" "${pgb}" "${base}/mut8" "${ri}" "${rm_}"
+  # (m15b) o merge COM conflito na default branch, resolvido e concluído por `git commit` (o pull divergente): o
+  #        pre-commit o vê pelo MERGE_HEAD e diz MERGE LOCAL. O mutante tira o ramo do MERGE_HEAD (a mensagem cai
+  #        no «commit DIRETO», que também barra: por isso o caso morde na mensagem, não no rc).
+  _pmc_m15b() { local r="${base}/m15b-$2" rc=0; _pmc_toy "${r}" "${hook}" ok; cp "$1" "${r}/.githooks/pre-commit"; chmod +x "${r}/.githooks/pre-commit"
+    echo feat > "${r}/a"; git -C "${r}" commit -qam fa --no-verify; git -C "${r}" checkout -q main
+    echo main > "${r}/a"; git -C "${r}" commit -qam ma --no-verify
+    git -C "${r}" merge -q --no-edit feat >/dev/null 2>&1 && return 1
+    echo resolvido > "${r}/a"; git -C "${r}" add a; git -C "${r}" commit -q --no-edit >"${r}.out" 2>&1 || rc=$?
+    [ "${rc}" != 0 ] && grep -q 'MERGE LOCAL na default branch' "${r}.out" && git -C "${r}" rev-parse -q --verify MERGE_HEAD >/dev/null; }
+  _pmc_m15b "${cpc}" i && ri=0 || ri=1
+  _pmc_mut "${cpc}" "${base}/mut15b" '{ [ "${ONION_PRE_MERGE_COMMIT:-}" = 1 ] || git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; }' '{ [ "${ONION_PRE_MERGE_COMMIT:-}" = 1 ]; }'
+  _pmc_m15b "${base}/mut15b" m && rm_=0 || rm_=1
+  _prove_mutation "pre-merge-commit: (m15b) merge com conflito concluído por commit na default branch é barrado como MERGE LOCAL" "${cpc}" "${base}/mut15b" "${ri}" "${rm_}"
+  # (m8b) a prova de vida do gate (verify-adopter-gate.sh) reprova o pre-merge-commit presente e não executável
+  _pmc_m8b() { local r="${base}/m8b-$2"; mkdir -p "${r}/.githooks"; git -C "${r}" init -q; git -C "${r}" config core.hooksPath .githooks
+    printf '#!/bin/sh\nexit 0\n' > "${r}/.githooks/pre-commit"; chmod +x "${r}/.githooks/pre-commit"
+    printf '#!/bin/sh\nexit 0\n' > "${r}/.githooks/pre-merge-commit"
+    git -C "${r}" -c user.email=t@t -c user.name=t commit -q --allow-empty -m x --no-verify
+    bash "$1" "${r}" >"${r}.out" 2>&1; grep -q 'pre-merge-commit existe mas NÃO é executável' "${r}.out"; }
+  _pmc_m8b "${vg}" i && ri=0 || ri=1
+  _pmc_mut "${vg}" "${base}/mut8b" '  [ ! -e "${ABS}/pre-merge-commit" ] || [ -x "${ABS}/pre-merge-commit" ] \
+    || { no "pre-merge-commit existe mas NÃO é executável (o merge sem conflito sai sem gate)"; FAILED=1; }
+' ''
+  _pmc_m8b "${base}/mut8b" m && rm_=0 || rm_=1
+  _prove_mutation "pre-merge-commit: (m8b) a prova de vida do gate reprova o pre-merge-commit não executável" "${vg}" "${base}/mut8b" "${ri}" "${rm_}"
+  # (m28) a prova de vida reprova o pre-commit do Onion SEM o pre-merge-commit ao lado (adotante anterior ao gate do merge
+  #       sem conflito, ou o cp do instalador que falhou só com AVISO). «Do Onion» = a marca do instalador (ONION_MARK),
+  #       lida dele: uma fonte só. O mutante roda numa cópia com o instalador ao lado (senão a marca não se lê e o caso
+  #       morreria pelo motivo errado); o controle é a cópia INTACTA reprovando igual.
+  # (m28b) o hook mesclado à mão a partir do sidecar, SEM a marca e com o pre-merge-commit.onion, PASSA (11ª passada: o
+  #       instalador o trata como de terceiro e manda o irmão ao sidecar; reprovar prendia o adotante, rc 0 → 1). O mutante
+  #       volta a reconhecer o hook pelo texto «Onion pre-commit», a marca que divergia da do instalador.
+  local vgm="${base}/vgm"; mkdir -p "${vgm}/ops" "${vgm}/.claude/utils"; cp -r "${REPO_ROOT}/.claude/utils/adopt" "${vgm}/.claude/utils/"
+  local mk; mk="$(sed -n "s/^ONION_MARK='\(.*\)'\$/\1/p" "${helper}" | head -1)"
+  _pmc_m28() { local r="${base}/m28-$2"; mkdir -p "${r}/.githooks"; git -C "${r}" init -q; git -C "${r}" config core.hooksPath .githooks
+    if [ "$3" = mark ]; then printf '#!/bin/sh\n# %s\n# Onion pre-commit\nexit 0\n' "${mk}" > "${r}/.githooks/pre-commit"
+    else printf '#!/bin/sh\n# mesclado à mão: Onion pre-commit\nexit 0\n' > "${r}/.githooks/pre-commit"; printf '#!/bin/sh\nexit 0\n' > "${r}/.githooks/pre-merge-commit.onion"; fi
+    chmod +x "${r}/.githooks/pre-commit"
+    git -C "${r}" -c user.email=t@t -c user.name=t commit -q --allow-empty -m x --no-verify
+    bash "$1" "${r}" >"${r}.out" 2>&1
+    if [ "$3" = mark ]; then grep -q 'não há pre-merge-commit ao lado do pre-commit do Onion' "${r}.out"
+    else grep -q 'ao lado do pre-commit do Onion' "${r}.out" && return 1; grep -q 'pre-commit' "${r}.out"; fi; }
+  [ -n "${mk}" ] || record_fail "pre-merge-commit: (m28)" "a marca ONION_MARK do instalador não se lê (${helper})"
+  cp "${vg}" "${vgm}/ops/verify-adopter-gate.sh"
+  _pmc_m28 "${vgm}/ops/verify-adopter-gate.sh" ctl mark || record_fail "pre-merge-commit: (m28) controle" "a cópia INTACTA com o instalador ao lado não reprovou: o mutante não provaria nada"
+  _pmc_m28 "${vg}" i mark && ri=0 || ri=1
+  _pmc_mut "${vg}" "${base}/mut28" 'elif grep -qF "${_onion_mark}" "${ABS}/pre-commit" 2>/dev/null && [ ! -e "${ABS}/pre-merge-commit" ]; then' 'elif false; then'
+  cp "${base}/mut28" "${vgm}/ops/verify-adopter-gate.sh"; _pmc_m28 "${vgm}/ops/verify-adopter-gate.sh" m mark && rm_=0 || rm_=1
+  _prove_mutation "pre-merge-commit: (m28) a prova de vida reprova o pre-commit do Onion (marca do instalador) sem o pre-merge-commit ao lado" "${vg}" "${base}/mut28" "${ri}" "${rm_}"
+  _pmc_m28 "${vg}" ib nomark && ri=0 || ri=1
+  _pmc_mut "${vg}" "${base}/mut28b" 'elif grep -qF "${_onion_mark}" "${ABS}/pre-commit"' 'elif grep -q "Onion pre-commit" "${ABS}/pre-commit"'
+  cp "${base}/mut28b" "${vgm}/ops/verify-adopter-gate.sh"; _pmc_m28 "${vgm}/ops/verify-adopter-gate.sh" mb nomark && rm_=0 || rm_=1
+  _prove_mutation "pre-merge-commit: (m28b) o hook mesclado à mão sem a marca, com o irmão no sidecar, passa na prova de vida" "${vg}" "${base}/mut28b" "${ri}" "${rm_}"
+  rm -rf "${base}"
+}
 _family run_githook_selftests
+_family run_pre_merge_commit_selftests
 
 # ---------------------------------------------------------------------------
 # Modo adopt-dest-guard — exercita .claude/utils/adopt/assert-dest.sh e os chamadores dele.
@@ -38158,7 +39893,7 @@ run_adopt_dest_guard_selftests() {
   [ "${rc}" -eq 0 ] || _pd="${_pd} raiz-recusada(rc=${rc})"
   rc=0; bash "${ad}/starter-coevolution.sh" "${w}/own" >/dev/null 2>&1 || rc=$?
   { [ "${rc}" -eq 0 ] && [ -d "${w}/own/docs/evolution/inbox/_processed" ]; } || _pd="${_pd} starter-coevolution-não-criou(rc=${rc})"
-  git -C "${w}/own" -c user.name=t -c user.email=t@t commit -q --allow-empty -m base >/dev/null 2>&1
+  git -C "${w}/own" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -q --allow-empty -m base >/dev/null 2>&1
   git -C "${w}/own" worktree add -q "${w}/own-wt" -b wt >/dev/null 2>&1
   rc=0; bash "${guard}" "${w}/own-wt" >/dev/null 2>&1 || rc=$?
   [ "${rc}" -eq 0 ] || _pd="${_pd} worktree-recusada(rc=${rc})"
@@ -39480,6 +41215,7 @@ run_adopt_robust_selftests() {
       { printf 'SOURCE_ROOT=%q TARGET=%q NOW=%q TOOLS=%q\n' "${fc}" "${ta}" "${_pin}" "${REPO_ROOT}"
         printf '%s\n' "${_ub}" "${_vb}" | sed -E 's#"\$SOURCE_ROOT/\.claude/#"$TOOLS/.claude/#g'
         printf 'bash "$TOOLS/.claude/utils/adopt/write-stamp.sh" "$WORK" --framework f --commit "$NOW" --commit-date 2026-10-09 >/dev/null\n'
+        printf 'ONION_DURABLE_VERIFY=1 bash "$TOOLS/.claude/utils/adopt/durable-commit.sh" "$WORK" update "$NOW" "$UPDATE_BR" >/dev/null\n'
         printf 'echo "WORK=$WORK"\n'; } > "${d}/upd.sh"
       if _out="$(bash "${d}/upd.sh" 2>&1)"; then _rc=0; else _rc=$?; fi
       _wk="$(sed -n 's/^WORK=//p' <<< "${_out}" | tail -1)"
@@ -39612,6 +41348,8 @@ run_adopter_gate_selftests() {
     chmod +x "${r}/.claude/validation/lint-artifacts.sh"
     printf '#!/usr/bin/env bash\necho "Onion pre-commit"\nbash "$(git rev-parse --show-toplevel)/.claude/validation/lint-artifacts.sh"\n' > "${r}/.githooks/pre-commit"
     chmod +x "${r}/.githooks/pre-commit"
+    # o instalador provisiona o pre-merge-commit ao lado (o gate do merge sem conflito); sem ele a prova reprova (m28)
+    printf '#!/usr/bin/env bash\nexit 0\n' > "${r}/.githooks/pre-merge-commit"; chmod +x "${r}/.githooks/pre-merge-commit"
     git -C "${r}" init -q >/dev/null 2>&1
     git -C "${r}" config core.hooksPath "$2" >/dev/null 2>&1
     printf 'x\n' > "${r}/a.txt"
@@ -42594,7 +44332,7 @@ run_upstream_portal_fixes_selftests() {
     printf -- '---\nname: ignorado\ndescription: x\nmodel: sonnet\ncategory: development\n---\nrole\n' > "${sb}/.claude/agents/development/ignorado.md"
     printf '.claude/agents/development/ignorado.md\n' > "${sb}/.gitignore"
     git -C "${sb}" init -q; git -C "${sb}" add -A >/dev/null 2>&1
-    git -C "${sb}" -c user.name=t -c user.email=t@t commit -q -m seed >/dev/null 2>&1
+    git -C "${sb}" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -q -m seed >/dev/null 2>&1
     local out n_ag
     out="$(cd "${sb}" && bash .claude/validation/inventory.sh --markdown 2>/dev/null || true)"
     # o inventário imprime a linha `| Agentes | **N** |` (formato real, conferido em docs/onion/inventory.md)
@@ -43185,6 +44923,8 @@ run_kg_gate_ci_selftests() {
   mkdir -p "${sb}/vendor" "${sb}/.kg-ssot" "${sb}/docs/g" "${sb}/ops"
   cp -r "${root}/vendor/kg-ssot" "${sb}/vendor/kg-ssot"
   cp "${root}/ops/kg-gate-ci.sh" "${root}/ops/kg-criterion-ci.sh" "${root}/ops/kg-vocab-ci.sh" "${sb}/ops/"
+  # a lista de --exclude é fonte única desde o SAC-1094 (o wrapper a lê; sem ela sai rc 2, caso (i) abaixo)
+  mkdir -p "${sb}/.claude/utils/kg"; cp "${root}/.claude/utils/kg/kg-gate-excludes.sh" "${sb}/.claude/utils/kg/"
   printf '# externas\n' > "${sb}/.kg-ssot/vocab-externals.tsv"
   # D_OLD é a dívida antiga do escoteiro (--touched): decisão done sem narrative e sem SUPPORTS chegando.
   _kgg_seed() { printf 'meta:\n  id: banco\n  title: "bancada"\nnodes:\n  - id: E_A\n    node_type: evidence\n    status: open\n    label: "a"\n  - id: D_OLD\n    node_type: decision\n    status: done\n    label: "%s"\nedges: []\n' "$1" > "${sb}/docs/g/b.kg.yaml"; }
@@ -43199,6 +44939,12 @@ run_kg_gate_ci_selftests() {
   if (cd "${sb}" && bash ops/kg-gate-ci.sh >/dev/null 2>&1); then rc=0; else rc=$?; fi
   if [ "${rc}" = 0 ]; then record_pass "kg-gate-ci: (a) vendor de release passa sem a variável (rc 0)"
   else record_fail "kg-gate-ci: (a) vendor de release" "rc=${rc}"; fi
+  # (i) sem a lista de --exclude (fonte única) o wrapper não julga: rc 2, nunca verde por ausência
+  mv "${sb}/.claude/utils/kg/kg-gate-excludes.sh" "${sb}/excl.bak"
+  if out="$(cd "${sb}" && bash ops/kg-gate-ci.sh 2>&1)"; then rc=0; else rc=$?; fi
+  mv "${sb}/excl.bak" "${sb}/.claude/utils/kg/kg-gate-excludes.sh"
+  if [ "${rc}" = 2 ] && grep -q 'kg-gate-excludes.sh' <<< "${out}"; then record_pass "kg-gate-ci: (i) sem a lista de --exclude sai rc 2 e nomeia o arquivo"
+  else record_fail "kg-gate-ci: (i) lista de exclude ausente" "rc=${rc} $(tail -2 <<< "${out}" | tr '\n' ' ')"; fi
   # (f) o escoteiro: tocar o nó da dívida antiga reprova, e a catraca sozinha não veria (a contagem não sobe)
   _kgg_seed "d tocado"
   if out="$(cd "${sb}" && bash ops/kg-gate-ci.sh 2>&1)"; then rc=0; else rc=$?; fi
@@ -49966,6 +51712,7 @@ _family run_radar_composable_modes_selftests
 _family run_radar_json_format_selftests
 _family run_pretooluse_veto_selftests
 _family run_deny_mirror_selftests
+_family run_transcript_search_guard_selftests
 _family run_moat_gate_selftests
 _family run_baton_grant_selftests
 _family run_a2a_invite_live_selftests
@@ -53562,7 +55309,7 @@ run_company_brain_vendor_selftests() {
   printf 'motor\n' > "${d}/src/README.md"; printf 'print(1)\n' > "${d}/src/tools/a.py"; chmod +x "${d}/src/tools/a.py"
   printf 'k: v\n' > "${d}/src/spec/s.yaml"; printf 'fora do recorte\n' > "${d}/src/docs/x.md"
   printf 'b\n' > "${d}/src/builder/b.md"; printf 't\n' > "${d}/src/templates/t.md"; printf 'true\n' > "${d}/src/tests/t.sh"
-  git -C "${d}/src" add -A; git -C "${d}/src" -c user.name=t -c user.email=t@t commit -qm v1
+  git -C "${d}/src" add -A; git -C "${d}/src" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm v1
   git -C "${d}/src" -c user.name=t -c user.email=t@t tag -a -m v1 company-brain-v9.9.9
   # (b) update carimba só o recorte
   local b1 b2 b3
@@ -53584,7 +55331,7 @@ run_company_brain_vendor_selftests() {
   # (f) verify: confere com a tag; a tag movida para outro commit ⇒ CBV-COMMIT e o arquivo novo ⇒ CBV-EXTRA do lado da tag
   local f1 f2 fo
   if python3 -I -B "${py}" verify --dest "${d}/v" --source "${d}/src" >/dev/null 2>&1; then f1=0; else f1=$?; fi
-  printf 'print(3)\n' > "${d}/src/tools/a.py"; git -C "${d}/src" -c user.name=t -c user.email=t@t commit -qam v2
+  printf 'print(3)\n' > "${d}/src/tools/a.py"; git -C "${d}/src" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qam v2
   git -C "${d}/src" -c user.name=t -c user.email=t@t tag -f -a -m v2 company-brain-v9.9.9 >/dev/null 2>&1
   if fo="$(python3 -I -B "${py}" verify --dest "${d}/v" --source "${d}/src" 2>/dev/null)"; then f2=0; else f2=$?; fi
   if [ "${f1}" = 0 ] && [ "${f2}" = 1 ] && grep -q '^CBV-COMMIT	' <<< "${fo}" && grep -q '^CBV-SHA256	tools/a.py' <<< "${fo}"; then
@@ -53698,7 +55445,7 @@ run_kg_projection_selftests() {
   rg="docs/g.kg.yaml"; cp "${REPO_ROOT}/docs/design-context/design-context.kg.yaml" "${rd}/${rg}"
   printf -- '---\nkg: %s\n---\n\nSó cita C_BRIEF em texto corrido.\n' "${rg}" > "${rd}/docs/so-kg.md"
   printf -- '---\n"projection_of": %s\n---\n\nSó cita C_BRIEF em texto corrido.\n' "${rg}" > "${rd}/docs/aspas.md"
-  ( cd "${rd}" && git add -A && git -c user.name=t -c user.email=t@t commit -qm r ) >/dev/null 2>&1
+  ( cd "${rd}" && git add -A && git -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm r ) >/dev/null 2>&1
   if ro="$(ONION_KG_TRACE="${KT}" bash "${h}" "${rd}" --format tsv 2>&1)"; then rrc=0; else rrc=$?; fi
   rh="$(ONION_KG_TRACE="${KT}" bash "${h}" "${rd}" --format human 2>&1)" || true
   rm="$(mktemp)"; sed 's/^for p in d.get("uncited") or \[\]:$/for p in (d.get("uncited") or []) + (d.get("kg_uncited") or []):/' "${h}" > "${rm}"
@@ -53724,14 +55471,14 @@ run_kg_projection_selftests() {
   sm2="$(mktemp)"; sed 's/^judged_hard = bool(d.get("missing") or d.get("graph_errors") or d.get("unanchored"))$/judged_hard = bool(d.get("missing") or d.get("graph_errors"))/' "${h}" > "${sm2}"
   sm3="$(mktemp)"; sed 's/("kg_missing", "ID-AUSENTE"), //' "${h}" > "${sm3}"
   printf -- '---\nkg: %s\n---\n\nCita `C_BRIEF`.\n' "${sg}" > "${sd}/docs/so-kg.md"
-  ( cd "${sd}" && git add -A && git -c user.name=t -c user.email=t@t commit -qm s ) >/dev/null 2>&1
+  ( cd "${sd}" && git add -A && git -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm s ) >/dev/null 2>&1
   printf -- '---\nprojection_of: %s\n---\n\nCita `C_BRIEF`.\n' "${sg}" > "${sd}/docs/nao-rastreada.md"
   if s1="$(ONION_KG_TRACE="${KT}" bash "${h}" "${sd}" --format tsv 2>&1)"; then s1rc=0; else s1rc=$?; fi
   if s1m="$(ONION_KG_TRACE="${KT}" bash "${sm1}" "${sd}" --format tsv 2>&1)"; then s1mrc=0; else s1mrc=$?; fi
   rm -f "${sd}/docs/nao-rastreada.md"
   printf -- '---\nprojection_of: %s\nprojection_faithful: true\n---\n\nO brief cita `C_BRIEF` aqui.\n\nEste parágrafo afirma muita coisa sobre o produto e não cita nó nenhum do grafo.\n' "${sg}" > "${sd}/docs/fiel.md"
   printf -- '---\nkg: %s\n---\n\nCita `C_BRIEF` e `C_NO_MORTO_S3`.\n' "${sg}" > "${sd}/docs/so-kg.md"
-  ( cd "${sd}" && git add -A && git -c user.name=t -c user.email=t@t commit -qm s2 ) >/dev/null 2>&1
+  ( cd "${sd}" && git add -A && git -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm s2 ) >/dev/null 2>&1
   if s2="$(ONION_KG_TRACE="${KT}" bash "${h}" "${sd}" --format tsv 2>&1)"; then s2rc=0; else s2rc=$?; fi
   if s2m="$(ONION_KG_TRACE="${KT}" bash "${sm2}" "${sd}" --format tsv 2>&1)"; then s2mrc=0; else s2mrc=$?; fi
   s3="$(ONION_KG_TRACE="${KT}" bash "${h}" "${sd}" --format human 2>&1)" || true
@@ -54017,7 +55764,7 @@ run_veto_onfailure_selftests() {
   #     pretooluse-plugin-write-guard.sh e o 9º o pretooluse-adopter-guard.sh, os três de 2026-11-05, e o 10º o
   #     pretooluse-subagent-background-wait.sh, de 2026-11-12, e o 11º o pretooluse-deny-mirror.sh, de 2026-11-25
   #     (SAC-551), o 12º o guarda da batuta (SAC-671), o 13º o pretooluse-cycle-receipt-guard.sh (SAC-708) e o 14º o
-  #     pretooluse-destructive-git-guard.sh (SAC-666): o número sobe junto com o settings.json)
+  #     pretooluse-destructive-git-guard.sh (SAC-666) e o 15º o pretooluse-transcript-search-guard.sh (SAC-1246): o número sobe junto com o settings.json)
   #     nem para o PostModelSwitch, que roda o mesmo script mas não veta nada.
   local sd; sd="$(TMPDIR=/tmp mktemp -d)"
   python3 -I -B -c 'import json,sys; d=json.load(open(sys.argv[1]))
@@ -54027,7 +55774,8 @@ for ev in ("PreToolUse", "PreModelSwitch"):
 json.dump(d, open(sys.argv[2], "w"), indent=2)' "${REPO_ROOT}/.claude/settings.json" "${sd}/settings.json"
   local l; l="$(cd "${REPO_ROOT}" && ONION_SETTINGS_JSON="${sd}/settings.json" LC_ALL=C bash .claude/validation/lint-artifacts.sh --only="${sd}/settings.json" 2>&1 || true)"
   local n; n="$(grep -c 'REGRA 101 (Veto PreToolUse por exit 2 declara onFailure: block): \[veto-sem-onfailure\]' <<< "${l}" || true)"
-  if [ "${n}" -eq 14 ] && grep -q 'REGRA 101.*PreModelSwitch/premodelswitch-guard.sh' <<< "${l}" \
+  if [ "${n}" -eq 15 ] && grep -q 'REGRA 101.*PreModelSwitch/premodelswitch-guard.sh' <<< "${l}" \
+     && grep -q 'REGRA 101.*PreToolUse/pretooluse-transcript-s' <<< "${l}" \
      && grep -q 'REGRA 101.*PreToolUse/pretooluse-destructive-g' <<< "${l}" \
      && grep -q 'REGRA 101.*PreToolUse/pretooluse-baton-g' <<< "${l}" \
      && grep -q 'REGRA 101.*PreToolUse/pretooluse-cycle-receipt-g' <<< "${l}" \
@@ -54038,7 +55786,7 @@ json.dump(d, open(sys.argv[2], "w"), indent=2)' "${REPO_ROOT}/.claude/settings.j
      && grep -q 'REGRA 101.*PreToolUse/pretooluse-plugin' <<< "${l}" \
      && grep -q 'REGRA 101.*PreToolUse/pretooluse-adopter-g' <<< "${l}" \
      && ! grep -q 'REGRA 101.*kg-read-leg' <<< "${l}" && ! grep -q 'REGRA 101.*PostModelSwitch' <<< "${l}"; then
-    record_pass "veto-onfailure: (c) o lint de produção (dispatcher) emite a REGRA 101 nos 14 vetos de antes da cura (13 PreToolUse, o guarda da batuta incluso desde o SAC-671, o do recibo do ciclo desde o SAC-708 e o do git destrutivo desde o SAC-666, + PreModelSwitch), e cala no aviso e no PostModelSwitch"
+    record_pass "veto-onfailure: (c) o lint de produção (dispatcher) emite a REGRA 101 nos 15 vetos de antes da cura (14 PreToolUse, o guarda da batuta incluso desde o SAC-671, o do recibo do ciclo desde o SAC-708, o do git destrutivo desde o SAC-666 e a trava de transcritos desde o SAC-1246, + PreModelSwitch), e cala no aviso e no PostModelSwitch"
   else record_fail "veto-onfailure: (c) dispatcher" "n=${n}; $(grep -E 'REGRA 101' <<< "${l}" | head -4 | cut -c1-160 | tr '\n' '|')"; fi
   rm -rf "${sd}"
   # (m) MUTANTES — revertem cada cura na CÓPIA da guarda e EXIGEM que o caso nomeado reprove
@@ -55810,7 +57558,8 @@ _family run_task_manager_linear_archive_selftests
 # tm.sh + adapters/kg.py (2026-12-07, SAC-853) — LOCAL, sem rede: o provider kg grava a tarefa no grafo. A bancada é
 # .claude/validation/task-manager-kg-bench.py, a catraca COMPORTAMENTAL par da REGRA 104: o card criado pelo tm.sh é lido
 # POR FORA do adapter (kg_store), passa no kg_validate e no kg_gate, a ida e volta não perde campo; cópia limpa verde no
-# arranjo dos mutantes, e um mutante por cura (o que diz ok sem gravar morde aqui com a REGRA 104 verde).
+# arranjo dos mutantes, e um mutante por cura (o que diz ok sem gravar morde aqui com a REGRA 104 verde). Desde o SAC-1191
+# o (novendor) roda a árvore SEM a kg-ssot vendorizada: --capabilities rc 0 e a REGRA 104 verde, como no adotante.
 run_task_manager_kg_selftests() {
   local bench="${REPO_ROOT}/.claude/validation/task-manager-kg-bench.py"
   [ -f "${bench}" ] && [ -f "${REPO_ROOT}/.claude/utils/task-manager/adapters/kg.py" ] || { record_fail "task-manager-kg" "bancada ou adapters/kg.py ausente"; return; }
@@ -55818,13 +57567,33 @@ run_task_manager_kg_selftests() {
   local out rc n_ok n_cases n_kill n_mut
   if out="$(cd "${REPO_ROOT}" && env -u KG_TASKS_ROOT -u TASK_MANAGER_PROVIDER timeout 600 python3 -I -B "${bench}" "${REPO_ROOT}" 2>&1)"; then rc=0; else rc=$?; fi
   read -r n_ok n_cases n_kill n_mut <<< "$(sed -nE 's#^task-manager-kg-bench: ([0-9]+)/([0-9]+) caso\(s\) verdes; ([0-9]+)/([0-9]+) mutante\(s\) mordem; cópia limpa verde$#\1 \2 \3 \4#p' <<< "${out}")"
-  if [ "${rc}" -eq 0 ] && [ -n "${n_cases:-}" ] && [ "${n_ok}" = "${n_cases}" ] && [ "${n_kill}" = "${n_mut}" ] && [ "${n_cases}" -ge 14 ] && [ "${n_mut}" -ge 32 ]; then
+  if [ "${rc}" -eq 0 ] && [ -n "${n_cases:-}" ] && [ "${n_ok}" = "${n_cases}" ] && [ "${n_kill}" = "${n_mut}" ] && [ "${n_cases}" -ge 15 ] && [ "${n_mut}" -ge 35 ]; then
     record_pass "task-manager-kg: ${n_ok}/${n_cases} casos verdes pelo tm.sh, cópia limpa verde, ${n_kill}/${n_mut} mutantes mordem"
   else
     record_fail "task-manager-kg: bancada" "rc=${rc} $(grep -E '^- |^FALHA|bench:' <<< "${out}" | head -4 | tr '\n' '|')"
   fi
 }
 _family run_task_manager_kg_selftests
+
+# tm.sh item.create + create-search-gate.py (2026-12-14, SAC-1233) — LOCAL, sem rede: «buscar antes de abrir card».
+# A bancada é .claude/validation/task-manager-create-search-bench.py: provider kg num armazém temporário, um grafo num repo
+# git descartável (o cwd) e o recibo num XDG_STATE_HOME temporário; executável falso para busca que falha e para
+# executável sem search.query. Casos: candidato (recusa e lista), sem candidato (pede --no-match), --no-match e --related
+# gravam no corpo, falha fechada; cópia limpa verde e um mutante por cura, o primeiro «sem a busca».
+run_task_manager_create_search_selftests() {
+  local bench="${REPO_ROOT}/.claude/validation/task-manager-create-search-bench.py"
+  [ -f "${bench}" ] && [ -f "${REPO_ROOT}/.claude/utils/task-manager/create-search-gate.py" ] || { record_fail "task-manager-create-search" "bancada ou create-search-gate.py ausente"; return; }
+  command -v python3 >/dev/null 2>&1 || { record_skip "task-manager-create-search: python3 ausente"; return; }
+  local out rc n_ok n_cases n_kill n_mut
+  if out="$(cd "${REPO_ROOT}" && env -u KG_TASKS_ROOT -u TASK_MANAGER_PROVIDER timeout 600 python3 -I -B "${bench}" "${REPO_ROOT}" 2>&1)"; then rc=0; else rc=$?; fi
+  read -r n_ok n_cases n_kill n_mut <<< "$(sed -nE 's#^task-manager-create-search-bench: ([0-9]+)/([0-9]+) caso\(s\) verdes; ([0-9]+)/([0-9]+) mutante\(s\) mordem; cópia limpa verde$#\1 \2 \3 \4#p' <<< "${out}")"
+  if [ "${rc}" -eq 0 ] && [ -n "${n_cases:-}" ] && [ "${n_ok}" = "${n_cases}" ] && [ "${n_kill}" = "${n_mut}" ] && [ "${n_cases}" -ge 21 ] && [ "${n_mut}" -ge 21 ]; then
+    record_pass "task-manager-create-search: ${n_ok}/${n_cases} casos verdes pelo tm.sh, cópia limpa verde, ${n_kill}/${n_mut} mutantes mordem"
+  else
+    record_fail "task-manager-create-search: bancada" "rc=${rc} $(grep -E '^- |^FALHA|bench:' <<< "${out}" | head -4 | tr '\n' '|')"
+  fi
+}
+_family run_task_manager_create_search_selftests
 
 # tm.sh + adapters/linear.py (estimate.points, estimate.points_read, due_date.set) e velocity-meter.py (2026-11-08) — OFFLINE:
 # GraphQL FALSO em loopback, medidor pelo tm.sh de verdade. A bancada é .claude/validation/task-manager-velocity-bench.py: casos,
@@ -57698,43 +59467,199 @@ run_preflight_families_selftests() {
     else record_fail "preflight-families: (l)" "com fixtures=[${_l1}] sem=[${_l2}]"; fi
     rm -rf "${d}"
   else record_skip "preflight-families: (l) ops/testing/preflight-run.sh ausente (adotante) → pulado"; fi
-  # (m) SUBIDA DE VENDOR COMPRA A COMPLETA (SAC-647, 2026-12-02): o #1815 subiu a kg-ssot para a 4.61, o pré-voo rodou
-  #     6 de 188 famílias e a quebra só apareceu no CI. Diff que toca vendor/kg-ssot/ ⇒ a bancada sem --families (a
-  #     completa), dizendo o porquê; diff fora dele segue seletivo. O preflight-run.sh é o REAL; seletor e bancada são
-  #     de mentira. MUTANTE: o caminho do vendor trocado no pathspec deixa a subida seletiva — (m) morde.
-  _m_run() {  # $1=preflight-run.sh $2=arquivo stageado → "args<TAB>disse-o-porquê"
+  # (m) SUBIDA DE VENDOR: AS FAMÍLIAS DA KG-SSOT, E A COMPLETA É DO CI (SAC-1130, 2026-12-13; supera o (m) do SAC-647,
+  #     2026-12-02, em que a subida comprava a completa local). Diff que toca vendor/kg-ssot/ ⇒ a bancada com
+  #     --families <alteradas + as da kg-ssot> --jobs auto, dizendo «a completa é do CI»; diff fora dele segue seletivo,
+  #     sem as da kg-ssot. O preflight-run.sh é o REAL; seletor e bancada são de mentira (o seletor de mentira responde ao
+  #     --kgssot com kg_alfa,kg_projection; $3=derivfail o faz cair, $3=nobase tira a base do diff).
+  #     MUTANTES: (m-MUT) o caminho do vendor trocado no pathspec ⇒ a subida não soma as da kg-ssot; (m-MUT2) a soma
+  #     das famílias da kg-ssot tirada ⇒ a kg_projection some da seleção. Os dois mordem (m).
+  _m_run() {  # $1=preflight-run.sh $2=arquivo stageado [$3=1|derivfail|nobase] → "args|disse-vendor|disse-CI"
     local _md _a; _md="$(mktemp -d)"
     (
       cd "${_md}" && git init -q -b main && mkdir -p ops/testing .claude/validation vendor/kg-ssot/tools && cp "$1" ops/testing/preflight-run.sh
-      printf '#!/bin/bash\necho shell_pipefail_robustness\n' > ops/testing/preflight-families.sh
+      if [ "${3:-}" = derivfail ]; then
+        printf '#!/bin/bash\n[ "$1" = --kgssot ] && exit 2\necho shell_pipefail_robustness\n' > ops/testing/preflight-families.sh
+      elif [ "${3:-}" = dup ]; then
+        printf '#!/bin/bash\n[ "$1" = --kgssot ] && { echo kg_alfa,kg_projection; exit 0; }\necho shell_pipefail_robustness,kg_projection\n' > ops/testing/preflight-families.sh
+      else
+        printf '#!/bin/bash\n[ "$1" = --kgssot ] && { echo kg_alfa,kg_projection; exit 0; }\necho shell_pipefail_robustness\n' > ops/testing/preflight-families.sh
+      fi
       printf '#!/bin/bash\necho "$*" >> "%s/args"\necho "Passaram : 1"\n' "${_md}" > .claude/validation/lint-selftest.sh
       echo v1 > vendor/kg-ssot/tools/kg_gate.py && echo a > outro.txt
-      git add -A && git -c user.email=t@t -c user.name=t commit -qm base && git update-ref refs/remotes/origin/main HEAD
+      git add -A && git -c user.email=t@t -c user.name=t commit -qm base
+      [ "${3:-}" = nobase ] && git branch -m main base-sem-main || git update-ref refs/remotes/origin/main HEAD
       git switch -q -c feat/x && echo v2 > "$2" && git add -- "$2"
     ) >/dev/null 2>&1
-    local _mo; _mo="$(cd "${_md}" && env -u ONION_IN_PREFLIGHT -u ONION_SELFTEST_FULL bash ops/testing/preflight-run.sh 2>&1)"
-    # separador '|', não tab: a completa não passa argumento, e o campo vazio some no IFS de branco. Bancada que não
-    # rodou não grava args e sai NORAN, nunca a completa por omissão.
-    printf '%s|%s\n' "$( [ -f "${_md}/args" ] && { _a="$(sed -n 1p "${_md}/args")"; printf '%s' "${_a:-FULL}"; } || printf NORAN)" "$(grep -q 'toca vendor/kg-ssot/' <<< "${_mo}" && echo sim || echo nao)"
+    local _mo; _mo="$(cd "${_md}" && env -u ONION_IN_PREFLIGHT -u ONION_SELFTEST_FULL $( [ "${3:-}" = 1 ] && echo ONION_SELFTEST_FULL=1) bash ops/testing/preflight-run.sh 2>&1)"
+    if [ -n "${_M_FO:-}" ]; then (cd "${_md}" && env -u ONION_IN_PREFLIGHT -u ONION_SELFTEST_FULL bash ops/testing/preflight-run.sh --families-only > "${_M_FO}" 2>&1) || :; fi
+    # separador '|', não tab: a completa SERIAL (o motor antes do SAC-1126, e o mutante (n-MUT)) não passa argumento,
+    # vira FULL aqui, e o campo vazio sumiria no IFS de branco. Bancada que não rodou não grava args e sai NORAN, nunca
+    # a completa por omissão.
+    printf '%s|%s|%s\n' "$( [ -f "${_md}/args" ] && { _a="$(sed -n 1p "${_md}/args")"; printf '%s' "${_a:-FULL}"; } || printf NORAN)" \
+      "$(grep -q 'toca vendor/kg-ssot/' <<< "${_mo}" && echo sim || echo nao)" "$(grep -q 'a completa é do CI' <<< "${_mo}" && echo sim || echo nao)"
     rm -rf "${_md}"
   }
   if [ -f "${_run}" ]; then
-    local _ma _mw _mca _mcw
-    IFS='|' read -r _ma _mw < <(_m_run "${_run}" vendor/kg-ssot/tools/kg_gate.py)
-    IFS='|' read -r _mca _mcw < <(_m_run "${_run}" outro.txt)
-    if [ "${_ma}" = FULL ] && [ "${_mw}" = sim ] && [[ "${_mca}" == *"--families shell_pipefail_robustness"* ]] && [ "${_mcw}" = nao ]; then
-      record_pass "preflight-families: (m) diff em vendor/kg-ssot/ ⇒ pré-voo COMPLETO, dizendo o porquê; fora dele segue seletivo"
-    else record_fail "preflight-families: (m) subida de vendor" "vendor=[${_ma}] disse=${_mw} · fora=[${_mca}] disse=${_mcw}"; fi
+    local _ma _mw _mcl _mca _mcw _mcc _mfo
+    IFS='|' read -r _ma _mw _mcl < <(_m_run "${_run}" vendor/kg-ssot/tools/kg_gate.py)
+    IFS='|' read -r _mca _mcw _mcc < <(_m_run "${_run}" outro.txt)
+    if [ "${_ma}" = "--families shell_pipefail_robustness,kg_alfa,kg_projection --jobs auto" ] && [ "${_mw}" = sim ] && [ "${_mcl}" = sim ] \
+       && [[ "${_mca}" == *"--families shell_pipefail_robustness"* ]] && [[ "${_mca}" != *kg_projection* ]] && [ "${_mcw}" = nao ]; then
+      record_pass "preflight-families: (m) diff em vendor/kg-ssot/ ⇒ as alteradas + as da kg-ssot (kg_projection inclusa) em faixas, «a completa é do CI»; fora dele segue seletivo sem elas"
+    else record_fail "preflight-families: (m) subida de vendor" "vendor=[${_ma}] disse=${_mw}/${_mcl} · fora=[${_mca}] disse=${_mcw}"; fi
+    # (m2) FAIL-CLOSED: a derivação da kg-ssot caiu ⇒ a completa local; sem base para ler o diff ⇒ a completa local
+    local _fa _fw _fc _ba _bw _bc _bo
+    IFS='|' read -r _fa _fw _fc < <(_m_run "${_run}" vendor/kg-ssot/tools/kg_gate.py derivfail)
+    IFS='|' read -r _ba _bw _bc < <(_m_run "${_run}" vendor/kg-ssot/tools/kg_gate.py nobase)
+    if [ "${_fa}" = "--jobs auto" ] && [ "${_fw}" = sim ] && [ "${_fc}" = nao ] && [ "${_ba}" = "--jobs auto" ] && [ "${_bc}" = nao ]; then
+      record_pass "preflight-families: (m2) conjunto da kg-ssot que não deriva, ou diff que não se lê (sem base) ⇒ a completa local (fail-closed)"
+    else record_fail "preflight-families: (m2) fail-closed" "derivfail=[${_fa}] disse=${_fw} · nobase=[${_ba}]"; fi
     local _mmut; _mmut="$(mktemp)"
     sed 's#-- vendor/kg-ssot/ 2>#-- vendor/kg-ssot-MUT/ 2>#' "${_run}" > "${_mmut}"
     if cmp -s "${_run}" "${_mmut}"; then record_fail "preflight-families: (m-MUT) setup" "a mutação não foi aplicada (âncora mudou?)"
     else
-      IFS='|' read -r _ma _mw < <(_m_run "${_mmut}" vendor/kg-ssot/tools/kg_gate.py)
-      if [[ "${_ma}" == *--families* ]]; then record_pass "preflight-families: (m-MUT) sem o desvio do vendor a subida roda seletiva — (m) é load-bearing"
-      else record_fail "preflight-families: (m-MUT)" "o mutante ainda pediu a completa: [${_ma}]"; fi
+      IFS='|' read -r _ma _mw _mcl < <(_m_run "${_mmut}" vendor/kg-ssot/tools/kg_gate.py)
+      if [[ "${_ma}" == "--families shell_pipefail_robustness"* ]] && [[ "${_ma}" != *kg_projection* ]]; then record_pass "preflight-families: (m-MUT) sem o desvio do vendor a subida não soma as da kg-ssot — (m) é load-bearing"
+      else record_fail "preflight-families: (m-MUT)" "o mutante ainda somou a kg-ssot: [${_ma}]"; fi
     fi
+    sed 's#printf .%s,%s\\n. "${fams}" "${kfams}"#printf "%s,%s\\n" "${fams}" ""#' "${_run}" > "${_mmut}"
+    if cmp -s "${_run}" "${_mmut}"; then record_fail "preflight-families: (m-MUT2) setup" "a mutação não foi aplicada (âncora mudou?)"
+    else
+      IFS='|' read -r _ma _mw _mcl < <(_m_run "${_mmut}" vendor/kg-ssot/tools/kg_gate.py)
+      if [[ "${_ma}" == "--families shell_pipefail_robustness"* ]] && [[ "${_ma}" != *kg_projection* ]]; then record_pass "preflight-families: (m-MUT2) sem somar as famílias da kg-ssot a kg_projection (a que pegou o #1815) sai da seleção — (m) é load-bearing"
+      else record_fail "preflight-families: (m-MUT2)" "o mutante ainda trouxe a kg_projection: [${_ma}]"; fi
+    fi
+    # (m3) A ALTERADA QUE TAMBÉM É DA KG-SSOT ENTRA UMA VEZ, e o --families-only (a lista que o pr-finalize passa à
+    #      sombra) é a MESMA que a bancada recebe: kg_projection alterada e da kg-ssot ⇒ uma vez só, na ordem de entrada.
+    #      MUTANTE (m-MUT3): sem o dedup do awk na soma, a kg_projection vai duas vezes e (m3) morde.
+    local _dmd
+    _dmd="$(mktemp -d)"
+    _pf_m3() {  # $1=preflight-run.sh → "args|families-only"
+      local _x; rm -f "${_dmd}/fo"; _x="$(_M_FO="${_dmd}/fo" _m_run "$1" vendor/kg-ssot/tools/kg_gate.py dup)"
+      printf '%s|%s\n' "${_x%%|*}" "$(cat "${_dmd}/fo" 2>/dev/null || printf SEM-SAIDA)"
+    }
+    IFS='|' read -r _ma _mfo < <(_pf_m3 "${_run}")
+    if [ "${_ma}" = "--families shell_pipefail_robustness,kg_projection,kg_alfa --jobs auto" ] && [ "${_mfo}" = "shell_pipefail_robustness,kg_projection,kg_alfa" ]; then
+      record_pass "preflight-families: (m3) família alterada que é da kg-ssot entra uma vez, e o --families-only é a lista que a bancada recebe"
+    else record_fail "preflight-families: (m3) dedup e --families-only" "args=[${_ma}] families-only=[${_mfo}]"; fi
+    sed 's#printf .%s,%s\\n. "${fams}" "${kfams}" | tr .,. .\\n. | awk .NF \&\& !seen\[$0\]++. | paste#printf "%s,%s\\n" "${fams}" "${kfams}" | tr "," "\\n" | paste#' "${_run}" > "${_mmut}"
+    if cmp -s "${_run}" "${_mmut}"; then record_fail "preflight-families: (m-MUT3) setup" "a mutação não foi aplicada (âncora mudou?)"
+    else
+      IFS='|' read -r _ma _mfo < <(_pf_m3 "${_mmut}")
+      if [[ "${_ma}" == "--families shell_pipefail_robustness,kg_projection,kg_alfa,kg_projection"* ]]; then record_pass "preflight-families: (m-MUT3) sem o dedup a kg_projection vai duas vezes — (m3) é load-bearing"
+      else record_fail "preflight-families: (m-MUT3)" "o mutante não duplicou: [${_ma}]"; fi
+    fi
+    rm -rf "${_dmd}"; unset -f _pf_m3
     rm -f "${_mmut}"
+    # (n) A COMPLETA EM FAIXAS (SAC-1126, 2026-12-11): medido no #1877, a completa serial levou 2h20 e 5h10 (abortada)
+    #     contra 1h28 com --jobs auto. O ramo ONION_SELFTEST_FULL=1 também passa --jobs auto e nenhum --families.
+    #     MUTANTE (n-MUT): o `sel=(--jobs auto)` dos dois ramos completos trocado por `sel=()` (o código de antes) ⇒ a
+    #     completa volta serial nos dois ramos (o fail-closed da kg-ssot e o pedido), e (m2) e (n) mordem.
+    local _na _nw _nc
+    IFS='|' read -r _na _nw _nc < <(_m_run "${_run}" outro.txt 1)
+    if [ "${_na}" = "--jobs auto" ] && [ "${_nw}" = nao ]; then
+      record_pass "preflight-families: (n) ONION_SELFTEST_FULL=1 ⇒ a completa em faixas (--jobs auto, sem --families), não serial"
+    else record_fail "preflight-families: (n) completa pedida" "args=[${_na}] disse-vendor=${_nw} (esperado: --jobs auto, nao)"; fi
+    IFS='|' read -r _na _nw _nc < <(_m_run "${_run}" vendor/kg-ssot/tools/kg_gate.py 1)
+    if [ "${_na}" = "--jobs auto" ]; then
+      record_pass "preflight-families: (n2) ONION_SELFTEST_FULL=1 numa subida de vendor ⇒ a completa local, não a seleção da kg-ssot"
+    else record_fail "preflight-families: (n2) completa pedida no vendor" "args=[${_na}]"; fi
+    local _nmut; _nmut="$(mktemp)"
+    sed 's#^  sel=(--jobs auto); echo "pré-voo COMPLETO#  sel=(); echo "pré-voo COMPLETO#' "${_run}" > "${_nmut}"
+    if [ "$(grep -c '^  sel=(); echo "pré-voo COMPLETO' "${_nmut}")" != 2 ]; then
+      record_fail "preflight-families: (n-MUT) setup" "a mutação não trocou os 2 ramos completos (âncora mudou?)"
+    else
+      IFS='|' read -r _ma _mw _mcl < <(_m_run "${_nmut}" vendor/kg-ssot/tools/kg_gate.py derivfail)
+      IFS='|' read -r _na _nw _nc < <(_m_run "${_nmut}" outro.txt 1)
+      if [ "${_ma}" = FULL ] && [ "${_na}" = FULL ]; then
+        record_pass "preflight-families: (n-MUT) sem o --jobs nos ramos completos a completa volta serial nos dois — (m2) e (n) são load-bearing"
+      else record_fail "preflight-families: (n-MUT)" "o mutante não voltou serial: vendor=[${_ma}] full=[${_na}]"; fi
+    fi
+    rm -f "${_nmut}"
   else record_skip "preflight-families: (m) ops/testing/preflight-run.sh ausente (adotante) → pulado"; fi
+  # (o) O CONJUNTO DA KG-SSOT É DERIVADO (SAC-1130): o preflight-families.sh --kgssot REAL lê o corpo de cada família.
+  #     Fixture: alfa chama o vendor, beta o kg-radar, delta o kg-trace.sh (um kg-*.sh do core, achado da passada isolada
+  #     de 13/12), eps chama o vendor DEPOIS de um heredoc com «foo() {» e «}» na coluna 0, gama nada ⇒ alfa,beta,delta,eps;
+  #     bancada sem nenhuma ⇒ rc 2 (não chuta).
+  #     Real: a bancada viva devolve a kg_projection, a família que pegou no CI a quebra do #1815 (kg-ssot 4.61, run
+  #     46779105502), e ao menos 40 famílias. MUTANTE (o-MUT): o vocabulário sem o caminho do vendor e sem os kg_*.py
+  #     (o que a kg_projection usa) ⇒ a kg_projection sai do conjunto e (o) morde.
+  local _od _oo _orc _real _rn
+  _od="$(mktemp -d)"
+  ( cd "${_od}" && git init -q -b main && mkdir -p .claude/validation \
+    && printf 'run_alfa_selftests() {\n  python3 vendor/kg-ssot/tools/kg_gate.py x\n}\nrun_beta_selftests() {\n  bash .claude/validation/kg-radar.sh y\n}\nrun_delta_selftests() {\n  bash .claude/validation/kg-trace.sh z\n}\nrun_eps_selftests() {\n  cat <<EOF\nfoo() {\n}\nEOF\n  python3 vendor/kg-ssot/tools/kg_x.py\n}\nrun_gama_selftests() {\n  echo nada\n}\n' > .claude/validation/lint-selftest.sh \
+    && git add -A ) >/dev/null 2>&1
+  _oo="$(cd "${_od}" && bash "${sut}" --kgssot 2>/dev/null)"
+  ( cd "${_od}" && printf 'run_gama_selftests() {\n  echo nada\n}\n' > .claude/validation/lint-selftest.sh && git add -A ) >/dev/null 2>&1
+  _orc=0; (cd "${_od}" && bash "${sut}" --kgssot >/dev/null 2>&1) || _orc=$?
+  rm -rf "${_od}"
+  _real="$(cd "${REPO_ROOT}" && bash "${sut}" --kgssot 2>/dev/null)"; _rn="$(tr ',' '\n' <<< "${_real}" | grep -c . || true)"
+  if [ "${_oo}" = "alfa,beta,delta,eps" ] && [ "${_orc}" = 2 ] && [[ ",${_real}," == *",kg_projection,"* ]] && [ "${_rn}" -ge 40 ]; then
+    record_pass "preflight-families: (o) --kgssot deriva do corpo (fixture ⇒ alfa,beta,delta,eps; nenhuma ⇒ rc 2); na bancada viva ${_rn} famílias, kg_projection (a do #1815) entre elas"
+  else record_fail "preflight-families: (o) --kgssot" "fixture=[${_oo}] vazio-rc=${_orc} real=${_rn} famílias, kg_projection? $([[ ",${_real}," == *",kg_projection,"* ]] && echo sim || echo NÃO)"; fi
+  local _omut; _omut="$(mktemp)"
+  sed "s#^KGSSOT_RE='vendor/kg-ssot|kg_\[a-z_\]+\\\\.py|kg-\[a-z-\]+\\\\.sh|#KGSSOT_RE='#" "${sut}" > "${_omut}"
+  if cmp -s "${sut}" "${_omut}"; then record_fail "preflight-families: (o-MUT) setup" "a mutação não foi aplicada (âncora mudou?)"
+  else
+    local _orc2=0; _real="$(cd "${REPO_ROOT}" && bash "${_omut}" --kgssot 2>/dev/null)" || _orc2=$?
+    if [ "${_orc2}" = 0 ] && [ -n "${_real}" ] && [[ ",${_real}," != *",kg_projection,"* ]]; then record_pass "preflight-families: (o-MUT) sem o vendor, os kg_*.py e os kg-*.sh no vocabulário a kg_projection sai do conjunto — (o) é load-bearing"
+    else record_fail "preflight-families: (o-MUT)" "o mutante ainda achou a kg_projection"; fi
+  fi
+  rm -f "${_omut}"
+  # (o2-MUT) o corpo volta a fechar no 1º «}» da coluna 0 ⇒ o heredoc de eps corta o corpo e eps sai do conjunto.
+  _omut="$(mktemp)"
+  sed 's#^    if cur and re.match(r"^run_\[a-z0-9_\]+_selftests\\(\\) \\{", l):#    if cur and l.rstrip() == "}":#' "${sut}" > "${_omut}"
+  if cmp -s "${sut}" "${_omut}"; then record_fail "preflight-families: (o2-MUT) setup" "a mutação não foi aplicada (âncora mudou?)"
+  else
+    _od="$(mktemp -d)"
+    ( cd "${_od}" && git init -q -b main && mkdir -p .claude/validation \
+      && printf 'run_alfa_selftests() {\n  python3 vendor/kg-ssot/tools/kg_gate.py x\n}\nrun_eps_selftests() {\n  cat <<EOF\nfoo() {\n}\nEOF\n  python3 vendor/kg-ssot/tools/kg_x.py\n}\n' > .claude/validation/lint-selftest.sh \
+      && git add -A ) >/dev/null 2>&1
+    _oo="$(cd "${_od}" && bash "${_omut}" --kgssot 2>/dev/null)"; rm -rf "${_od}"
+    if [ "${_oo}" = "alfa" ]; then record_pass "preflight-families: (o2-MUT) fechando no 1º «}» o heredoc corta o corpo e eps sai — o fim pelo próximo cabeçalho é load-bearing"
+    else record_fail "preflight-families: (o2-MUT)" "o mutante ainda achou [${_oo}]"; fi
+  fi
+  rm -f "${_omut}"
+  # (o3-MUT) o corpo fecha em QUALQUER «nome() {» da coluna 0 (a 1ª cura, REPROVADA pela passada isolada de 13/12) ⇒
+  #   o «foo() {» do heredoc de eps corta o corpo antes da chamada ao vendor e eps sai.
+  _omut="$(mktemp)"
+  sed 's#^    if cur and re.match(r"^run_\[a-z0-9_\]+_selftests\\(\\) \\{", l):#    if cur and re.match(r"^[A-Za-z_][A-Za-z0-9_]*\\(\\) \\{", l):#' "${sut}" > "${_omut}"
+  if cmp -s "${sut}" "${_omut}"; then record_fail "preflight-families: (o3-MUT) setup" "a mutação não foi aplicada (âncora mudou?)"
+  else
+    _od="$(mktemp -d)"
+    ( cd "${_od}" && git init -q -b main && mkdir -p .claude/validation \
+      && printf 'run_alfa_selftests() {\n  python3 vendor/kg-ssot/tools/kg_gate.py x\n}\nrun_eps_selftests() {\n  cat <<EOF\nfoo() {\n}\nEOF\n  python3 vendor/kg-ssot/tools/kg_x.py\n}\n' > .claude/validation/lint-selftest.sh \
+      && git add -A ) >/dev/null 2>&1
+    _oo="$(cd "${_od}" && bash "${_omut}" --kgssot 2>/dev/null)"; rm -rf "${_od}"
+    if [ "${_oo}" = "alfa" ]; then record_pass "preflight-families: (o3-MUT) cortando em qualquer «nome() {» o heredoc corta eps — o corte só no próximo run_*_selftests é load-bearing"
+    else record_fail "preflight-families: (o3-MUT)" "o mutante ainda achou [${_oo}]"; fi
+  fi
+  rm -f "${_omut}"
+  # (a2) MODO DIFF: linha mudada DEPOIS de um heredoc com «foo() {» e «}» na coluna 0 continua sendo da família (a
+  #   passada isolada de 13/12 mediu 2343 linhas da bancada viva que a 1ª cura deixava sem dona). (a2-MUT) o corte
+  #   em qualquer «nome() {» ⇒ a família some da seleção.
+  _pf_a2() {  # <sut> → a saída do seletor no fixture
+    local dd; dd="$(mktemp -d)"
+    ( cd "${dd}" && git init -q -b main && git config user.email t@t && git config user.name t && mkdir -p .claude/validation \
+      && printf 'run_alfa_selftests() {\n  echo a\n}\nrun_beta_selftests() {\n  cat <<EOF\nfoo() {\n}\nEOF\n  echo b\n}\n' > .claude/validation/lint-selftest.sh \
+      && git add -A && git commit -qm base && git update-ref refs/remotes/origin/main HEAD \
+      && git checkout -qb pr && sed -i 's/echo b/echo B mudou/' .claude/validation/lint-selftest.sh && git add -A ) >/dev/null 2>&1
+    (cd "${dd}" && bash "$1" 2>&1) || true; rm -rf "${dd}"
+  }
+  out="$(_pf_a2 "${sut}")"
+  if grep -q 'beta' <<< "${out}" && ! grep -q 'alfa' <<< "${out}"; then
+    record_pass "preflight-families: (a2) modo diff: linha depois de «foo() {» e «}» de heredoc segue com a família (beta)"
+  else record_fail "preflight-families: (a2)" "saída: ${out}"; fi
+  _omut="$(mktemp)"
+  sed 's#^    if m: cur = m.group(1)$#    if m: cur = m.group(1)\n    elif re.match(r"^[A-Za-z_][A-Za-z0-9_]*\\(\\) \\{", l): cur = None#' "${sut}" > "${_omut}"
+  if cmp -s "${sut}" "${_omut}"; then record_fail "preflight-families: (a2-MUT) setup" "a mutação não foi aplicada (âncora mudou?)"
+  else
+    out="$(_pf_a2 "${_omut}")"
+    if ! grep -q 'beta' <<< "${out}"; then record_pass "preflight-families: (a2-MUT) cortando em qualquer «nome() {» a beta some da seleção — (a2) é load-bearing"
+    else record_fail "preflight-families: (a2-MUT)" "o mutante ainda achou beta: ${out}"; fi
+  fi
+  rm -f "${_omut}"; unset -f _pf_a2
   unset -f _m_run
 
   # (c..f) A PORTA MINI (2026-11-06, tarefa #31): #1497 e #1501 reprovaram no CI na door_mini (a) por ponteiro
@@ -57810,6 +59735,256 @@ YML
     record_pass "preflight-families: (f-MUT) sem a seleção da porta mini o arquivo da allowlist não escolhe door_mini — (c) é load-bearing"
   else record_fail "preflight-families: (f-MUT)" "o mutante ainda selecionou (ou quebrou): ${_c6}"; fi
   rm -f "${mut}"; rm -rf "${d}"; unset -f _pf_touch
+  # (st-a..st-f) O CARIMBO VERDE DO HEAD (SAC-1073, 2026-12-10): `preflight-run.sh --stamped` lê o cache das árvores
+  #   verdes e diz se o head tem pré-voo verde, com tolerância SÓ a carimbo (projeção gerada, resíduo da branch, carimbo
+  #   do ciclo). Sandbox com o motor e a lib reais; o cache é o do git-common-dir do sandbox.
+  local _sd _so _src
+  _sd="$(mktemp -d)"
+  (
+    cd "${_sd}" && git init -q -b main && git config user.email t@t && git config user.name t
+    mkdir -p ops/testing .claude/validation docs/evolution/review docs/evolution/cycle/sub
+    cp "${REPO_ROOT}/ops/testing/preflight-run.sh" ops/testing/ && cp "${REPO_ROOT}/.claude/validation/onion-regen-lib.sh" .claude/validation/
+    echo base > docs/backlog.md && echo 'echo a' > a.sh && git add -A && git commit -qm base && git checkout -qb fix/x
+  ) >/dev/null 2>&1
+  _st() {  # <rev> [lib-mutada] → "rc<TAB>saída"
+    local _o _r=0
+    [ -n "${2:-}" ] && cp "$2" "${_sd}/.claude/validation/onion-regen-lib.sh"
+    _o="$(cd "${_sd}" && bash ops/testing/preflight-run.sh --stamped "$1" 2>&1)" || _r=$?
+    [ -n "${2:-}" ] && cp "${REPO_ROOT}/.claude/validation/onion-regen-lib.sh" "${_sd}/.claude/validation/"
+    printf '%s\t%s\n' "${_r}" "$(tr '\n' ' ' <<< "${_o}")"   # uma linha só: o read sem \n final sai 1 e o set -e aborta
+  }
+  local _smk; _smk="$(git -C "${_sd}" rev-parse --absolute-git-dir)/onion-preflight-ok"   # repo sem worktree: git-dir = common-dir
+  IFS=$'\t' read -r _src _so < <(_st HEAD)
+  if [ "${_src}" = 1 ] && grep -q 'nenhum pré-voo verde' <<< "${_so}"; then record_pass "preflight-stamped: (st-a) sem cache verde → rc 1 e diz a cura"
+  else record_fail "preflight-stamped: (st-a)" "rc=${_src}: ${_so}"; fi
+  printf '%s 0 shell_pipefail_robustness\n' "$(git -C "${_sd}" rev-parse 'HEAD^{tree}')" > "${_smk}"
+  IFS=$'\t' read -r _src _so < <(_st HEAD)
+  if [ "${_src}" = 0 ]; then record_pass "preflight-stamped: (st-b) a árvore do head está no cache → rc 0"
+  else record_fail "preflight-stamped: (st-b)" "rc=${_src}: ${_so}"; fi
+  ( cd "${_sd}" && echo regen >> docs/backlog.md && echo r > docs/evolution/review/fix-x.md && echo '{}' > docs/evolution/cycle/SAC-1.json \
+    && git add -A && git commit -qm carimbo ) >/dev/null 2>&1
+  IFS=$'\t' read -r _src _so < <(_st HEAD)
+  if [ "${_src}" = 0 ] && grep -q 'só mudou carimbo: 3 arquivo' <<< "${_so}"; then
+    record_pass "preflight-stamped: (st-c) depois do verde só projeção, resíduo da branch e carimbo do ciclo → rc 0"
+  else record_fail "preflight-stamped: (st-c)" "rc=${_src}: ${_so}"; fi
+  # (st-c-MUT) a lib que NÃO tolera o carimbo do ciclo faz (st-c) reprovar: o carimbo do ciclo é load-bearing
+  local _slm="${_sd}/../st-libmut-$$.sh"
+  sed 's#docs/evolution/cycle/\*\.json) case#docs/evolution/cycle/NUNCA.json) case#' "${REPO_ROOT}/.claude/validation/onion-regen-lib.sh" > "${_slm}"
+  if cmp -s "${_slm}" "${REPO_ROOT}/.claude/validation/onion-regen-lib.sh"; then record_fail "preflight-stamped: (st-c-MUT) setup" "a mutação não foi aplicada"
+  else
+    IFS=$'\t' read -r _src _so < <(_st HEAD "${_slm}")
+    if [ "${_src}" = 1 ] && grep -q 'SAC-1.json' <<< "${_so}"; then record_pass "preflight-stamped: (st-c-MUT) sem o carimbo do ciclo na régua o mesmo head reprova — (st-c) é load-bearing"
+    else record_fail "preflight-stamped: (st-c-MUT)" "rc=${_src}: ${_so}"; fi
+  fi
+  ( cd "${_sd}" && echo 'echo b' >> a.sh && echo '{}' > docs/evolution/cycle/sub/x.json && git add -A && git commit -qm codigo ) >/dev/null 2>&1
+  IFS=$'\t' read -r _src _so < <(_st HEAD)
+  if [ "${_src}" = 1 ] && grep -q 'a.sh' <<< "${_so}" && grep -q 'cycle/sub/x.json' <<< "${_so}" && ! grep -q 'backlog' <<< "${_so}"; then
+    record_pass "preflight-stamped: (st-d) código depois do verde → rc 1 nomeando só o código (a.sh e o .json fora do carimbo do ciclo)"
+  else record_fail "preflight-stamped: (st-d)" "rc=${_src}: ${_so}"; fi
+  # (st-d-MUT) a lib que aceita TUDO como carimbo deixa o código passar: (st-d) mede a régua
+  sed 's#^onion_is_stamp() {#onion_is_stamp() { return 0#' "${REPO_ROOT}/.claude/validation/onion-regen-lib.sh" > "${_slm}"
+  IFS=$'\t' read -r _src _so < <(_st HEAD "${_slm}")
+  if [ "${_src}" = 0 ]; then record_pass "preflight-stamped: (st-d-MUT) com a régua que aceita tudo o código passa — (st-d) é load-bearing"
+  else record_fail "preflight-stamped: (st-d-MUT)" "o mutante não aceitou: rc=${_src}: ${_so}"; fi
+  # (st-g) o cache com VÁRIAS árvores: a mais nova é lixo (árvore que o gc levou) e a do meio é de outro código; a mais
+  #   velha é a do head → rc 0 por ela (o laço segue além da 1ª linha e pula a árvore ilegível)
+  { printf '%s 0 x\n' "$(git -C "${_sd}" rev-parse 'HEAD^{tree}')" "$(git -C "${_sd}" rev-parse 'HEAD~2^{tree}')"
+    printf '%s 0 x\n' 1111111111111111111111111111111111111111; } > "${_smk}"
+  IFS=$'\t' read -r _src _so < <(_st HEAD)
+  if [ "${_src}" = 0 ] && grep -q "a árvore $(git -C "${_sd}" rev-parse --short=12 'HEAD^{tree}') passou" <<< "${_so}"; then
+    record_pass "preflight-stamped: (st-g) várias árvores no cache (a mais nova ilegível, a do meio de outro código) → acha a verde do head mais atrás"
+  else record_fail "preflight-stamped: (st-g)" "rc=${_src}: ${_so}"; fi
+  # (st-h) cache SÓ com árvore ilegível (o gc a levou) → rc 1 «nenhuma árvore legível», nunca o aceite de «0 arquivo(s)».
+  #   MUTANTE (achado do code-reviewer): sem o `|| continue` e sem o «diff vazio não vale», a árvore ilegível dava rc 0.
+  printf '%s 0 x\n' 1111111111111111111111111111111111111111 > "${_smk}"
+  IFS=$'\t' read -r _src _so < <(_st HEAD)
+  if [ "${_src}" = 1 ] && grep -q 'nenhuma árvore verde do cache é legível' <<< "${_so}"; then
+    record_pass "preflight-stamped: (st-h) cache só com árvore ilegível (gc) → rc 1, sem aceite falso"
+  else record_fail "preflight-stamped: (st-h)" "rc=${_src}: ${_so}"; fi
+  local _spr="${_sd}/ops/testing/preflight-run.sh"
+  python3 - "${REPO_ROOT}/ops/testing/preflight-run.sh" "${_spr}" <<'PYM'
+import sys; s=open(sys.argv[1]).read()
+a='2>/dev/null)" || continue\n    [ -n "${sfiles}" ] || continue'
+open(sys.argv[2],'w').write(s.replace(a,'2>/dev/null)"',1) if a in s else s)
+PYM
+  if cmp -s "${_spr}" "${REPO_ROOT}/ops/testing/preflight-run.sh"; then record_fail "preflight-stamped: (st-h-MUT) setup" "a mutação não foi aplicada (âncora mudou?)"
+  else
+    IFS=$'\t' read -r _src _so < <(_st HEAD)
+    if [ "${_src}" = 0 ]; then record_pass "preflight-stamped: (st-h-MUT) sem as duas guardas a árvore ilegível vira aceite (rc 0) — (st-h) é load-bearing"
+    else record_fail "preflight-stamped: (st-h-MUT)" "o mutante não aceitou: rc=${_src}: ${_so}"; fi
+  fi
+  cp "${REPO_ROOT}/ops/testing/preflight-run.sh" "${_spr}"
+  # (st-i/st-j) O CACHE SÓ GRAVA A ÁRVORE QUE A BANCADA LEU (achado do code-reviewer): a chave é a árvore do ÍNDICE e a
+  #   bancada lê o DISCO. Bancada e seletor de família de mentira no sandbox. (st-i) disco = índice (a telemetria suja não
+  #   conta) → grava. (st-j) arquivo rastreado sujo fora do índice → verde, mas NÃO grava. MUTANTE: sem a guarda, (st-j) grava.
+  ( cd "${_sd}" && printf '#!/bin/bash\necho fam_x\n' > ops/testing/preflight-families.sh \
+    && printf '#!/bin/bash\necho "  Passaram : 1"\nexit 0\n' > .claude/validation/lint-selftest.sh \
+    && mkdir -p docs/onion/metrics && echo 0 > docs/onion/metrics/m.jsonl && git add -A && git commit -qm bancada ) >/dev/null 2>&1
+  _stp() {  # <nome> <motor> → "rc<TAB>gravou?" com o cache zerado antes
+    local _r=0; : > "${_smk}"
+    ( cd "${_sd}" && env -u ONION_IN_PREFLIGHT bash "$2" ) > "${_sd}/../st-$1-$$.out" 2>&1 || _r=$?
+    printf '%s\t%s\n' "${_r}" "$(grep -q "^$(git -C "${_sd}" write-tree) " "${_smk}" && echo sim || echo nao)"
+  }
+  local _sw
+  echo 1 >> "${_sd}/docs/onion/metrics/m.jsonl"
+  IFS=$'\t' read -r _src _sw < <(_stp i "${_spr}")
+  if [ "${_src}" = 0 ] && [ "${_sw}" = sim ]; then record_pass "preflight-stamped: (st-i) disco = índice (só a telemetria suja) → o verde grava a árvore no cache"
+  else record_fail "preflight-stamped: (st-i)" "rc=${_src} gravou=${_sw}: $(tail -2 "${_sd}/../st-i-$$.out" | tr '\n' ' ')"; fi
+  echo 'echo sujo' >> "${_sd}/a.sh"
+  IFS=$'\t' read -r _src _sw < <(_stp j "${_spr}")
+  if [ "${_src}" = 0 ] && [ "${_sw}" = nao ] && grep -q 'NÃO entra no cache' "${_sd}/../st-j-$$.out"; then
+    record_pass "preflight-stamped: (st-j) arquivo rastreado sujo fora do índice → verde da rodada, mas a árvore do índice NÃO vai ao cache"
+  else record_fail "preflight-stamped: (st-j)" "rc=${_src} gravou=${_sw}: $(tail -2 "${_sd}/../st-j-$$.out" | tr '\n' ' ')"; fi
+  local _sjm="${_sd}/../st-jmut-$$.sh"
+  sed 's#^if \[ -n "${tree}" \] && ! git diff --quiet#if false \&\& ! git diff --quiet#' "${REPO_ROOT}/ops/testing/preflight-run.sh" > "${_sjm}"
+  if cmp -s "${_sjm}" "${REPO_ROOT}/ops/testing/preflight-run.sh"; then record_fail "preflight-stamped: (st-j-MUT) setup" "a mutação não foi aplicada"
+  else
+    cp "${_sjm}" "${_spr}"
+    IFS=$'\t' read -r _src _sw < <(_stp jm "${_spr}")
+    if [ "${_sw}" = sim ]; then record_pass "preflight-stamped: (st-j-MUT) sem a guarda o índice ganha o carimbo do disco — (st-j) é load-bearing"
+    else record_fail "preflight-stamped: (st-j-MUT)" "o mutante não gravou: rc=${_src}"; fi
+    cp "${REPO_ROOT}/ops/testing/preflight-run.sh" "${_spr}"
+  fi
+  ( cd "${_sd}" && git checkout -q -- a.sh docs/onion/metrics/m.jsonl ) >/dev/null 2>&1
+  rm -f "${_sjm}" "${_sd}/../st-i-$$.out" "${_sd}/../st-j-$$.out" "${_sd}/../st-jm-$$.out"; unset -f _stp
+  # (st-k..st-n) O PULO PELO CARIMBO NO CACHE (SAC-1183, 2026-12-15): a chave exata que falha pergunta ao _stamp_scan com as
+  #   famílias de agora. A bancada de mentira deixa rastro num arquivo FORA do sandbox (o `env -i` apaga o ambiente), e é
+  #   ele que diz se a bancada rodou. (st-k) só carimbo depois do verde → pula, diz, não roda e não grava a árvore;
+  #   (st-l) código no delta → roda; (st-m) a linha verde não rodou a família de agora → roda; (st-n) a completa pedida
+  #   (ONION_SELFTEST_FULL=1) → roda. MUTANTES: (st-l-MUT) a régua que aceita tudo pula com código no delta, e (st-l)
+  #   reprova; (st-k-MUT) sem o degrau do carimbo, (st-k) roda a bancada.
+  local _skran="${_sd}/../st-ran-$$" _skt _skr _skw _sko
+  ( cd "${_sd}" && printf '#!/bin/bash\necho RAN >> "%s"\necho "  Passaram : 1"\nexit 0\n' "${_skran}" > .claude/validation/lint-selftest.sh \
+    && git add -A && git commit -qm bancada-rastro ) >/dev/null 2>&1
+  _skt="$(git -C "${_sd}" rev-parse 'HEAD^{tree}')"
+  _sk() {  # <nome> <linha-do-cache> [lib-mutada|-] [motor] [env extra] → "rc<TAB>rodou?<TAB>gravou?"
+    local _r=0 _ml="${3:--}" _mo="${4:-${_spr}}"
+    printf '%s\n' "$2" > "${_smk}"; rm -f "${_skran}"
+    [ "${_ml}" != - ] && cp "${_ml}" "${_sd}/.claude/validation/onion-regen-lib.sh"
+    ( cd "${_sd}" && env -u ONION_IN_PREFLIGHT -u ONION_SELFTEST_FULL ${5:+"$5"} bash "${_mo}" ) > "${_sd}/../st-$1-$$.out" 2>&1 || _r=$?
+    [ "${_ml}" != - ] && cp "${REPO_ROOT}/.claude/validation/onion-regen-lib.sh" "${_sd}/.claude/validation/"
+    printf '%s\t%s\t%s\n' "${_r}" "$([ -s "${_skran}" ] && echo sim || echo nao)" \
+      "$(grep -q "^$(git -C "${_sd}" write-tree) " "${_smk}" && echo sim || echo nao)"
+  }
+  ( cd "${_sd}" && echo regen2 >> docs/backlog.md && echo r2 > docs/evolution/review/fix-x.md && echo '{}' > docs/evolution/cycle/SAC-2.json \
+    && git add -A ) >/dev/null 2>&1
+  IFS=$'\t' read -r _skr _sko _skw < <(_sk k "${_skt} 0 fam_x")
+  if [ "${_skr}" = 0 ] && [ "${_sko}" = nao ] && [ "${_skw}" = nao ] && grep -q 'PULADO pelo carimbo.*só mudou carimbo: 3 arquivo' "${_sd}/../st-k-$$.out"; then
+    record_pass "preflight-stamped: (st-k) depois do verde só carimbo → o pré-voo pula, diz, não roda a bancada e não grava a árvore"
+  else record_fail "preflight-stamped: (st-k)" "rc=${_skr} rodou=${_sko} gravou=${_skw}: $(tail -2 "${_sd}/../st-k-$$.out" | tr '\n' ' ')"; fi
+  local _skm="${_sd}/../st-kmut-$$.sh"
+  python3 - "${REPO_ROOT}/ops/testing/preflight-run.sh" "${_skm}" <<'PYM'
+import sys; s=open(sys.argv[1]).read()
+a='if [ -n "${tree}" ] && [ "${full}" != 1 ] && [ -n "${fams}" ] && [ -f "${mark}" ]; then'
+open(sys.argv[2],'w').write(s.replace(a,'if false; then',1) if a in s else s)
+PYM
+  if cmp -s "${_skm}" "${REPO_ROOT}/ops/testing/preflight-run.sh"; then record_fail "preflight-stamped: (st-k-MUT) setup" "a mutação não foi aplicada (âncora mudou?)"
+  else
+    mkdir -p "${_sd}/ops/testing" && cp "${_skm}" "${_sd}/ops/testing/preflight-run-mut.sh"
+    IFS=$'\t' read -r _skr _sko _skw < <(_sk km "${_skt} 0 fam_x" - ops/testing/preflight-run-mut.sh)
+    if [ "${_sko}" = sim ]; then record_pass "preflight-stamped: (st-k-MUT) sem o degrau do carimbo a bancada roda de novo — (st-k) é load-bearing"
+    else record_fail "preflight-stamped: (st-k-MUT)" "o mutante não rodou a bancada: rc=${_skr}: $(tail -1 "${_sd}/../st-km-$$.out")"; fi
+    rm -f "${_sd}/ops/testing/preflight-run-mut.sh"
+  fi
+  IFS=$'\t' read -r _skr _sko _skw < <(_sk m "${_skt} 0 outra_fam")
+  if [ "${_skr}" = 0 ] && [ "${_sko}" = sim ]; then record_pass "preflight-stamped: (st-m) a linha verde não rodou a família de agora → a bancada roda (o carimbo não herda o verde de quem não a rodou)"
+  else record_fail "preflight-stamped: (st-m)" "rc=${_skr} rodou=${_sko}: $(tail -1 "${_sd}/../st-m-$$.out")"; fi
+  IFS=$'\t' read -r _skr _sko _skw < <(_sk n "${_skt} 1 x" - "${_spr}" ONION_SELFTEST_FULL=1)
+  if [ "${_skr}" = 0 ] && [ "${_sko}" = sim ] && ! grep -q 'PULADO pelo carimbo' "${_sd}/../st-n-$$.out"; then
+    record_pass "preflight-stamped: (st-n) a completa pedida (ONION_SELFTEST_FULL=1) nunca pula pelo carimbo"
+  else record_fail "preflight-stamped: (st-n)" "rc=${_skr} rodou=${_sko}: $(tail -1 "${_sd}/../st-n-$$.out")"; fi
+  # (st-m-MUT) sem a cobertura de famílias, a linha que não rodou a família de agora pula; (st-n-MUT) sem o `full != 1`, a
+  #   completa pedida pula. Os dois casos acima reprovam com o mutante: são load-bearing.
+  _skmut() {  # <nome> <âncora> <troca> <linha-do-cache> [env] → rodou? ("" = setup falhou)
+    python3 - "${REPO_ROOT}/ops/testing/preflight-run.sh" "${_skm}" "$2" "$3" <<'PYM'
+import sys; s=open(sys.argv[1]).read(); a=sys.argv[3]
+open(sys.argv[2],'w').write(s.replace(a,sys.argv[4],1) if a in s else s)
+PYM
+    cmp -s "${_skm}" "${REPO_ROOT}/ops/testing/preflight-run.sh" && return 0
+    cp "${_skm}" "${_sd}/ops/testing/preflight-run-mut.sh"
+    _sk "$1" "$4" - ops/testing/preflight-run-mut.sh "${5:-}" | cut -f2
+    rm -f "${_sd}/ops/testing/preflight-run-mut.sh"
+  }
+  _sko="$(_skmut mm 'if [ -n "${need}" ] && [ "${sfull}" != 1 ]; then' 'if false; then' "${_skt} 0 outra_fam")"
+  case "${_sko}" in
+    nao) record_pass "preflight-stamped: (st-m-MUT) sem a cobertura de famílias a linha que não rodou a família de agora pula — (st-m) é load-bearing" ;;
+    '') record_fail "preflight-stamped: (st-m-MUT) setup" "a mutação não foi aplicada (âncora mudou?)" ;;
+    *) record_fail "preflight-stamped: (st-m-MUT)" "o mutante rodou a bancada: $(tail -1 "${_sd}/../st-mm-$$.out")" ;;
+  esac
+  _sko="$(_skmut nm '[ "${full}" != 1 ] && [ -n "${fams}" ]' '[ -n "${fams}" ]' "${_skt} 1 x" ONION_SELFTEST_FULL=1)"
+  case "${_sko}" in
+    nao) record_pass "preflight-stamped: (st-n-MUT) sem o \`full != 1\` a completa pedida pula pelo carimbo — (st-n) é load-bearing" ;;
+    '') record_fail "preflight-stamped: (st-n-MUT) setup" "a mutação não foi aplicada (âncora mudou?)" ;;
+    *) record_fail "preflight-stamped: (st-n-MUT)" "o mutante rodou a bancada: $(tail -1 "${_sd}/../st-nm-$$.out")" ;;
+  esac
+  # (st-o) a linha verde da COMPLETA (campo 2 = 1) cobre qualquer família → pula. MUTANTE: sem o `sfull != 1`, roda.
+  IFS=$'\t' read -r _skr _sko _skw < <(_sk o "${_skt} 1 outra_fam")
+  if [ "${_skr}" = 0 ] && [ "${_sko}" = nao ] && grep -q 'PULADO pelo carimbo' "${_sd}/../st-o-$$.out"; then
+    record_pass "preflight-stamped: (st-o) a linha verde da completa cobre as famílias de agora → pula pelo carimbo"
+  else record_fail "preflight-stamped: (st-o)" "rc=${_skr} rodou=${_sko}: $(tail -1 "${_sd}/../st-o-$$.out")"; fi
+  python3 - "${REPO_ROOT}/ops/testing/preflight-run.sh" "${_skm}" <<'PYM'
+import sys; s=open(sys.argv[1]).read()
+a='if [ -n "${need}" ] && [ "${sfull}" != 1 ]; then'
+open(sys.argv[2],'w').write(s.replace(a,'if [ -n "${need}" ]; then',1) if a in s else s)
+PYM
+  if cmp -s "${_skm}" "${REPO_ROOT}/ops/testing/preflight-run.sh"; then record_fail "preflight-stamped: (st-o-MUT) setup" "a mutação não foi aplicada (âncora mudou?)"
+  else
+    cp "${_skm}" "${_sd}/ops/testing/preflight-run-mut.sh"
+    IFS=$'\t' read -r _skr _sko _skw < <(_sk om "${_skt} 1 outra_fam" - ops/testing/preflight-run-mut.sh)
+    if [ "${_sko}" = sim ]; then record_pass "preflight-stamped: (st-o-MUT) sem a isenção da linha completa a bancada roda — (st-o) é load-bearing"
+    else record_fail "preflight-stamped: (st-o-MUT)" "o mutante não rodou a bancada: rc=${_skr}: $(tail -1 "${_sd}/../st-om-$$.out")"; fi
+    rm -f "${_sd}/ops/testing/preflight-run-mut.sh"
+  fi
+  # (st-p) várias linhas: a mais nova não cobre a família de agora, a mais velha cobre → o laço segue e pula pela velha.
+  #   MUTANTE: a linha que não cobre encerra o laço (return 1 no lugar do continue) → roda.
+  IFS=$'\t' read -r _skr _sko _skw < <(_sk p "${_skt} 0 fam_x"$'\n'"${_skt} 0 outra_fam")
+  if [ "${_skr}" = 0 ] && [ "${_sko}" = nao ] && grep -q 'PULADO pelo carimbo' "${_sd}/../st-p-$$.out"; then
+    record_pass "preflight-stamped: (st-p) a linha mais nova sem a família de agora não encerra a busca: pula pela mais velha, que cobre"
+  else record_fail "preflight-stamped: (st-p)" "rc=${_skr} rodou=${_sko}: $(tail -1 "${_sd}/../st-p-$$.out")"; fi
+  python3 - "${REPO_ROOT}/ops/testing/preflight-run.sh" "${_skm}" <<'PYM'
+import sys; s=open(sys.argv[1]).read()
+a='[ -z "${nf}" ] || continue'
+open(sys.argv[2],'w').write(s.replace(a,'[ -z "${nf}" ] || return 1',1) if a in s else s)
+PYM
+  if cmp -s "${_skm}" "${REPO_ROOT}/ops/testing/preflight-run.sh"; then record_fail "preflight-stamped: (st-p-MUT) setup" "a mutação não foi aplicada (âncora mudou?)"
+  else
+    cp "${_skm}" "${_sd}/ops/testing/preflight-run-mut.sh"
+    IFS=$'\t' read -r _skr _sko _skw < <(_sk pm "${_skt} 0 fam_x"$'\n'"${_skt} 0 outra_fam" - ops/testing/preflight-run-mut.sh)
+    if [ "${_sko}" = sim ]; then record_pass "preflight-stamped: (st-p-MUT) com a linha sem cobertura encerrando a busca a bancada roda — (st-p) é load-bearing"
+    else record_fail "preflight-stamped: (st-p-MUT)" "o mutante não rodou a bancada: rc=${_skr}: $(tail -1 "${_sd}/../st-pm-$$.out")"; fi
+    rm -f "${_sd}/ops/testing/preflight-run-mut.sh"
+  fi
+  # (st-r) a lib ausente no caminho do cache → o degrau não mede e a bancada roda (fail-closed)
+  mv "${_sd}/.claude/validation/onion-regen-lib.sh" "${_sd}/../st-lib-$$.sh"
+  IFS=$'\t' read -r _skr _sko _skw < <(_sk r "${_skt} 0 fam_x")
+  mv "${_sd}/../st-lib-$$.sh" "${_sd}/.claude/validation/onion-regen-lib.sh"
+  if [ "${_skr}" = 0 ] && [ "${_sko}" = sim ] && ! grep -q 'PULADO' "${_sd}/../st-r-$$.out"; then
+    record_pass "preflight-stamped: (st-r) sem a lib da régua o degrau não mede e a bancada roda"
+  else record_fail "preflight-stamped: (st-r)" "rc=${_skr} rodou=${_sko}: $(tail -1 "${_sd}/../st-r-$$.out")"; fi
+  ( cd "${_sd}" && echo 'echo c' >> a.sh && git add -A ) >/dev/null 2>&1
+  IFS=$'\t' read -r _skr _sko _skw < <(_sk l "${_skt} 0 fam_x")
+  if [ "${_skr}" = 0 ] && [ "${_sko}" = sim ] && ! grep -q 'PULADO' "${_sd}/../st-l-$$.out"; then
+    record_pass "preflight-stamped: (st-l) código no delta depois do verde → a bancada roda"
+  else record_fail "preflight-stamped: (st-l)" "rc=${_skr} rodou=${_sko}: $(tail -1 "${_sd}/../st-l-$$.out")"; fi
+  sed 's#^onion_is_stamp() {#onion_is_stamp() { return 0#' "${REPO_ROOT}/.claude/validation/onion-regen-lib.sh" > "${_slm}"
+  if cmp -s "${_slm}" "${REPO_ROOT}/.claude/validation/onion-regen-lib.sh"; then record_fail "preflight-stamped: (st-l-MUT) setup" "a mutação não foi aplicada"
+  else
+    IFS=$'\t' read -r _skr _sko _skw < <(_sk lm "${_skt} 0 fam_x" "${_slm}")
+    if [ "${_sko}" = nao ] && grep -q 'PULADO pelo carimbo' "${_sd}/../st-lm-$$.out"; then
+      record_pass "preflight-stamped: (st-l-MUT) com a régua que aceita tudo o código no delta pula — (st-l) é load-bearing"
+    else record_fail "preflight-stamped: (st-l-MUT)" "o mutante não pulou: rc=${_skr} rodou=${_sko}: $(tail -1 "${_sd}/../st-lm-$$.out")"; fi
+  fi
+  ( cd "${_sd}" && git checkout -q -- a.sh && git reset -q --hard ) >/dev/null 2>&1
+  rm -f "${_skran}" "${_skm}"; for _x in k km l lm m mm n nm o om p pm r; do rm -f "${_sd}/../st-${_x}-$$.out"; done; unset -f _sk _skmut
+  : > "${_smk}"   # o (st-f) abaixo mede o head SEM verde: o cache que estes casos gravaram sai
+  IFS=$'\t' read -r _src _so < <(_st nao-existe)
+  if [ "${_src}" = 2 ]; then record_pass "preflight-stamped: (st-e) rev que não é commit → rc 2 (NÃO MEDI)"
+  else record_fail "preflight-stamped: (st-e)" "rc=${_src}: ${_so}"; fi
+  # (st-f) dentro de outro pré-voo (ONION_IN_PREFLIGHT=1) o --stamped MEDE: a guarda do aninhado sairia 0 e seria aceite falso
+  _src=0; ( cd "${_sd}" && ONION_IN_PREFLIGHT=1 bash ops/testing/preflight-run.sh --stamped HEAD ) >/dev/null 2>&1 || _src=$?
+  if [ "${_src}" = 1 ]; then record_pass "preflight-stamped: (st-f) sob ONION_IN_PREFLIGHT=1 o --stamped ainda mede (rc 1, não o 0 do aninhado)"
+  else record_fail "preflight-stamped: (st-f)" "rc=${_src}"; fi
+  rm -f "${_slm}"; rm -rf "${_sd}"; unset -f _st
 }
 _family run_preflight_families_selftests
 
@@ -58993,6 +61168,26 @@ run_two_tier_bench_selftests() {
   if [ -z "${_bad_c}" ]; then record_pass "two-tier-bench: (c) diff na infra do CI (workflow, ops/testing) ⇒ completa; bancada trocada sem os marcadores do motor ⇒ completa"
   else record_fail "two-tier-bench: (c) infra sem completa" "${_bad_c}"; fi
 
+  # (c2) A SUBIDA DE VENDOR É DO CI (SAC-1130, 2026-12-13): o pré-voo local da subida de vendor/kg-ssot/ roda só as
+  #      famílias da kg-ssot, então o PR de vendor tem de rodar a COMPLETA aqui, com o motivo. Medido antes da regra: o
+  #      range do 172067f40 (4.70→4.73) saía seletivo, 123 famílias. MUTANTE (c2-MUT): sem a regra (2b) o diff de vendor
+  #      não sai completo pelo motivo da kg-ssot (a cópia mutada roda contra este repo, pelo ROOT fixado).
+  if c="$(_ttb_commit vendor/kg-ssot/tools/kg_gate.py)"; then
+    out="$(_ttb_sel --range "HEAD...${c}")"
+    local _c2m _c2o; _c2m="$(mktemp)"
+    sed -e "s#^ROOT=.*#ROOT='${REPO_ROOT}'#" -e '/^      vendor\/kg-ssot\/\*)$/,/;;$/d' "${sel}" > "${_c2m}"
+    if grep -qx 'nivel=completo' <<< "${out}" && grep -q '^motivo=vendor/kg-ssot/tools/kg_gate.py é a kg-ssot vendorizada: a completa da subida de vendor é do CI' <<< "${out}"; then
+      if grep -q 'vendor/kg-ssot/\*)' "${_c2m}" || cmp -s "${sel}" "${_c2m}"; then record_fail "two-tier-bench: (c2-MUT) setup" "a mutação não tirou a regra (2b) (âncora mudou?)"
+      else
+        _c2o="$(bash "${_c2m}" --range "HEAD...${c}" 2>/dev/null || true)"
+        if grep -qx 'nivel=seletivo' <<< "${_c2o}" && ! grep -q 'kg-ssot vendorizada' <<< "${_c2o}"; then
+          record_pass "two-tier-bench: (c2) diff em vendor/kg-ssot/ ⇒ completa no PR, com o motivo; sem a regra (2b) o mutante não a pede (c2-MUT morde)"
+        else record_fail "two-tier-bench: (c2-MUT)" "o mutante ainda pediu a completa da kg-ssot: $(_emit "${_c2o}" | head -c 160)"; fi
+      fi
+    else record_fail "two-tier-bench: (c2) vendor" "$(_emit "${out}" | head -c 240)"; fi
+    rm -f "${_c2m}"
+  else record_fail "two-tier-bench: (c2) vendor" "não consegui montar o commit sintético"; fi
+
   # (d) LABEL ci:full ⇒ completa, mesmo num diff que só pediria o núcleo; nome PARECIDO não conta
   if c="$(_ttb_commit docs/README.md)"; then
     out="$(_ttb_sel --range "HEAD...${c}" --labels "docs,ci:full")"
@@ -59062,6 +61257,23 @@ if "main-bench-alarm.sh" not in json.dumps(a): err.append("alarme-main: nao cham
 _at = json.dumps(a)
 if "--reports-dir" not in _at or "--expect-reports" not in _at: err.append("alarme-main: o alarme nao recebe os relatorios das faixas (sem assinatura, todo vermelho vira culpado)")
 if "actions/download-artifact" not in _at or "selftest-evidence-" not in _at: err.append("alarme-main: nao baixa os relatorios das faixas")
+if "--attempt" not in _at or "GITHUB_RUN_ATTEMPT" not in _at: err.append("alarme-main: sem --attempt (o revert nao adia para o re-run, SAC-1129)")
+rrp = os.path.join(os.path.dirname(os.environ["WFS"]), "onion-alarm-rerun.yml")
+if not os.path.isfile(rrp): err.append("onion-alarm-rerun.yml ausente: ninguem pede o re-run e o alarme adiado nunca decide")
+else:
+    rr, ron = load(rrp); wr = ron.get("workflow_run") or {}
+    if s.get("name") not in (wr.get("workflows") or []) or "completed" not in (wr.get("types") or []): err.append("onion-alarm-rerun: workflow_run nao escuta a conclusao de %r" % s.get("name"))
+    import re; q = chr(39)
+    jj = [j for j in (rr.get("jobs") or {}).values() if "--request-rerun" in json.dumps(j.get("steps") or [])]
+    if len(jj) != 1: err.append("onion-alarm-rerun: nenhum job (ou mais de um) chama main-bench-alarm.sh --request-rerun")
+    else:
+        j = jj[0]; cl = {c.strip() for c in str(j.get("if", "")).split("&&")}
+        for k in ("github.event.workflow_run.run_attempt == 1", "github.event.workflow_run.conclusion == " + q + "failure" + q,
+                  "github.event.workflow_run.head_branch == " + q + "main" + q, "github.event.workflow_run.event == " + q + "push" + q):
+            if k not in cl: err.append("onion-alarm-rerun: o if: do job nao tem a clausula %r (re-run unico, so no vermelho da main)" % k)
+        if any("||" in c for c in cl): err.append("onion-alarm-rerun: if: com || (a clausula deixa de ser condicao)")
+        if (j.get("permissions") or {}).get("actions") != "write": err.append("onion-alarm-rerun: o job do pedido sem permissions.actions: write (o gh run rerun seria recusado)")
+    if "gh pr merge" in open(rrp, encoding="utf-8").read(): err.append("merge automatico em onion-alarm-rerun.yml")
 for p in (os.environ["WFS"], os.environ["ALARM"]):
     if "gh pr merge" in open(p, encoding="utf-8").read(): err.append("merge automatico em %s" % os.path.basename(p))
 names = set()
@@ -59100,7 +61312,10 @@ case "$1 $2" in
   "issue view") [ -f "${F}/view-$3.json" ] || { echo "GraphQL: could not resolve" >&2; exit 1; }; cat "${F}/view-$3.json"; exit 0 ;;
   "pr create") echo "GraphQL: GitHub Actions is not permitted to create or approve pull requests (createPullRequest)" >&2; exit 1 ;;
   "pr list") cat "${F}/prs.json" 2>/dev/null || echo '[]'; exit 0 ;;
+  "run view") [ -n "${FAKE_RUN_ATTEMPT:-}" ] && echo "${FAKE_RUN_ATTEMPT}"; exit 0 ;;
+  "run rerun") [ -n "${FAKE_RERUN_FAIL:-}" ] && { echo "HTTP 403: Resource not accessible by integration" >&2; exit 1; }; exit 0 ;;
   "issue create")
+    [ -n "${FAKE_CREATE_FAIL:-}" ] && { echo "HTTP 502" >&2; exit 1; }
     while [ $# -gt 0 ]; do [ "$1" = "--body-file" ] && cat "$2" >> "${FAKE_GH_LOG}"; shift; done
     [ -f "${F}/open-after.json" ] && mv "${F}/open-after.json" "${F}/open.json"   # o outro alarme concorrente
     echo "https://github.com/o/r/issues/${FAKE_NEW_ISSUE:-50}"; exit 0 ;;
@@ -59284,6 +61499,186 @@ print(json.dumps({"author": {"login": "app/github-actions", "is_bot": True}, "bo
   if [ "${_stamp}" = "1" ] && ! grep -q '^gh issue comment' "${d}/gh.log"; then
     record_pass "two-tier-bench: (i4) verde depois de issue fechada à mão ⇒ carimba o verde uma vez; carimbada, não escreve mais"
   else record_fail "two-tier-bench: (i4) carimbo do verde" "carimbou=${_stamp} · 2a=$(head -c 200 "${d}/gh.log")"; fi
+
+  # (k*) RE-RUN ANTES DO REVERT (SAC-1129): o run 48835223475 reprovou por intermitência (ot23), o alarme preparou o
+  #      revert #1879 e a fila travou ~1h; o re-run passou. Na tentativa 1 o alarme ADIA (marcador mode=rerun), o
+  #      workflow_run pede `gh run rerun --failed` e a tentativa 2 decide. Sem --attempt, os casos acima seguem o legado.
+  local _flake_t="🎲 intermitência na bancada do main — o re-run passou, revert evitado"
+  local _rr="<!-- onion-alarm v1 mode=rerun result=failure sha=${c3} families=alfa revert=- run=https://example.invalid/run/FAIL/attempts/1 -->"
+  local _rr_body="⏳ adiado
+- **Casos:**
+  - alfa: caso que quebrou (ot23)
+- **Run:** x
+
+${_rr}"
+  # (k1) TENTATIVA 1 com faixa reprovada e sem alarme ⇒ issue com mode=rerun (famílias, run), SEM branch, PR nem CI
+  echo '[]' > "${d}/forge/open.json"; echo '[]' > "${d}/forge/closed.json"; rm -f "${d}/forge/open-after.json"
+  git -C "${d}/remote.git" update-ref -d "refs/heads/revert/${c3:0:12}" 2>/dev/null || true
+  _ttb_reports "${R}" alfa:1
+  _ttb_alarm --result failure --sha "${c3}" --reports-dir "${R}" --expect-reports 1 --attempt 1
+  if [ "$(cat "${d}/rc")" -eq 0 ] && grep -q '^gh issue create .*main quebrado' "${d}/gh.log" && grep -q 'Re-run antes do revert' "${d}/gh.log" \
+     && grep -qF "mode=rerun result=failure sha=${c3} families=alfa revert=- run=https://example.invalid/run/1" "${d}/gh.log" \
+     && grep -q 'alfa: caso que quebrou' "${d}/gh.log" && ! _ttb_has_revert "${c3}" && ! grep -qE '^gh (pr create|workflow run)' "${d}/gh.log"; then
+    record_pass "two-tier-bench: (k1) tentativa 1 com faixa reprovada ⇒ revert ADIADO: issue com mode=rerun (famílias, casos, run), sem branch, PR nem CI"
+  else record_fail "two-tier-bench: (k1) adiamento na tentativa 1" "rc=$(cat "${d}/rc") revert_c3=$(_ttb_has_revert "${c3}" && echo SIM || echo nao) · log=$(head -c 300 "${d}/gh.log")"; fi
+
+  # (k2) --request-rerun: com o mode=rerun deste sha ⇒ `gh run rerun <id> --failed` + comentário; sem ele, ou na
+  #      tentativa 2, não pede; o disparo recusado ⇒ rc 1 e o comando manual comentado
+  local _k2=""
+  _ttb_issues 7 > "${d}/forge/open.json"; _ttb_view 7 "corpo $(_ttb_mk first "${msha}" alfa "${msha:0:12}")" "${_rr_body}"
+  _ttb_alarm --request-rerun --run-id 4242 --sha "${c3}" --attempt 1
+  { [ "$(cat "${d}/rc")" -eq 0 ] && grep -q '^gh run rerun 4242 --failed' "${d}/gh.log" && grep -q '^gh issue comment 7 .*Re-run pedido' "${d}/gh.log"; } || _k2="${_k2} pede"
+  _ttb_alarm --request-rerun --run-id 4242 --sha "${c2}" --attempt 1
+  { [ "$(cat "${d}/rc")" -eq 0 ] && ! grep -q '^gh run rerun' "${d}/gh.log"; } || _k2="${_k2} sem-marcador-pediu"
+  _ttb_alarm --request-rerun --run-id 4242 --sha "${c3}" --attempt 2
+  ! grep -q '^gh run rerun' "${d}/gh.log" || _k2="${_k2} tentativa2-pediu"
+  export FAKE_RERUN_FAIL=1; _ttb_alarm --request-rerun --run-id 4242 --sha "${c3}" --attempt 1; unset FAKE_RERUN_FAIL
+  { [ "$(cat "${d}/rc")" -eq 1 ] && grep -q 'O re-run NÃO disparou' "${d}/gh.log" && grep -q 'gh run rerun 4242 --failed' "${d}/gh.log"; } || _k2="${_k2} recusa-calada"
+  if [ -z "${_k2}" ]; then
+    record_pass "two-tier-bench: (k2) --request-rerun pede o rerun --failed só para o alarme adiado deste sha e só na tentativa 1; recusa ⇒ rc 1 com o comando manual"
+  else record_fail "two-tier-bench: (k2) pedido de re-run" "falhou:${_k2} · log=$(head -c 300 "${d}/gh.log")"; fi
+
+  # (k3) TENTATIVA 2 VERDE ⇒ intermitência: fecha o alarme, abre a issue de intermitência com o caso e os DOIS runs,
+  #      sem revert; o verde repetido com o registro já feito não duplica
+  printf '[{"number":7,"title":"🚨 main quebrado — a bancada completa reprovou no push ao main"}]\n' > "${d}/forge/open.json"; rm -f "${d}/forge/prs.json"
+  _ttb_alarm --result success --sha "${c3}" --attempt 2
+  local _k3=""
+  { [ "$(cat "${d}/rc")" -eq 0 ] && grep -q '^gh issue close 7' "${d}/gh.log" && grep -q '^gh issue comment 7 .*INTERMITENTE' "${d}/gh.log"; } || _k3="${_k3} alarme"
+  { grep -qF "gh issue create --repo o/r --title ${_flake_t}" "${d}/gh.log" && grep -q 'run/FAIL/attempts/1' "${d}/gh.log" \
+    && grep -q 'Run verde (re-run):\*\* https://example.invalid/run/1' "${d}/gh.log" && grep -q 'caso que quebrou (ot23)' "${d}/gh.log" \
+    && grep -qF "mode=flake result=success sha=${c3} families=alfa" "${d}/gh.log"; } || _k3="${_k3} registro"
+  _ttb_has_revert "${c3}" && _k3="${_k3} revert"
+  python3 -I -c 'import json,sys; print(json.dumps([{"number":7,"title":"🚨 main quebrado — a bancada completa reprovou no push ao main"},{"number":9,"title":sys.argv[1]}]))' "${_flake_t}" > "${d}/forge/open.json"
+  _ttb_view 9 "registro $(printf '<!-- onion-alarm v1 mode=flake result=success sha=%s families=alfa revert=- -->' "${c3}")"
+  _ttb_alarm --result success --sha "${c3}" --attempt 2
+  { ! grep -qE '^gh issue (create|comment 9)' "${d}/gh.log"; } || _k3="${_k3} duplicou"
+  if [ -z "${_k3}" ]; then
+    record_pass "two-tier-bench: (k3) tentativa 2 verde ⇒ intermitência: alarme fechado, issue de intermitência com o caso e os dois runs, sem revert; registro repetido não duplica"
+  else record_fail "two-tier-bench: (k3) intermitência" "falhou:${_k3} · log=$(head -c 400 "${d}/gh.log")"; fi
+
+  # (k3b) BORDAS DA INTERMITÊNCIA (o planejador de testes do pre-pr): registro de sha novo na issue de intermitência
+  #       já existente ⇒ comenta, não cria; o adiado só na issue FECHADA pelo verde de um descendente ⇒ registra e
+  #       comenta o desfecho nela; verde sem o `rerun` DESTE sha ⇒ não registra; falha ao registrar ⇒ rc 1, alarme fechado
+  local _k3b=""
+  python3 -I -c 'import json,sys; print(json.dumps([{"number":7,"title":"🚨 main quebrado — a bancada completa reprovou no push ao main"},{"number":9,"title":sys.argv[1]}]))' "${_flake_t}" > "${d}/forge/open.json"
+  _ttb_view 9 "registro $(printf '<!-- onion-alarm v1 mode=flake result=success sha=%s families=alfa revert=- -->' "${c2}")"
+  _ttb_alarm --result success --sha "${c3}" --attempt 2
+  { [ "$(cat "${d}/rc")" -eq 0 ] && ! grep -q '^gh issue create' "${d}/gh.log" && grep -qF "mode=flake result=success sha=${c3}" "${d}/gh.log" \
+    && grep -q '^gh issue comment 9' "${d}/gh.log"; } || _k3b="${_k3b} sha-novo-nao-comentou"
+  echo '[]' > "${d}/forge/open.json"; _ttb_issues 7 > "${d}/forge/closed.json"
+  _ttb_view 7 "${_rr_body}" "ok <!-- onion-alarm v1 mode=green result=success sha=${c4} families=- revert=- -->"
+  _ttb_alarm --result success --sha "${c3}" --attempt 2
+  { [ "$(cat "${d}/rc")" -eq 0 ] && grep -qF "gh issue create --repo o/r --title ${_flake_t}" "${d}/gh.log" \
+    && grep -q '^gh issue comment 7 .*INTERMITENTE' "${d}/gh.log"; } || _k3b="${_k3b} fechada-calou"
+  _ttb_issues 7 > "${d}/forge/open.json"; echo '[]' > "${d}/forge/closed.json"; _ttb_view 7 "${_rr_body}"
+  _ttb_alarm --result success --sha "${c4}" --attempt 2
+  { [ "$(cat "${d}/rc")" -eq 0 ] && ! grep -qF "${_flake_t}" "${d}/gh.log" && ! grep -q 'INTERMITENTE' "${d}/gh.log" \
+    && grep -q '^gh issue close 7' "${d}/gh.log"; } || _k3b="${_k3b} sem-rerun-registrou"
+  _ttb_alarm --result success --sha "${c3}" --attempt 1
+  ! grep -qF "${_flake_t}" "${d}/gh.log" || _k3b="${_k3b} tentativa1-registrou"
+  export FAKE_CREATE_FAIL=1; _ttb_alarm --result success --sha "${c3}" --attempt 2; unset FAKE_CREATE_FAIL
+  { [ "$(cat "${d}/rc")" -eq 1 ] && grep -q '^gh issue close 7' "${d}/gh.log"; } || _k3b="${_k3b} falha-registro-calou"
+  if [ -z "${_k3b}" ]; then
+    record_pass "two-tier-bench: (k3b) intermitência: sha novo comenta a issue existente; adiado em issue fechada registra e comenta o desfecho; sem o rerun deste sha não registra; falha ao registrar ⇒ rc 1"
+  else record_fail "two-tier-bench: (k3b) bordas da intermitência" "falhou:${_k3b} · log=$(head -c 400 "${d}/gh.log")"; fi
+  rm -f "${d}/forge/view-9.json"; echo '[]' > "${d}/forge/closed.json"
+
+  # (k3c) MARCADOR FORJADO NO ASSUNTO DO COMMIT: o post do bot desarma o `<!--` (_defang), senão o assunto viraria
+  #       um marcador lido pelo próprio alarme
+  local _forge_c; _forge_c="$(git -C "${d}/w" commit-tree "${c3}^{tree}" -p "${c3}" -m "x <!-- onion-alarm v1 mode=green result=success sha=${c3} families=- revert=- -->" 2>/dev/null)"
+  echo '[]' > "${d}/forge/open.json"; _ttb_reports "${R}" alfa:1
+  _ttb_alarm --result failure --sha "${_forge_c}" --reports-dir "${R}" --expect-reports 1 --attempt 1
+  if [ -n "${_forge_c}" ] && grep -qF '<! -- onion-alarm v1 mode=green' "${d}/gh.log" && ! grep -qF "<!-- onion-alarm v1 mode=green result=success sha=${c3}" "${d}/gh.log"; then
+    record_pass "two-tier-bench: (k3c) marcador forjado no assunto do commit sai desarmado no post do bot"
+  else record_fail "two-tier-bench: (k3c) _defang" "commit=${_forge_c:-?} · log=$(head -c 400 "${d}/gh.log")"; fi
+
+  # (k4) TENTATIVA 2 VERMELHA ⇒ o mode=rerun não é família conhecida: o modo é recalculado e o revert sai. Duas formas:
+  #      só o adiado na issue ⇒ first; o main já vermelho em beta (msha) + o adiado de alfa (c3) ⇒ alfa é NOVA, não
+  #      «mesmas famílias» (contar o adiado como conhecido calaria o revert de uma quebra real)
+  local _k4=""
+  _ttb_issues 7 > "${d}/forge/open.json"; _ttb_view 7 "${_rr_body}"
+  _ttb_reports "${R}" alfa:1
+  _ttb_alarm --result failure --sha "${c3}" --reports-dir "${R}" --expect-reports 1 --attempt 2
+  { [ "$(cat "${d}/rc")" -eq 0 ] && _ttb_has_revert "${c3}" && grep -qF "mode=first result=failure sha=${c3} families=alfa revert=${c3:0:12}" "${d}/gh.log" \
+    && grep -q '^gh issue comment 7 ' "${d}/gh.log"; } || _k4="${_k4} first"
+  git -C "${d}/remote.git" update-ref -d "refs/heads/revert/${c3:0:12}" 2>/dev/null || true
+  _ttb_view 7 "corpo $(_ttb_mk first "${msha}" beta "${msha:0:12}")" "${_rr_body}"
+  _ttb_alarm --result failure --sha "${c3}" --reports-dir "${R}" --expect-reports 1 --attempt 2
+  { _ttb_has_revert "${c3}" && grep -qF "mode=new result=failure sha=${c3} families=alfa revert=${c3:0:12}" "${d}/gh.log"; } || _k4="${_k4} new"
+  if [ -z "${_k4}" ]; then
+    record_pass "two-tier-bench: (k4) tentativa 2 vermelha ⇒ revert/<sha12> preparado (só o adiado ⇒ first); o adiado não conta como família conhecida (prova: alfa sobre o main vermelho em beta sai NOVA)"
+  else record_fail "two-tier-bench: (k4) vermelho no re-run" "falhou:${_k4} revert_c3=$(_ttb_has_revert "${c3}" && echo SIM || echo nao) · log=$(head -c 300 "${d}/gh.log")"; fi
+
+  # (k6) CORRIDA (achado do refutador): A=c2 adiado, B=c3 (mais novo) reprovou de verdade e tem revert; o verde ATRASADO
+  #      de A na tentativa 2 registra a intermitência de A, mas NÃO fecha o alarme nem o revert de B (B não é ancestral de A)
+  _ttb_issues 7 > "${d}/forge/open.json"; echo '[]' > "${d}/forge/closed.json"
+  _ttb_view 7 "adiado $(printf '<!-- onion-alarm v1 mode=rerun result=failure sha=%s families=alfa revert=- run=https://example.invalid/run/A -->' "${c2}")" "$(_ttb_mk first "${c3}" beta "${c3:0:12}")"
+  printf '[{"number":21,"headRefName":"revert/%s","author":{"login":"app/github-actions","is_bot":true}}]\n' "${c3:0:12}" > "${d}/forge/prs.json"
+  _ttb_alarm --result success --sha "${c2}" --attempt 2
+  if [ "$(cat "${d}/rc")" -eq 0 ] && ! grep -qE '^gh (issue close 7|pr close)' "${d}/gh.log" && grep -q 'FICA ABERTO' "${d}/gh.log" \
+     && grep -qF "${c3:0:12}" "${d}/gh.log" && grep -qF "mode=flake result=success sha=${c2}" "${d}/gh.log"; then
+    record_pass "two-tier-bench: (k6) verde atrasado do commit mais velho ⇒ registra a intermitência dele, mas o alarme e o revert do commit mais novo ficam abertos"
+  else record_fail "two-tier-bench: (k6) verde atrasado" "rc=$(cat "${d}/rc") · log=$(grep -E '^gh (issue|pr)' "${d}/gh.log" | head -c 300)"; fi
+  # (k6b) o verde com a issue ILEGÍVEL não prova nada: não fecha
+  rm -f "${d}/forge/view-7.json"
+  _ttb_alarm --result success --sha "${c2}" --attempt 2
+  { ! grep -qE '^gh (issue close 7|pr close)' "${d}/gh.log" && grep -q 'FICA ABERTO' "${d}/gh.log"; } \
+    && record_pass "two-tier-bench: (k6b) verde com a issue do alarme ilegível ⇒ não fecha (ilegível não prova)" \
+    || record_fail "two-tier-bench: (k6b) verde com issue ilegível" "log=$(grep -E '^gh (issue|pr)' "${d}/gh.log" | head -c 300)"
+  rm -f "${d}/forge/prs.json"
+
+  # (k7) BORDAS DO PEDIDO: run já na tentativa 2 (evento repetido) ⇒ não pede; issue ilegível ⇒ rc 1, sem calar;
+  #      o adiado numa issue JÁ FECHADA (um verde de outro commit a fechou) ⇒ ainda pede
+  local _k7=""
+  _ttb_issues 7 > "${d}/forge/open.json"; _ttb_view 7 "${_rr_body}"
+  export FAKE_RUN_ATTEMPT=2; _ttb_alarm --request-rerun --run-id 4242 --sha "${c3}" --attempt 1; unset FAKE_RUN_ATTEMPT
+  { [ "$(cat "${d}/rc")" -eq 0 ] && ! grep -q '^gh run rerun' "${d}/gh.log"; } || _k7="${_k7} evento-repetido-pediu"
+  rm -f "${d}/forge/view-7.json"
+  _ttb_alarm --request-rerun --run-id 4242 --sha "${c3}" --attempt 1
+  { [ "$(cat "${d}/rc")" -eq 1 ] && ! grep -q '^gh run rerun' "${d}/gh.log" && grep -q 'não sei se o revert' "${d}/out"; } || _k7="${_k7} ilegivel-calou"
+  echo '[]' > "${d}/forge/open.json"; _ttb_issues 7 > "${d}/forge/closed.json"; _ttb_view 7 "${_rr_body}"
+  _ttb_alarm --request-rerun --run-id 4242 --sha "${c3}" --attempt 1
+  grep -q '^gh run rerun 4242 --failed' "${d}/gh.log" || _k7="${_k7} fechada-nao-pediu"
+  # superado: a fechada traz o verde de um DESCENDENTE (c4 contém c3) ⇒ não pede, comenta; verde de um commit que NÃO
+  # contém c3 (msha, ancestral) ⇒ ainda pede
+  _ttb_view 7 "${_rr_body}" "ok <!-- onion-alarm v1 mode=green result=success sha=${c4} families=- revert=- -->"
+  _ttb_alarm --request-rerun --run-id 4242 --sha "${c3}" --attempt 1
+  { [ "$(cat "${d}/rc")" -eq 0 ] && ! grep -q '^gh run rerun' "${d}/gh.log" && grep -q 'NÃO pedido: a bancada completa já passou' "${d}/gh.log"; } || _k7="${_k7} superado-pediu"
+  _ttb_view 7 "${_rr_body}" "ok <!-- onion-alarm v1 mode=green result=success sha=${msha} families=- revert=- -->"
+  _ttb_alarm --request-rerun --run-id 4242 --sha "${c3}" --attempt 1
+  grep -q '^gh run rerun 4242 --failed' "${d}/gh.log" || _k7="${_k7} verde-ancestral-calou"
+  # a lista das fechadas ilegível, sem alvo aberto ⇒ rc 1 (não sei se adiou)
+  echo '[]' > "${d}/forge/open.json"; echo 'nao-e-json' > "${d}/forge/closed.json"
+  _ttb_alarm --request-rerun --run-id 4242 --sha "${c3}" --attempt 1
+  { [ "$(cat "${d}/rc")" -eq 1 ] && ! grep -q '^gh run rerun' "${d}/gh.log"; } || _k7="${_k7} lista-fechadas-calou"
+  echo '[]' > "${d}/forge/closed.json"
+  if [ -z "${_k7}" ]; then
+    record_pass "two-tier-bench: (k7) pedido de re-run: tentativa viva >1 não pede; issue ou lista ilegível ⇒ rc 1; adiado em issue fechada pede, salvo se superado pelo verde de um descendente"
+  else record_fail "two-tier-bench: (k7) bordas do pedido" "falhou:${_k7} · out=$(head -c 200 "${d}/out") · log=$(head -c 200 "${d}/gh.log")"; fi
+
+  # (k8) TENTATIVA 2 VERMELHA SUPERADA (refutador, 3ª passada): o verde de c4 (contém c3) fechou o alarme enquanto o
+  #      re-run de c3 rodava ⇒ só comenta, sem issue nova e sem revert; o verde de um ANCESTRAL (msha) não supera
+  local _k8=""
+  echo '[]' > "${d}/forge/open.json"; _ttb_issues 7 > "${d}/forge/closed.json"
+  git -C "${d}/remote.git" update-ref -d "refs/heads/revert/${c3:0:12}" 2>/dev/null || true
+  _ttb_view 7 "${_rr_body}" "ok <!-- onion-alarm v1 mode=green result=success sha=${c4} families=- revert=- -->"
+  _ttb_reports "${R}" alfa:1
+  _ttb_alarm --result failure --sha "${c3}" --reports-dir "${R}" --expect-reports 1 --attempt 2
+  { [ "$(cat "${d}/rc")" -eq 0 ] && ! _ttb_has_revert "${c3}" && ! grep -q '^gh issue create' "${d}/gh.log" && grep -q '^gh issue comment 7 .*sem revert' "${d}/gh.log"; } || _k8="${_k8} superado-reverteu"
+  _ttb_view 7 "${_rr_body}" "ok <!-- onion-alarm v1 mode=green result=success sha=${msha} families=- revert=- -->"
+  _ttb_alarm --result failure --sha "${c3}" --reports-dir "${R}" --expect-reports 1 --attempt 2
+  _ttb_has_revert "${c3}" || _k8="${_k8} verde-ancestral-calou-o-revert"
+  echo '[]' > "${d}/forge/closed.json"
+  if [ -z "${_k8}" ]; then
+    record_pass "two-tier-bench: (k8) tentativa 2 vermelha depois do verde de um DESCENDENTE ⇒ sem revert nem alarme novo; verde de ancestral não supera (revert sai)"
+  else record_fail "two-tier-bench: (k8) vermelho superado" "falhou:${_k8} · log=$(grep -E '^gh (issue|pr)' "${d}/gh.log" | head -c 300)"; fi
+
+  # (k5) TENTATIVA 1 sem revert devido («mesmas famílias») ⇒ não adia nem marca rerun: o re-run não é gasto
+  _ttb_issues 7 > "${d}/forge/open.json"; _ttb_view 7 "corpo $(_ttb_mk first "${msha}" alfa "${msha:0:12}")"
+  _ttb_alarm --result failure --sha "${c2}" --reports-dir "${R}" --expect-reports 1 --attempt 1
+  if grep -q 'Mesmas famílias' "${d}/gh.log" && ! grep -q 'mode=rerun' "${d}/gh.log"; then
+    record_pass "two-tier-bench: (k5) tentativa 1 sem revert devido (mesmas famílias) ⇒ só comenta, sem mode=rerun (o re-run não é gasto)"
+  else record_fail "two-tier-bench: (k5) sem adiamento indevido" "log=$(head -c 300 "${d}/gh.log")"; fi
   rm -rf "${d}"
 }
 _family run_two_tier_bench_selftests
@@ -59514,8 +61909,9 @@ PYMS
   # deixa o caso REPROVAR em vez de matar a bancada (achado do mutante "checkpoint de volta", 2026-10-15)
   local a1 a2 a3; a1="$(sed -n 1p "${s}/args.log" 2>/dev/null)" || true; a2="$(sed -n 2p "${s}/args.log" 2>/dev/null)" || true
   a3="$(sed -n 3p "${s}/args.log" 2>/dev/null)" || true
-  if [ "${a1}" = "ARGS:--families fam_x" ] && [ "${a2}" = "ARGS:" ] && grep -q 'a completa é do CI' "${s}/o1" && grep -q 'pré-voo COMPLETO pedido' "${s}/o2"; then
-    record_pass "machine-slots: (g) pr-finalize SEM checkpoint: pré-voo = famílias alteradas (a completa é do CI); ONION_SELFTEST_FULL=1 ⇒ completa, declarada"
+  # desde o SAC-1126 a completa vai em faixas: sem --families e COM --jobs auto (antes, sem argumento nenhum)
+  if [ "${a1}" = "ARGS:--families fam_x" ] && [ "${a2}" = "ARGS:--jobs auto" ] && grep -q 'a completa é do CI' "${s}/o1" && grep -q 'pré-voo COMPLETO pedido' "${s}/o2"; then
+    record_pass "machine-slots: (g) pr-finalize SEM checkpoint: pré-voo = famílias alteradas (a completa é do CI); ONION_SELFTEST_FULL=1 ⇒ completa em faixas (--jobs auto), declarada"
   else record_fail "machine-slots: (g) pr-finalize" "args1=[${a1}] args2=[${a2}]; $( { tail -2 "${s}/o1" 2>/dev/null || true; grep -h 'pré-voo' "${s}/o1" "${s}/o2" || true; } | tr '\n' '|' | cut -c1-400)"; fi
   if [ -z "${a3}" ] && grep -q 'PULADO pelo cache' "${s}/o3"; then
     record_pass "machine-slots: (g2) pr-finalize: a re-rodada com a mesma árvore pula o pré-voo pelo cache e diz"
@@ -60285,6 +62681,10 @@ run_selector_per_file_selftests() {
   #     docs/evolution/review/<mãe>.md (git show <ref>:<caminho> e a entrada do índice); na origin/main a lib não
   #     citava o diretório fora de comentário. Entra pela derivação de dado do script, que só acrescenta; leitora
   #     legítima, não vazamento do mapa (50 medidas; só essas duas são novas contra a merge-base com a origin/main).
+  #     49 medidas em 2026-12-10 (SAC-1002), teto mantido em 50: a mutant_positive_control nova entrava como 51ª e a
+  #     sandbox_gc já estava entre as 50, as duas só por declararem `selftest-covers: lint-selftest.sh`. O fecho seguia
+  #     o texto da bancada, isto é, todo script que alguma família cita (~3000 entradas fracas, 1268 no resíduo).
+  #     Vazamento, não leitura: o fecho agora para na bancada declarada, e as duas saem.
   s="$(_spf_sel --affected docs/evolution/review/zz-spf-residuo.md)"; n="$(_spf_n "${s}")"
   if [ "${s}" != "ALL" ] && [ "${n}" -le 50 ] && [[ "${s}" == *",review_artifact,"* ]] && [[ "${s}" == *",review_ledger,"* ]] \
      && [[ "${s}" == *",gitattributes_eol,"* ]] && [[ "${s}" != *",vendor_scrub,"* ]] && [[ "${s}" != *",plugin_bundle,"* ]] \
@@ -64758,6 +67158,13 @@ run_mcp_onion_kg_selftests() {
     record_pass "mcp-onion-kg: (a) servidor real por HTTP — ${want_total} casos (401, raiz inválida, -efoo, kg_node, frescor)"
   else record_fail "mcp-onion-kg: (a) harness" "rc=${rc}: $(grep -E '^(FAIL|TOTAL)' <<< "${o}" | head -4 | tr '\n' '|') ${o:0:200}"; fi
   local old new want mo mrc
+  # CONTROLE POSITIVO (SAC-1002): o --mutate copia o servidor para outra árvore git; o caso (a) prova o servidor NO
+  # LUGAR, não na árvore do mutante. A mutação IDENTIDADE (âncora → ela mesma) monta o MESMO arranjo sem mudar nada
+  # e tem de sair verde: sem isto, uma árvore que quebra (import, symlink, git) faria todo mutante "morder".
+  if mo="$(LC_ALL=C python3 -I -B "${h}" --mutate '    if not TOKEN:' '    if not TOKEN:' 2>&1)"; then mrc=0; else mrc=$?; fi
+  _mutant_clean_control "mcp-onion-kg: (m0) cópia limpa na árvore do mutante" "$(
+    [ "${mrc}" -eq 0 ] && grep -qE "^TOTAL ${want_total} " <<< "${mo}" && ! grep -q '^FAIL ' <<< "${mo}"; echo $?)" \
+    "rc=${mrc} $(grep -E '^(FAIL|TOTAL)' <<< "${mo}" | head -3 | tr '\n' '|')" || return 0
   while IFS=$'\x1f' read -r old new want; do
     [ -n "${old}" ] || continue
     if mo="$(LC_ALL=C python3 -I -B "${h}" --mutate "${old}" "${new}" 2>&1)"; then mrc=0; else mrc=$?; fi
@@ -64877,10 +67284,19 @@ print(1 if d > 64 else 0)' 2>/dev/null)"
   # byte). Re-rodá-la por mutante dobraria ~12 s em cada um dos 67 (medido em 2026-10-27). Sem o (a) verde, o helper
   # roda a linha de base, e ela recusa (rc 5).
   local baseline_proven=""
-  [ "${rc}" -eq 0 ] && grep -qE "^TOTAL ${want_total} " <<< "${o}" && ! grep -q '^FAIL ' <<< "${o}" && baseline_proven="o caso (a) da família, verde"
   sb="$(TMPDIR=/tmp mktemp -d)"
+  # CONTROLE POSITIVO NO ARRANJO DOS MUTANTES (SAC-1002, 2026-12-08): o (a) roda o servidor NO LUGAR; os mutantes
+  # rodam uma CÓPIA em mktemp (--server). A linha de base que dispensa a re-rodada por mutante tem de ser a da CÓPIA
+  # limpa no mesmo arranjo, senão uma cópia que quebra fora do lugar faria todo mutante "morder" por acidente.
+  mkdir "${sb}/clean"; cat "${srv}" > "${sb}/clean/server.py"
+  local oc rcc=0
+  oc="$(LC_ALL=C python3 -I -B "${h}" --server "${sb}/clean/server.py" --code-root "${REPO_ROOT}" 2>&1)" || rcc=$?
+  _mutant_clean_control "mcp-onion-kg-writer: (m0) cópia limpa do servidor no arranjo dos mutantes" \
+    "$([ "${rcc}" -eq 0 ] && grep -qE "^TOTAL ${want_total} " <<< "${oc}" && ! grep -q '^FAIL ' <<< "${oc}"; echo $?)" \
+    "rc=${rcc} $(grep -E '^(FAIL|TOTAL)' <<< "${oc}" | head -3 | tr '\n' '|')" && baseline_proven="a cópia limpa (m0), verde no mesmo arranjo"
   while IFS=$'\x1f' read -r old new want; do
     [ -n "${old}" ] || continue
+    [ -n "${baseline_proven}" ] || continue   # (m0) vermelho: o ✗ dele basta, os mutantes não rodam nem contam
     i=$((i + 1)); d="${sb}/m${i}"; mkdir "${d}"
     printf '%s' "${want}" > "${d}/want"
     cat "${srv}" > "${d}/server.py"
@@ -68465,6 +70881,7 @@ BP_PY
       BATON_PROC="${BP_PROC:-${sb}/proc-empty}" BATON_TM="${BP_TM:-${sb}/sem-tm.sh}" BATON_OWNERSHIP="${BP_OWN:-${REPO_ROOT}/.claude/utils/orchestration/ownership.sh}" \
       BATON_LIVENESS="${BP_LIV:-${REPO_ROOT}/.claude/utils/orchestration/session-liveness.sh}" \
       BATON_LOADAVG="${BP_LOAD:-${sb}/loadavg-20}" \
+      BATON_CPU_WINDOW_S="${BP_WIN:-0}" BATON_TMP_ROOT="${BP_TMP:-${sb}/tmp-none}" ${BP_PROCB+"BATON_PROC_B=${BP_PROCB}"} \
       ONION_PRIVATE_OWNERS_FILE="${sb}/sem-lista-privada.tsv" \
       BATON_ALARM_DIR="${BP_ALDIR:-${sb}/alarms-none}" ${BP_ALSRC+"BATON_ALARM_SOURCES=${BP_ALSRC}"} \
       BATON_DECIDE_TSV="${BP_DC-${sb}/dc.tsv}" ONION_ASK_DIR="${sb}/asks" bash "${w}" "${BP_REPO:-${r}}" --no-family --peers "${sb}/peers.json" "$@" 2>&1
@@ -68501,6 +70918,16 @@ if o in s: open(p, "w", encoding="utf-8").write(s.replace(o, os.environ["NEW"], 
     [ -n "${sha}" ] && [ "$(printf '%s\n' "${q}" | wc -l)" = 1 ] && grep -q '· sem mudança' <<< "${q}" && [ "$(printf '%s\n' "${d}" | wc -l)" -gt 1 ]; }
   _bpcase "(c) batida sem mudança sai em uma linha no --quiet; com mudança, fala" \
     "if quiet and not changed:" "if False:" _bp_c
+  # (c2) SAC-1261: com --diary, a batida grava o diário a partir do TSV DESTE pulso (o sha do estado no nó é o do --tsv
+  #      na mesma hora) e diz numa linha; sem a chamada ao escritor, nada é gravado
+  _bp_c2() { local d="${sb}/diary$(date +%N)" sha a f; cp "${REPO_ROOT}/.claude/validation/diary-beat.sh" "$(dirname "$1")/diary-beat.sh"
+    sha="$(_bpr "$1" --tsv | awk -F'\t' '$1=="sha"{print $2}')"
+    a="$(ONION_DIARY_DIR="${d}" DIARY_GATES_DIR="${REPO_ROOT}/.claude/validation" DIARY_NOW="${NOW}" _bpr "$1" --quiet --last-sha 0000000000000000 --diary)"
+    f="$(ls "${d}"/*/diary-*.kg.yaml 2>/dev/null | head -1)"
+    BP_WHY="sha=${sha} · arquivo=${f:-nenhum} · $(grep -A2 'Diário de hora em hora' <<< "${a}" | tr '\n' '|' | head -c 300)"
+    [ -n "${sha}" ] && [ -n "${f}" ] && grep -q 'diário: gravado' <<< "${a}" && grep -q "pulse_state_sha: ${sha}" "${f}"; }
+  _bpcase "(c2) --diary grava o nó do diário a partir do TSV do mesmo pulso" \
+    ' _diary_section;' '' _bp_c2
   # (d) a fila vem SÓ de dono declarado: beta (citada na prosa de D_B, dona de D_D já done) fica sem fila; D_N sai sem sessão
   _bp_d() { local a; a="$(_bpr "$1" --tsv)"; BP_WHY="$(grep -E '^(session.sid-beta|orphan_queue)' <<< "${a}" | tr '\t' ' ' | tr '\n' '|')"
     grep -q "^session${T}sid-beta${T}IDLE_NO_QUEUE${T}beta${T}60${T}0${T}" <<< "${a}" && grep -q "^orphan_queue${T}nobody${T}.*${T}1${T}grafo${T}D_N\$" <<< "${a}"; }
@@ -69699,6 +72126,118 @@ BP_SC
   else
     record_skip "baton-pulse: (tm1) ops/baton-pulse-timer.sh ausente (core-only: fora do core não há o ato)"
   fi
+  # (cp1)-(cp5) CPU por sessão dona, órfãos e /tmp acumulado (SAC-1137): DUAS fotos de um /proc FALSO (BATON_PROC e
+  #     BATON_PROC_B, janela declarada de 10 s, HZ do sistema) e um /tmp falso. Nenhum processo real é lido. 100% = HZ×10 ticks.
+  #     Sessão cp-sess (o pid vivo da bancada, 10%) → bash 5002 (colheu na janela o 5004, que tinha 500 ticks na 1ª foto e gastou mais 20%)
+  #     → jest 5003 (200%). O 5004 colheu o neto 5005 (300 ticks na 1ª foto) antes de morrer. Total da sessão: 10 + 20 +
+  #     200 = 230%, mais o pid 6010 reusado (o «new», nascido na janela, 50%) = 280%. Somar a vida inteira do filho colhido
+  #     daria 360%; descontar só o filho, sem o neto, 310%; tratar o pid reusado como o mesmo processo, 230%.
+  #     Órfãos (pai 1): ugrep 6001 (195%, 25 min, cwd dentro da sessão) é PESADO e soma na dona pelo cwd (230 + 195 = 425);
+  #     git 6007 (0%, 33 min) é PESADO pela subárvore (o bash 6008 com 300%, o passo lançado com nohup medido em 15/12);
+  #     sed 6004 (1%) e du 6005 (100%, 100 s) contam sem pesar; mosh-server 6002, python de .service 6003 e uid 0 (6006) não contam.
+  mkdir -p "${sb}/cw/sub" "${sb}/tmpacc/tmp.old" "${sb}/tmpacc/tmp.new" "${sb}/tmpacc/foo"; : > "${sb}/tmpacc/tmp.file"
+  touch -d "@$((NOW - 5 * 86400))" "${sb}/tmpacc/tmp.old"; touch -d "@$((NOW - 3600))" "${sb}/tmpacc/tmp.new"
+  python3 - "${sb}" "$$" > "${sb}/peers-cp.json" <<'BP_CP'
+import json, os, sys
+sb, SP = sys.argv[1], int(sys.argv[2]); HZ = os.sysconf('SC_CLK_TCK'); UP = 100000; W = 10   # SP: o pid VIVO da bancada (a regra de «viva» confere kill -0)
+def mk(root, pid, comm, ppid, own, ch, age, uid=1000, cg='tmux-spawn-x.scope', cwd=None):
+    d = f'{sb}/{root}/{pid}'; os.makedirs(d, exist_ok=True)
+    st = int((UP - age) * HZ)
+    f = ['S', ppid, 1, 1, 0, -1, 0, 0, 0, 0, 0, own, 0, ch, 0, 20, 0, 1, 0, st, 0, 0]
+    open(f'{d}/stat', 'w').write(f'{pid} ({comm}) ' + ' '.join(str(x) for x in f) + '\n')
+    open(f'{d}/status', 'w').write(f'Name:\t{comm}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n')
+    open(f'{d}/cgroup', 'w').write(f'0::/user.slice/{cg}\n')
+    if cwd: os.symlink(cwd, f'{d}/cwd')
+t = lambda pct: int(pct * HZ * W / 100)   # ticks de pct% na janela
+for root, k in (('proc-cpa', 0), ('proc-cpb', 1)):
+    os.makedirs(f'{sb}/{root}', exist_ok=True); open(f'{sb}/{root}/uptime', 'w').write(f'{UP + W * k}.00 0\n')
+    mk(root, 1, 'systemd', 0, 0, 0, UP, uid=0, cg='init.scope')
+    mk(root, SP, 'claude', 1, t(10) * k, 5000 * k, 3600, cwd=f'{sb}/cw')   # colheu o «old» (5000 ticks) do pid 6010
+    mk(root, 5002, 'bash', SP, 0, (500 + 300 + t(20)) * k, 3600, cwd=f'{sb}/cw')
+    mk(root, 5003, 'jest', 5002, t(200) * k, 0, 3600, cwd=f'{sb}/cw')
+    if k == 0: mk(root, 5004, 'node', 5002, 500, 0, 3600); mk(root, 5005, 'sh', 5004, 300, 0, 3600)
+    mk(root, 6001, 'ugrep', 1, t(195) * k, 0, 1500, cwd=f'{sb}/cw/sub')
+    mk(root, 6002, 'mosh-server', 1, t(300) * k, 0, 9000)
+    mk(root, 6003, 'python', 1, t(300) * k, 0, 9000, cg='foo.service')
+    mk(root, 6004, 'sed', 1, t(1) * k, 0, 9000, cwd='/elsewhere')
+    mk(root, 6005, 'du', 1, t(100) * k, 0, 100)
+    mk(root, 6006, 'evil', 1, t(300) * k, 0, 9000, uid=0)
+    mk(root, 6007, 'git', 1, 0, 0, 2000, cwd='/elsewhere')
+    mk(root, 6008, 'bash', 6007, t(300) * k, 0, 2000, cwd='/elsewhere')
+    mk(root, 7000, 'systemd', 1, 0, 0, 9000, cg='init.scope')                  # o systemd --user (subreaper)
+    mk(root, 6009, 'rg', 7000, t(1) * k, 0, 9000, cwd='/elsewhere')            # órfão de pai systemd
+    if k == 0: mk(root, 6010, 'old', SP, 5000, 0, 9000)                        # pid reusado: outro início na 2ª foto
+    else: mk(root, 6010, 'new', SP, t(50), 0, 5)
+print(json.dumps([{'pid': SP, 'cwd': f'{sb}/cw', 'kind': 'interactive', 'sessionId': 'sid-cp-sess', 'name': 'cp-sess', 'status': 'idle'}]))
+BP_CP
+  _bpcp() { BP_PROC="${sb}/proc-cpa" BP_PROCB="${sb}/proc-cpb" BP_WIN=10 BP_TMP="${sb}/tmpacc" _bpr "$1" --peers "${sb}/peers-cp.json" "${@:2}"; }
+  # (cp1) CPU da sessão = a soma da árvore dela, com o filho colhido descontado da 1ª foto
+  _bp_cp1() { local a; a="$(_bpcp "$1" --tsv)"; BP_WHY="$(grep '^cpu' <<< "${a}" | tr '\t\n' ' |')"
+    grep -q "^cpu${T}sid-cp-sess${T}MEASURED${T}cw${T}${T}475${T}.*${T}280.0% em 4 processo(s) da árvore + 195.0% em órfãos pelo cwd" <<< "${a}" \
+      && grep -q "^cpu${T}machine${T}MEASURED${T}" <<< "${a}"; }
+  _bpcase "(cp1) CPU por sessão dona soma a árvore e desconta o filho colhido (SAC-1137)" \
+    "        delta = (v[2] - a[2]) + (v[3] - a[3]) - sum(gone_tree(c) for c in kids.get(p, []) if gone(c))" "        delta = (v[2] - a[2]) + (v[3] - a[3])" _bp_cp1
+  _bpcase "(cp1c) o neto colhido antes do filho morrer também sai do desconto (recursão)" \
+    "    return A[c][2] + A[c][3] + sum(gone_tree(g, depth + 1) for g in kids.get(c, []) if gone(g))" "    return A[c][2] + A[c][3]" _bp_cp1
+  # (cp1b) a atribuição sobe a árvore: o neto jest conta na sessão, não «fora das sessões»
+  _bpcase "(cp1d) pid reusado (outro início) é processo novo, não delta do antigo" \
+    "        if a and a[4] == v[4]:" "        if a:" _bp_cp1
+  _bpcase "(cp1b) o neto conta na sessão dona (o ancestral sobe a árvore)" \
+    "            q = PC[q][0]; hops += 1" "            q = -1; hops += 1" _bp_cp1
+  # (cp2) o órfão pesado sai com a dona pelo cwd e a cura em texto; daemonizador, .service e uid 0 não contam
+  _bp_cp2() { local a; a="$(_bpcp "$1" --tsv)"; BP_WHY="$(grep '^proc_orphan' <<< "${a}" | tr '\t\n' ' |')"
+    grep -q "^proc_orphan${T}-${T}MEASURED${T}-${T}${T}5${T}/proc${T}pesados 2 " <<< "${a}" \
+      && grep -q "^proc_orphan${T}6001${T}ORPHAN_HEAVY${T}cw${T}25${T}195${T}/proc${T}.*«ugrep».*dona cp-sess.*cura: a sessão dona confere se é passo dela (nohup legítimo); se não for, encerra: kill 6001 (o pulso não mata)" <<< "${a}" \
+      && ! grep -q "^proc_orphan${T}600[2-6]${T}" <<< "${a}"; }
+  _bpcase "(cp2) órfão pesado com dona pelo cwd e cura em texto; .service, daemonizador e uid 0 fora" \
+    "        if uid == 0 or cg.endswith('.service') or comm in DAEMONS: continue" "        if comm in DAEMONS: continue" _bp_cp2
+  _bpcase "(cp2c) pai systemd (o subreaper do usuário) também faz órfão" \
+    "        if _pid == 1 or not (ppid == 1 or ppid in _sysd) or _pid in all_sess_pids: continue" "        if _pid == 1 or not (ppid == 1 or False) or _pid in all_sess_pids: continue" _bp_cp2
+  # (cp2b) o órfão pesa pela SUBÁRVORE: o git 6007 quase não usa CPU, o bash embaixo dele usa 300%
+  _bp_cp2b() { local a; a="$(_bpcp "$1" --tsv)"; BP_WHY="$(grep '^proc_orphan' <<< "${a}" | tr '\t\n' ' |')"
+    grep -q "^proc_orphan${T}6007${T}ORPHAN_HEAVY${T}-${T}33${T}300${T}/proc${T}.*«git» · CPU 300% em 2 processo(s) da subárvore.*nenhuma sessão viva tem esse cwd.*cura: quem o lançou confere" <<< "${a}"; }
+  _bpcase "(cp2b) órfão pesado pela subárvore (o passo com nohup e a bancada embaixo)" \
+    "            if q in OMAP: orph = OMAP[q]; break" "            if q in OMAP and q == _pid: orph = OMAP[q]; break" _bp_cp2b
+  # (cp3) /tmp acumulado: só diretório tmp.*, e os com mais de 3 dias
+  _bp_cp3() { local a; a="$(_bpcp "$1" --tsv)"; BP_WHY="$(grep '^tmp_acc' <<< "${a}" | tr '\t' ' ')"
+    grep -q "^tmp_acc${T}${sb}/tmpacc${T}MEASURED${T}-${T}${T}2${T}.*com mais de 3 d: 1 " <<< "${a}"; }
+  _bpcase "(cp3) /tmp acumulado conta só diretório tmp.* e os com mais de 3 dias" \
+    "        if (st.st_mode & 0o170000) != 0o040000: continue" "        pass" _bp_cp3
+  # (cp4) /proc ilegível: CPU e órfãos saem UNMEASURED com lacuna dita, nunca 0
+  _bp_cp4() { local a; a="$(BP_PROC="${sb}/proc-nao-existe" BP_WIN=10 _bpr "$1" --tsv --peers "${sb}/peers-cp.json")"; BP_WHY="$(grep -E '^(cpu|proc_orphan|gap)' <<< "${a}" | tr '\t\n' ' |')"
+    grep -q "^cpu${T}-${T}UNMEASURED${T}" <<< "${a}" && grep -q "^gap${T}.*CPU por sessão e órfãos NÃO MEDIDOS (.*proc-nao-existe ilegível" <<< "${a}" \
+      && grep -q "^gap${T}.*/tmp acumulado NÃO MEDIDO" <<< "${a}" && ! grep -q "^cpu${T}machine" <<< "${a}"; }
+  _bpcase "(cp4) /proc ilegível vira lacuna dita, nunca 0% nem nenhum órfão" \
+    "    gaps.append(f'CPU por sessão e órfãos NÃO MEDIDOS ({cpu_why}): não é «0%» nem «nenhum órfão»')" "    pass" _bp_cp4
+  # (cp6) teto interno do censo (BATON_PROC_CENSUS_TIMEOUT_S=4 dá orçamento de 3 s; janela de 30 s sem a 2ª foto pronta):
+  #      a CPU sai lacuna com o motivo, e o /tmp, contado depois, sai PARTIAL com lacuna sem número (o número mudaria o sha)
+  _bp_cp6() { local a; a="$(BATON_PROC_CENSUS_TIMEOUT_S=4 BP_PROC="${sb}/proc-cpa" BP_WIN=30 BP_TMP="${sb}/tmpacc" _bpr "$1" --tsv --peers "${sb}/peers-cp.json")"
+    BP_WHY="$(grep -E '^(cpu|tmp_acc|gap)' <<< "${a}" | tr '\t\n' ' |')"
+    grep -q "^cpu${T}-${T}UNMEASURED${T}.*o teto de 3 s estourou no meio da leitura" <<< "${a}" \
+      && grep -q "^tmp_acc${T}${sb}/tmpacc${T}PARTIAL${T}" <<< "${a}" && grep -q "^gap${T}.*/tmp acumulado lido PELA METADE (.*): a contagem é um piso" <<< "${a}"; }
+  _bpcase "(cp6) o teto interno do censo vira lacuna com o motivo, não 0%" \
+    "        if time.monotonic() > deadline: return None, f'{root}: o teto de {budget:g} s estourou no meio da leitura'" "        pass" _bp_cp6
+  _bpcase "(cp6b) o /tmp lido além do teto sai PARTIAL, nunca o total" \
+    "        if time.monotonic() > deadline: complete = 0; break" "        pass" _bp_cp6
+  # (cp7) uptime ilegível: os órfãos não são julgados (nunca «0 pesados»); sessão viva sem pid no censo é lacuna dita
+  rm -rf "${sb}/proc-cpb-noup"; cp -r "${sb}/proc-cpb" "${sb}/proc-cpb-noup"; rm -f "${sb}/proc-cpb-noup/uptime"
+  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.append({"pid": int(sys.argv[2]), "cwd": "/elsewhere-np", "kind": "interactive", "sessionId": "sid-cp-nopid", "name": "cp-nopid", "status": "idle"}); print(json.dumps(d))' \
+    "${sb}/peers-cp.json" "${PPID}" > "${sb}/peers-cp7.json"
+  _bp_cp7() { local a; a="$(BP_PROC="${sb}/proc-cpa" BP_PROCB="${sb}/proc-cpb-noup" BP_WIN=10 BP_TMP="${sb}/tmpacc" _bpr "$1" --tsv --peers "${sb}/peers-cp7.json")"
+    BP_WHY="$(grep -E '^(proc_orphan|gap|session)' <<< "${a}" | tr '\t\n' ' |')"
+    grep -q "^proc_orphan${T}-${T}AGE_UNMEASURED${T}.*pesados NÃO JULGADOS" <<< "${a}" && ! grep -q "ORPHAN_HEAVY" <<< "${a}" \
+      && grep -q "^gap${T}.*órfãos pesados NÃO JULGADOS (.*uptime ilegível" <<< "${a}" \
+      && grep -q "^gap${T}.*CPU NÃO MEDIDA por sessão para 1 sessão(ões) viva(s) sem pid no censo (cp-nopid" <<< "${a}"; }
+  _bpcase "(cp7) sem uptime, os órfãos não são julgados (nunca «0 pesados»)" \
+    "    if age_why: gaps.append(" "    if False: gaps.append(" _bp_cp7
+  _bpcase "(cp7b) sessão viva sem pid no censo é lacuna dita, não omissão" \
+    "    if _nopid: gaps.append(" "    if False: gaps.append(" _bp_cp7
+  # (cp5) o órfão pesado acorda o --quiet mesmo com o sha igual (como o alarme local), e sai com a cura
+  _bp_cp5() { local sha q; sha="$(_bpcp "$1" --tsv | awk -F'\t' '$1=="sha"{print $2}')"; q="$(_bpcp "$1" --quiet --last-sha "${sha:-0}")"
+    BP_WHY="sha=${sha} · $(head -c 300 <<< "${q}")"
+    [ -n "${sha}" ] && ! grep -q 'sem mudança' <<< "${q}" && grep -q 'ORPHAN_HEAVY pid 6001 .*cura: a sessão dona confere se é passo dela (nohup legítimo); se não for, encerra: kill 6001' <<< "${q}"; }
+  _bpcase "(cp5) órfão pesado não deixa a batida calar no --quiet" \
+    "changed = changed or bool(HEAVY)" "changed = changed or False" _bp_cp5
   rm -rf "${sb}"
 }
 _family run_baton_pulse_selftests
@@ -73351,6 +75890,163 @@ if s.count(o) == 1: open(p, "w", encoding="utf-8").write(s.replace(o, os.environ
 }
 _family run_market_peek_selftests
 
+# DIÁRIO DE HORA EM HORA (SAC-1261, 2026-12-14). O diary-beat.sh grava o que a batida da batuta MEDIU num grafo por mês,
+# no máximo 1 nó por hora e só com mudança, e passa o grafo candidato pela varredura de vazamento das portas, pelo
+# contrato e pelo radar antes do rename. Cada caso roda uma CÓPIA do escritor (DIARY_GATES_DIR aponta as guardas reais)
+# e o mesmo caso numa cópia mutada; a cópia limpa no mesmo arranjo é o controle positivo.
+run_diary_beat_selftests() {
+  echo ""
+  echo "▸ diary-beat — a batida grava 1 nó por hora com mudança, varrido antes de gravar (SAC-1261)"
+  local sut="${REPO_ROOT}/.claude/validation/diary-beat.sh" gates="${REPO_ROOT}/.claude/validation"
+  [ -f "${sut}" ] || { record_fail "diary-beat: SUT ausente" "${sut}"; return; }
+  command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' >/dev/null 2>&1 \
+    || { record_skip "diary-beat: python3/PyYAML ausentes (SUT não exercido)"; return; }
+  local sb E=1797274800 G=(git -c user.name=bancada -c user.email=bancada@example.invalid -c commit.gpgsign=false)
+  sb="$(TMPDIR=/tmp mktemp -d)"
+  printf 'members:\n  - id: onion-acmeco\n    kind: adopter\n' > "${sb}/m.yaml"
+  _db_repo() {  # $1 = pasta do repo: git com um commit e a ref origin/main nele
+    mkdir -p "$1" && "${G[@]}" -C "$1" init -q && "${G[@]}" -C "$1" commit -q --allow-empty -m init \
+      && "${G[@]}" -C "$1" update-ref refs/remotes/origin/main HEAD
+  }
+  _db_tsv() {  # $1 = arquivo, $2 = classe de CI do PR #7, $3 = «nosha» tira a linha final
+    printf 'kind\tref\tclass\trepo\tidle_min\tqueue\tsource\tdetail\n' > "$1"
+    printf 'session\ts1\tACTIVE\tr\t1\t0\tpeers\tx\npr\t#7\t%s\tfeat/x\t5\t\tdecide-census\tOPEN\n' "$2" >> "$1"
+    printf 'maestro\tseal_candidates\t-\t-\t\t1\tdecide-census\tx\nmeasure\tsessions\tMEASURED\t-\t\t\t-\t—\n' >> "$1"
+    printf 'load\t-\t-\t-\t\t\t/proc/loadavg+lease\tload1 16.48 · lease livre\n' >> "$1"   # a linha como o pulso a escreve
+    [ "${3:-}" = nosha ] || printf 'sha\t0123456789abcdef\t-\t-\t\t\t-\tchanged\n' >> "$1"
+  }
+  _db_run() {  # $1 = escritor, $2 = repo, $3 = pasta de saída, $4 = tsv, $5 = epoch, resto = args → saída + «rc=N»
+    local w="$1" r="$2" o="$3" t="$4" n="$5" rc=0 out; shift 5
+    out="$(env DIARY_NOW="${n}" DIARY_GATES_DIR="${gates}" LC_ALL=C.UTF-8 bash "${w}" --pulse-tsv "${t}" --repo "${r}" --dir "${o}" "$@" 2>&1)" || rc=$?
+    printf '%s\nrc=%s\n' "${out}" "${rc}"
+  }
+  _db_q() {  # $1 = grafo, $2 = expressão python sobre g (o grafo) e d (os nós do diário) → imprime o valor
+    python3 -I -c 'import sys, yaml
+g = yaml.safe_load(open(sys.argv[1])) if __import__("os").path.exists(sys.argv[1]) else {"nodes": []}
+d = [n for n in g["nodes"] if isinstance(n.get("x_diary"), dict)]
+print(eval(sys.argv[2]))' "$1" "$2" 2>&1
+  }
+  _dbcase() {  # <nome> <OLD> <NEW> <função>: a função recebe o escritor e devolve 0 se o caso vale
+    local name="$1" old="$2" new="$3" fn="$4" rc_i=1 rc_m=1 k="${sb}/k"
+    rm -rf "${k}"; mkdir -p "${k}"; cp "${sut}" "${k}/c.sh"; "${fn}" "${k}/c.sh" && rc_i=0
+    _mutant_clean_control "diary-beat: ${name}" "${rc_i}" "${DB_WHY:-}" || return 0
+    cp "${k}/c.sh" "${k}/m.sh"
+    OLD="${old}" NEW="${new}" python3 -I -c '
+import os, sys
+p = sys.argv[1]; s = open(p, encoding="utf-8").read(); o = os.environ["OLD"]
+if s.count(o) == 1: open(p, "w", encoding="utf-8").write(s.replace(o, os.environ["NEW"], 1))
+' "${k}/m.sh"
+    "${fn}" "${k}/m.sh" && rc_m=0
+    _prove_mutation "diary-beat: ${name} (MUT)" "${k}/c.sh" "${k}/m.sh" "${rc_i}" "${rc_m}"
+  }
+  # (a) a 1ª batida grava: nó com x_event no núcleo do CloudEvents, o sha medido em campo e o grafo em 0600
+  _db_a() { local o="${sb}/oa.$$.$RANDOM" r="${sb}/ra.$RANDOM" a f; _db_repo "${r}"; _db_tsv "${sb}/t.tsv" CI_GREEN
+    a="$(_db_run "$1" "${r}" "${o}" "${sb}/t.tsv" "${E}" --members "${sb}/m.yaml")"; f="${o}/diary-2026-12.kg.yaml"
+    DB_WHY="$(tr '\n' '|' <<< "${a}")"
+    grep -q '^rc=0$' <<< "${a}" && [ "$(stat -c %a "${f}" 2>/dev/null)" = 600 ] \
+      && [ "$(_db_q "${f}" 'd[0]["x_event"].get("specversion")')" = "1.0" ] \
+      && [ "$(_db_q "${f}" 'd[0]["x_diary"]["main_sha"]')" = "$("${G[@]}" -C "${r}" rev-parse HEAD)" ]; }
+  _dbcase "(a) a 1ª batida grava o nó com x_event (specversion 1.0) e o sha medido, em 0600" \
+    "'x_event': {'specversion': '1.0', " "'x_event': {" _db_a
+  # (b) no máximo 1 por hora: a 2ª batida na mesma hora não grava e diz por quê
+  _db_b() { local o="${sb}/ob.$RANDOM" r="${sb}/rb.$RANDOM" a; _db_repo "${r}"; _db_tsv "${sb}/t.tsv" CI_GREEN
+    _db_run "$1" "${r}" "${o}" "${sb}/t.tsv" "${E}" --members "${sb}/m.yaml" >/dev/null; _db_tsv "${sb}/t2.tsv" CI_RED
+    a="$(_db_run "$1" "${r}" "${o}" "${sb}/t2.tsv" "$((E + 600))" --members "${sb}/m.yaml")"; DB_WHY="$(tr '\n' '|' <<< "${a}")"
+    grep -q 'hora já gravada' <<< "${a}" && grep -q '^rc=0$' <<< "${a}" && [ "$(_db_q "${o}/diary-2026-12.kg.yaml" 'len(d)')" = 1 ]; }
+  _dbcase "(b) a mesma hora não grava duas vezes" "if g and any(n.get('id') == node_id" "if False and any(n.get('id') == node_id" _db_b
+  # (c) sem mudança medida, a hora seguinte não grava
+  _db_c() { local o="${sb}/oc.$RANDOM" r="${sb}/rc.$RANDOM" a; _db_repo "${r}"; _db_tsv "${sb}/t.tsv" CI_GREEN
+    _db_run "$1" "${r}" "${o}" "${sb}/t.tsv" "${E}" --members "${sb}/m.yaml" >/dev/null
+    a="$(_db_run "$1" "${r}" "${o}" "${sb}/t.tsv" "$((E + 3600))" --members "${sb}/m.yaml")"; DB_WHY="$(tr '\n' '|' <<< "${a}")"
+    grep -q 'sem mudança' <<< "${a}" && [ "$(_db_q "${o}/diary-2026-12.kg.yaml" 'len(d)')" = 1 ]; }
+  _dbcase "(c) estado igual (impressão digital) não grava" "if prev and prev['x_diary'].get('fingerprint') == fingerprint:" "if False:" _db_c
+  # (d) com mudança: o PR mergeado sai pelo número e a decisão nova pela contagem, desde a entrada anterior
+  _db_d() { local o="${sb}/od.$RANDOM" r="${sb}/rd.$RANDOM" a f; _db_repo "${r}"; _db_tsv "${sb}/t.tsv" CI_GREEN
+    _db_run "$1" "${r}" "${o}" "${sb}/t.tsv" "${E}" --members "${sb}/m.yaml" >/dev/null
+    printf 'nodes:\n  - id: D_X\n    node_type: decision\n' > "${r}/x.kg.yaml"
+    "${G[@]}" -C "${r}" add x.kg.yaml && "${G[@]}" -C "${r}" commit -q -m 'feat: uma decisão (#42)' && "${G[@]}" -C "${r}" update-ref refs/remotes/origin/main HEAD
+    a="$(_db_run "$1" "${r}" "${o}" "${sb}/t.tsv" "$((E + 3600))" --members "${sb}/m.yaml")"; f="${o}/diary-2026-12.kg.yaml"; DB_WHY="$(tr '\n' '|' <<< "${a}")"
+    [ "$(_db_q "${f}" 'd[-1]["x_diary"]["merged_prs"]')" = "[42]" ] && [ "$(_db_q "${f}" 'd[-1]["x_diary"]["decisions_new"]')" = 1 ]; }
+  _dbcase "(d) PR mergeado sai pelo número e decisão nova pela contagem" "re.search(r'\(#(\d+)\)\s*\$', s)" "re.search(r'\(#(\d+)\)XX\$', s)" _db_d
+  # (e) vazamento: o id de um adotante do registro no nó (aqui, como instância) é recusado e o grafo não é trocado
+  _db_e() { local o="${sb}/oe.$RANDOM" r="${sb}/re.$RANDOM/onion-acmeco" a; _db_repo "${r}"; _db_tsv "${sb}/t.tsv" CI_GREEN
+    a="$(_db_run "$1" "${r}" "${o}" "${sb}/t.tsv" "${E}" --members "${sb}/m.yaml")"; DB_WHY="$(tr '\n' '|' <<< "${a}")"
+    grep -q '^rc=1$' <<< "${a}" && grep -q 'RECUSADO pela varredura' <<< "${a}" && ! grep -q 'acmeco' <<< "${a%%rc=*}" \
+      && [ -z "$(ls "${o}" 2>/dev/null)" ]; }   # sem grafo nem temporário (a trava .diary.lock é oculta e fica)
+  _dbcase "(e) vazamento recusado pela varredura das portas, sem imprimir o termo e sem gravar" "gate('varredura', leak + [tmp])" "pass" _db_e
+  # (f) TSV sem a linha final sha (pulso parcial) não grava: rc 2
+  _db_f() { local o="${sb}/of.$RANDOM" r="${sb}/rf.$RANDOM" a; _db_repo "${r}"; _db_tsv "${sb}/t.tsv" CI_GREEN nosha
+    a="$(_db_run "$1" "${r}" "${o}" "${sb}/t.tsv" "${E}" --members "${sb}/m.yaml")"; DB_WHY="$(tr '\n' '|' <<< "${a}")"
+    grep -q '^rc=2$' <<< "${a}" && [ ! -e "${o}/diary-2026-12.kg.yaml" ]; }
+  _dbcase "(f) pulso parcial (sem a linha sha) não grava, rc 2" "    die(2, 'TSV do pulso incompleto (sem a linha final sha): não grava sobre medida parcial')" "    pass" _db_f
+  # (g) sem o members.yaml a varredura cai para `home` e o nó DIZ isso (nunca finge sub/word)
+  _db_g() { local o="${sb}/og.$RANDOM" r="${sb}/rg.$RANDOM" a; _db_repo "${r}"; _db_tsv "${sb}/t.tsv" CI_GREEN
+    a="$(_db_run "$1" "${r}" "${o}" "${sb}/t.tsv" "${E}" --members "${sb}/ausente.yaml")"; DB_WHY="$(tr '\n' '|' <<< "${a}")"
+    grep -q '^rc=0$' <<< "${a}" && [ "$(_db_q "${o}/diary-2026-12.kg.yaml" 'd[0]["x_diary"]["leak_scan"]')" = home-only ]; }
+  _dbcase "(g) sem registro, a varredura é só home e o nó declara home-only" \
+    "leak_mode = 'sub,word,home' if members and os.path.isfile(members) else 'home-only'" "leak_mode = 'sub,word,home'" _db_g
+  # (h) o perfil do x_event (kg-ssot, 2026-12-14): source é URN, time vai entre aspas no YAML, sem data nem data_base64;
+  #     um source que não é URN nem URL é recusado pelo gate do perfil antes de gravar
+  _db_h() { local o="${sb}/oh.$RANDOM" r="${sb}/rh.$RANDOM" a f; _db_repo "${r}"; _db_tsv "${sb}/t.tsv" CI_GREEN
+    a="$(_db_run "$1" "${r}" "${o}" "${sb}/t.tsv" "${E}" --members "${sb}/m.yaml")"; f="${o}/diary-2026-12.kg.yaml"; DB_WHY="$(tr '\n' '|' <<< "${a}")"
+    grep -q '^rc=0$' <<< "${a}" && grep -q "^      source: urn:onion:baton:hourly$" "${f}" && grep -q "^      time: '2026-12-14T19:00:00Z'$" "${f}" \
+      && [ "$(_db_q "${f}" 'sorted(set(d[0]["x_event"]) & {"data", "data_base64"})')" = "[]" ]; }
+  _dbcase "(h) x_event no perfil: source URN, time entre aspas, sem carga" \
+    "'source': 'urn:onion:baton:hourly'," "'source': '/srv/onion/baton'," _db_h
+  # (i) o gate do perfil recusa um x_event com carga (`data`), antes das guardas e sem gravar (refutador, achado 4)
+  _db_i() { local o="${sb}/oi.$RANDOM" r="${sb}/ri.$RANDOM" a v="${sb}/k/v.sh"; _db_repo "${r}"; _db_tsv "${sb}/t.tsv" CI_GREEN
+    OLD="'x_event': {'specversion': '1.0', " NEW="'x_event': {'data': 'x', 'specversion': '1.0', " python3 -I -c '
+import os, sys
+s = open(sys.argv[1], encoding="utf-8").read(); open(sys.argv[2], "w", encoding="utf-8").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
+' "$1" "${v}" || return 1
+    a="$(_db_run "${v}" "${r}" "${o}" "${sb}/t.tsv" "${E}" --members "${sb}/m.yaml")"; DB_WHY="$(tr '\n' '|' <<< "${a}")"
+    grep -q '^rc=1$' <<< "${a}" && grep -q 'RECUSADO pelo perfil do x_event' <<< "${a}" && [ ! -e "${o}/diary-2026-12.kg.yaml" ]; }
+  _dbcase "(i) o perfil recusa x_event com carga, sem gravar" \
+    "    die(1, f'RECUSADO pelo perfil do x_event" "    pass  # die(1, f'RECUSADO pelo perfil do x_event" _db_i
+  # (j) a carga gravada é o número DEPOIS de «load1 » (o pulso escreve «load1 16.48 · …»); antes saía sempre 1.0 (achado 1)
+  _db_j() { local o="${sb}/oj.$RANDOM" r="${sb}/rj.$RANDOM" a; _db_repo "${r}"; _db_tsv "${sb}/t.tsv" CI_GREEN
+    a="$(_db_run "$1" "${r}" "${o}" "${sb}/t.tsv" "${E}" --members "${sb}/m.yaml")"; DB_WHY="$(tr '\n' '|' <<< "${a}")"
+    [ "$(_db_q "${o}/diary-2026-12.kg.yaml" 'd[0]["x_diary"]["load_1m"]')" = 16.48 ]; }
+  _dbcase "(j) a carga gravada é a do load1, não o «1» do rótulo" \
+    "re.search(r'\bload1\s+(\d+(?:[.,]\d+)?)', c[7])" "re.search(r'(\d+(?:[.,]\d+)?)', c[7])" _db_j
+  # (k) rodado de FORA de um repo git, o diário grava: as guardas rodam de dentro do repo delas (achado 2)
+  _db_k() { local o="${sb}/ok.$RANDOM" r="${sb}/rk.$RANDOM" a; _db_repo "${r}"; _db_tsv "${sb}/t.tsv" CI_GREEN; mkdir -p "${sb}/nogit"
+    a="$(cd "${sb}/nogit" && _db_run "$1" "${r}" "${o}" "${sb}/t.tsv" "${E}" --members "${sb}/m.yaml")"; DB_WHY="$(tr '\n' '|' <<< "${a}")"
+    grep -q '^rc=0$' <<< "${a}" && [ "$(_db_q "${o}/diary-2026-12.kg.yaml" 'len(d)')" = 1 ]; }
+  _dbcase "(k) de fora de um repo git, o diário grava" \
+    "os.chdir(_gr.stdout.strip() if _gr.returncode == 0 and _gr.stdout.strip() else repo)" "pass" _db_k
+  # (l) guarda que NÃO JULGOU (rc 2) sai rc 2 com o motivo dela verbatim, nunca «RECUSADO» com motivo vazio (achado 2)
+  _db_l() { local o="${sb}/ol.$RANDOM" r="${sb}/rl.$RANDOM" a v="${sb}/k/v.sh"; _db_repo "${r}"; _db_tsv "${sb}/t.tsv" CI_GREEN; mkdir -p "${sb}/nogit"
+    OLD="os.chdir(_gr.stdout.strip() if _gr.returncode == 0 and _gr.stdout.strip() else repo)" NEW="pass" python3 -I -c '
+import os, sys
+s = open(sys.argv[1], encoding="utf-8").read(); open(sys.argv[2], "w", encoding="utf-8").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
+' "$1" "${v}" || return 1
+    a="$(cd "${sb}/nogit" && _db_run "${v}" "${r}" "${o}" "${sb}/t.tsv" "${E}" --members "${sb}/m.yaml")"; DB_WHY="$(tr '\n' '|' <<< "${a}")"
+    grep -q '^rc=2$' <<< "${a}" && grep -q 'NÃO JULGADO pela contrato, rc 2: kg-contract-check: fora de um repo git' <<< "${a}" \
+      && [ ! -e "${o}/diary-2026-12.kg.yaml" ]; }
+  _dbcase "(l) guarda que não julgou: rc 2 e o motivo verbatim" \
+    $'file=sys.stderr)\n        sys.exit(2)' $'file=sys.stderr)\n        sys.exit(1)' _db_l
+  # (m) duas batidas ao mesmo tempo (horas diferentes, estados diferentes) gravam AS DUAS: a trava cobre ler, acrescentar
+  #     e trocar o grafo (achado 3). Sem a trava, as duas leem o grafo vazio e a última troca apaga a outra.
+  _db_m() { local o="${sb}/om.$RANDOM" r="${sb}/rm.$RANDOM" p1 p2; _db_repo "${r}"; _db_tsv "${sb}/tm1.tsv" CI_GREEN; _db_tsv "${sb}/tm2.tsv" CI_RED
+    _db_run "$1" "${r}" "${o}" "${sb}/tm1.tsv" "${E}" --members "${sb}/m.yaml" > "${sb}/m1.out" & p1=$!
+    _db_run "$1" "${r}" "${o}" "${sb}/tm2.tsv" "$((E + 3600))" --members "${sb}/m.yaml" > "${sb}/m2.out" & p2=$!
+    wait "${p1}"; wait "${p2}"; DB_WHY="$(tr '\n' '|' < "${sb}/m1.out")$(tr '\n' '|' < "${sb}/m2.out")"
+    [ "$(_db_q "${o}/diary-2026-12.kg.yaml" 'len(d)')" = 2 ]; }
+  _dbcase "(m) duas batidas juntas gravam as duas entradas (trava)" "fcntl.flock(_lock, fcntl.LOCK_EX)" "pass" _db_m
+  # (n) a entrada anterior é a de MAIOR x_event.time, não a última do arquivo: grava-se 20h (RED) antes de 19h (GREEN);
+  #     às 21h, GREEN de novo é mudança frente às 20h (RED) e grava; com ds[-1] (19h, GREEN) sairia «sem mudança»
+  _db_n() { local o="${sb}/on.$RANDOM" r="${sb}/rn.$RANDOM" a; _db_repo "${r}"; _db_tsv "${sb}/tn1.tsv" CI_GREEN; _db_tsv "${sb}/tn2.tsv" CI_RED
+    _db_run "$1" "${r}" "${o}" "${sb}/tn2.tsv" "$((E + 3600))" --members "${sb}/m.yaml" >/dev/null
+    _db_run "$1" "${r}" "${o}" "${sb}/tn1.tsv" "${E}" --members "${sb}/m.yaml" >/dev/null
+    a="$(_db_run "$1" "${r}" "${o}" "${sb}/tn1.tsv" "$((E + 7200))" --members "${sb}/m.yaml")"; DB_WHY="$(tr '\n' '|' <<< "${a}")"
+    grep -q 'gravado' <<< "${a}" && [ "$(_db_q "${o}/diary-2026-12.kg.yaml" 'len(d)')" = 3 ]; }
+  _dbcase "(n) a entrada anterior é a de maior x_event.time" \
+    "prev = max(ds, key=lambda n: str((n.get('x_event') or {}).get('time', '')))" "prev = ds[-1]" _db_n
+  rm -rf "${sb}"
+}
+_family run_diary_beat_selftests
+
 # ENTRADA CRUA DO jq NA FRONTEIRA DE BLOCO (2026-11-22). O jq até 1.8.1 corrompe o caractere UTF-8 multibyte que
 # cruza cada bloco de leitura de ~4 KiB da entrada crua (`-R`, `-Rs`, `-Rsj`): o 'é' depois de 4094 bytes, o emoji
 # de 4 bytes depois de 4092 a 4094 e de novo perto de 8192 (o teto do corpo A2A) reprovam; a correção veio no
@@ -74226,6 +76922,943 @@ open(sys.argv[2],"w",encoding="utf-8").write(s.replace(a,n))' "$1" "$2" "$3" "$4
   rm -rf "${sb}"
 }
 _family run_lint_timing_selftests
+
+# test-workers — workers de teste pela régua do lease (SAC-1139, 2026-12-12): carga 42 em 8 núcleos com quatro sessões
+# rodando jest, nx, o bench do messaging e a bancada sem teto comum. O helper .claude/utils/orchestration/test-workers.sh
+# sourça o ops/load-lease.sh e tira o número da MESMA régua (HIGH, RESUME, PSI_HIGH, SLOT_CPUS, SLOTS_MAX). Casos: carga
+# alta → 1; psi alto → 1; borda → 1; livre → piso(RESUME − load) com o teto do lease e de nproc; sem lease → padrão
+# conservador declarado (2), também sem fonte de carga; CI hospedado → nproc, CI auto-hospedado → a régua; fonte ilegível
+# → rc 2; --env e --flags prontos, com o nx a uma tarefa por vez. Mutantes: sem a leitura da carga, sem o psi, o padrão
+# sem lease trocado por nproc (global e só no ramo sem fonte), o CI auto-hospedado de volta a nproc e o nx multiplicando.
+run_test_workers_selftests() {
+  echo ""
+  echo "▸ test-workers — workers de jest/nx/pytest derivados da régua do lease, com padrão conservador declarado sem lease"
+  local sb tw lease o rc
+  sb="$(TMPDIR=/tmp mktemp -d)"
+  mkdir -p "${sb}/ops" "${sb}/orc" "${sb}/psi"
+  cp "${REPO_ROOT}/ops/load-lease.sh" "${REPO_ROOT}/ops/load-lease.conf" "${sb}/ops/"
+  cp "${REPO_ROOT}/.claude/utils/orchestration/test-workers.sh" "${sb}/orc/test-workers.sh"
+  lease="${sb}/ops/load-lease.sh"; tw="${sb}/orc/test-workers.sh"
+  # $1 = helper · $2 = load1 · $3 = psi avg10 · $4 = nproc · resto = argumentos do helper; stdout em o, rc em rc
+  _tw_run() {
+    local h="$1" l="$2" p="$3" n="$4"; shift 4
+    printf '%s 1.00 1.00 1/100 1\n' "${l}" > "${sb}/loadavg"
+    printf 'some avg10=%s avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n' "${p}" > "${sb}/psi/cpu"
+    o="$(cd "${sb}" && env -u GITHUB_ACTIONS -u RUNNER_ENVIRONMENT -u ONION_LOAD_LEASE -u ONION_LOAD_LEASE_CONF -u ONION_LOAD_HIGH -u ONION_LOAD_RESUME \
+         -u ONION_LOAD_PSI_HIGH -u ONION_LOAD_SLOTS_MAX -u ONION_LOAD_SLOT_CPUS ONION_LOAD_LEASE_SCRIPT="${lease}" \
+         ONION_LOAD_SOURCE="${sb}/loadavg" ONION_LOAD_PSI_DIR="${sb}/psi" ONION_TEST_WORKERS_NPROC="${n}" \
+         ${TW_EXTRA_ENV:-} bash "${h}" "$@" 2>&1)" && rc=0 || rc=$?   # sob set -e: o rc 2 esperado não pode matar a suíte
+  }
+  _tw_mut() { python3 -c 'import sys
+s=open(sys.argv[1],encoding="utf-8").read(); a,n=sys.argv[3],sys.argv[4]
+if s.count(a)!=1: sys.exit(3)
+open(sys.argv[2],"w",encoding="utf-8").write(s.replace(a,n))' "$1" "$2" "$3" "$4"; }
+  # (a) carga alta → 1 worker, e a saída diz que a máquina está ocupada
+  _tw_run "${tw}" 20.0 0.00 16
+  if [ "${rc}" = 0 ] && grep -q '^test-workers: 1 worker' <<< "${o}" && grep -q 'OCUPADA: load 20.0 ≥ HIGH 15' <<< "${o}"; then
+    record_pass "test-workers: (a) carga 20 (≥ HIGH 15) dá 1 worker e diz OCUPADA"
+  else record_fail "test-workers: (a) carga alta" "rc=${rc} ${o:0:300}"; fi
+  # (b) livre: piso(RESUME − load) com o teto SLOTS_MAX × SLOT_CPUS (8) e o de nproc
+  local b1 b2 b3
+  _tw_run "${tw}" 2.0 0.00 16 --n; b1="${o}"
+  _tw_run "${tw}" 9.5 0.00 16 --n; b2="${o}"
+  _tw_run "${tw}" 0.5 0.00 4 --n; b3="${o}"
+  if [ "${b1}" = 8 ] && [ "${b2}" = 2 ] && [ "${b3}" = 4 ]; then
+    record_pass "test-workers: (b) livre: load 2 → 8 (teto do lease), load 9,5 → 2 (piso(12 − 9,5)), nproc 4 → 4"
+  else record_fail "test-workers: (b) livre" "load2=${b1} load9.5=${b2} nproc4=${b3}"; fi
+  # (c) psi ≥ PSI_HIGH (30) com carga baixa → 1 · (d) borda: RESUME ≤ load < HIGH → 1
+  local c1 d1
+  _tw_run "${tw}" 2.0 45.00 16 --n; c1="${o}"
+  _tw_run "${tw}" 13.0 0.00 16 --n; d1="${o}"
+  if [ "${c1}" = 1 ] && [ "${d1}" = 1 ]; then
+    record_pass "test-workers: (c/d) psi 45 ≥ 30 dá 1 worker; a borda (load 13 entre RESUME 12 e HIGH 15) dá 1"
+  else record_fail "test-workers: (c/d) psi e borda" "psi45=${c1} load13=${d1}"; fi
+  # (e) sem lease → padrão conservador DECLARADO (2), seja pelo script ausente, seja por ONION_LOAD_LEASE=off
+  local e1 e2
+  TW_EXTRA_ENV="ONION_LOAD_LEASE_SCRIPT=${sb}/nao-existe.sh" _tw_run "${tw}" 20.0 0.00 16; e1="${o}"
+  TW_EXTRA_ENV="ONION_LOAD_LEASE=off" _tw_run "${tw}" 20.0 0.00 16 --n; e2="${o}"
+  if grep -q '^test-workers: 2 worker' <<< "${e1}" && grep -q 'SEM LEASE.*padrão conservador declarado' <<< "${e1}" && [ "${e2}" = 2 ]; then
+    record_pass "test-workers: (e) sem lease (script ausente ou ONION_LOAD_LEASE=off) dá o padrão conservador 2, dito na saída"
+  else record_fail "test-workers: (e) sem lease" "ausente=${e1:0:200} off=${e2}"; fi
+  # (e2) sem fonte de carga (plataforma sem /proc/loadavg) → o mesmo padrão conservador 2, dito na saída
+  local e3
+  TW_EXTRA_ENV="ONION_LOAD_SOURCE=${sb}/nao-existe-loadavg" _tw_run "${tw}" 20.0 0.00 16; e3="${o}"
+  if grep -q '^test-workers: 2 worker' <<< "${e3}" && grep -q 'sem fonte de carga' <<< "${e3}"; then
+    record_pass "test-workers: (e2) sem fonte de carga dá o padrão conservador 2, dito na saída"
+  else record_fail "test-workers: (e2) sem fonte de carga" "${e3:0:200}"; fi
+  # (f) CI HOSPEDADO → nproc; CI AUTO-HOSPEDADO (self-hosted ou sem RUNNER_ENVIRONMENT) divide a máquina e cai na régua
+  # (achado B1 do refutador: três runners na VPS de 8 núcleos) · (g) fonte que existe e não se lê → rc 2, sem número
+  local f1 f2 f3
+  TW_EXTRA_ENV="GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted" _tw_run "${tw}" 20.0 0.00 6 --n; f1="${o}"
+  TW_EXTRA_ENV="GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=self-hosted" _tw_run "${tw}" 20.0 0.00 6 --n; f2="${o}"
+  TW_EXTRA_ENV="GITHUB_ACTIONS=true" _tw_run "${tw}" 20.0 0.00 6 --n; f3="${o}"
+  local fh lh
+  TW_EXTRA_ENV="GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=self-hosted" _tw_run "${tw}" 20.0 0.00 6; fh="${o}"
+  _tw_run "${tw}" 20.0 0.00 6; lh="${o}"
+  _tw_run "${tw}" lixo 0.00 16 --n
+  if [ "${f1}" = 6 ] && [ "${f2}" = 1 ] && [ "${f3}" = 1 ] && [ "${rc}" = 2 ] && grep -q 'NÃO MEDI' <<< "${o}" \
+     && grep -q 'auto-hospedado o lease passa direto' <<< "${fh}" && grep -q 'load-lease.sh wait' <<< "${lh}" && ! grep -q 'load-lease.sh wait' <<< "${fh}"; then
+    record_pass "test-workers: (f/g) CI hospedado dá nproc, auto-hospedado com load 20 dá 1 sem mandar esperar o lease (que lá passa direto); carga ilegível sai rc 2 sem número"
+  else record_fail "test-workers: (f/g) CI e fonte ilegível" "hosted=${f1} self=${f2} sem_env=${f3} rc_lixo=${rc} ${o:0:120} · frase_self=${fh:0:160}"; fi
+  # (h) --env sourçável (só o export no stdout, mesmo com caminho de ambiente com quebra de linha) e --flags por runner;
+  # o nx vai a UMA tarefa por vez com os N workers repassados (achado B2: --parallel=N multiplicaria pelos workers do jest)
+  local envs envbad fj fn fp
+  _tw_run "${tw}" 9.5 0.00 16 --env; envs="$(printf '%s\n' "${o}" | grep '^export ' || true)"
+  envbad="$(cd "${sb}" && env -u GITHUB_ACTIONS -u RUNNER_ENVIRONMENT -u ONION_LOAD_LEASE ONION_LOAD_LEASE_SCRIPT=$'/x\n) ; echo PWNED (' bash "${tw}" --env 2>/dev/null)" || true   # helper quebrado reprova o (h), não mata a suíte
+  _tw_run "${tw}" 9.5 0.00 16 --flags jest; fj="${o}"
+  _tw_run "${tw}" 9.5 0.00 16 --flags nx; fn="${o}"
+  _tw_run "${tw}" 9.5 0.00 16 --flags pytest; fp="${o}"
+  if [ "$(eval "${envs}"; printf '%s/%s/%s/%s' "${ONION_TEST_WORKERS:-}" "${NX_PARALLEL:-}" "${PYTEST_XDIST_WORKERS:-}" "${PYTEST_XDIST_AUTO_NUM_WORKERS:-}")" = "2/1/2/2" ] \
+     && [ "$(eval "${envbad}" 2>&1; printf '%s' "${ONION_TEST_WORKERS:-}")" = "2" ] \
+     && [ "${fj}" = "--maxWorkers=2" ] && [ "${fn}" = "--parallel=1 -- --maxWorkers=2" ] && [ "${fp}" = "-n 2" ]; then
+    record_pass "test-workers: (h) --env exporta N (NX_PARALLEL=1) e só export no stdout; --flags dá --maxWorkers, nx a uma tarefa com --maxWorkers repassado, e -n"
+  else record_fail "test-workers: (h) --env e --flags" "env=${envs:0:200} envbad=${envbad:0:120} jest=${fj} nx=${fn} pytest=${fp}"; fi
+  # (a-MUT) MUTANTE sem a leitura da carga (load fixo em 0): a carga 20 passaria a dar 8 workers, e o caso (a) pega
+  if _tw_mut "${tw}" "${sb}/orc/mut-load.sh" 'l="$(_ll_load1)" || return 2' 'l=0'; then
+    _tw_run "${sb}/orc/mut-load.sh" 20.0 0.00 16 --n
+    if [ "${rc}" = 0 ] && [ "${o}" = 8 ]; then record_pass "test-workers: (a-MUT) MUTANTE sem a leitura da carga dá 8 workers com load 20 (o caso (a) exige 1), e o caso o pega"
+    else record_fail "test-workers: (a-MUT)" "o mutante deu '${o:0:120}' (rc ${rc}), não o 8 que prova a âncora"; fi
+  else record_fail "test-workers: (a-MUT) mutante não aplicou" "âncora da leitura da carga ausente ou repetida"; fi
+  # (c-MUT) MUTANTE sem o psi: psi 45 com carga baixa daria 8
+  if _tw_mut "${tw}" "${sb}/orc/mut-psi.sh" '  if _ll_psi_busy; then' '  if false; then'; then
+    _tw_run "${sb}/orc/mut-psi.sh" 2.0 45.00 16 --n
+    if [ "${rc}" = 0 ] && [ "${o}" = 8 ]; then record_pass "test-workers: (c-MUT) MUTANTE sem o psi dá 8 workers com psi 45 (o caso (c) exige 1), e o caso o pega"
+    else record_fail "test-workers: (c-MUT)" "o mutante deu '${o:0:120}' (rc ${rc}), não o 8 que prova a âncora"; fi
+  else record_fail "test-workers: (c-MUT) mutante não aplicou" "âncora do psi ausente ou repetida"; fi
+  # (e-MUT) MUTANTE cujo ramo ONION_LOAD_LEASE=off dá nproc (âncora DENTRO do tw_compute, onde np já existe; a 1ª forma
+  # mutava a constante antes de tw_nproc existir e quebrava em vez de mudar o número, M1 da 2ª passada): o caso (e) pega
+  if _tw_mut "${tw}" "${sb}/orc/mut-default.sh" 'TW_N="${TW_DEFAULT}"; TW_WHY="SEM LEASE (ONION_LOAD_LEASE=off)' 'TW_N="${np}"; TW_WHY="SEM LEASE (ONION_LOAD_LEASE=off)'; then
+    TW_EXTRA_ENV="ONION_LOAD_LEASE=off" _tw_run "${sb}/orc/mut-default.sh" 20.0 0.00 16 --n
+    if [ "${rc}" = 0 ] && [ "${o}" = 16 ]; then record_pass "test-workers: (e-MUT) MUTANTE com padrão sem lease = nproc dá 16 (o caso (e) exige 2), e o caso o pega"
+    else record_fail "test-workers: (e-MUT)" "o mutante deu '${o:0:120}' (rc ${rc}), não o 16 que prova a âncora"; fi
+  else record_fail "test-workers: (e-MUT) mutante não aplicou" "âncora do padrão ausente ou repetida"; fi
+  # (e2-MUT) MUTANTE só no ramo sem fonte de carga, que dá nproc: o caso (e2) pega
+  if _tw_mut "${tw}" "${sb}/orc/mut-nosrc.sh" 'TW_N="${TW_DEFAULT}"; TW_WHY="SEM LEASE (sem fonte de carga' 'TW_N="${np}"; TW_WHY="SEM LEASE (sem fonte de carga'; then
+    TW_EXTRA_ENV="ONION_LOAD_SOURCE=${sb}/nao-existe-loadavg" _tw_run "${sb}/orc/mut-nosrc.sh" 20.0 0.00 16 --n
+    if [ "${rc}" = 0 ] && [ "${o}" = 16 ]; then record_pass "test-workers: (e2-MUT) MUTANTE do ramo sem fonte de carga dá 16 (o caso (e2) exige 2), e o caso o pega"
+    else record_fail "test-workers: (e2-MUT)" "o mutante deu '${o:0:120}' (rc ${rc}), não o 16 que prova a âncora"; fi
+  else record_fail "test-workers: (e2-MUT) mutante não aplicou" "âncora do ramo sem fonte ausente ou repetida"; fi
+  # (f-MUT) MUTANTE de volta ao comportamento antigo (todo CI dá nproc): o auto-hospedado com load 20 daria 6
+  if _tw_mut "${tw}" "${sb}/orc/mut-ci.sh" ' && [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]' ''; then
+    TW_EXTRA_ENV="GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=self-hosted" _tw_run "${sb}/orc/mut-ci.sh" 20.0 0.00 6 --n
+    if [ "${rc}" = 0 ] && [ "${o}" = 6 ]; then record_pass "test-workers: (f-MUT) MUTANTE que dá nproc a todo CI dá 6 no auto-hospedado com load 20 (o caso (f) exige 1), e o caso o pega"
+    else record_fail "test-workers: (f-MUT)" "o mutante deu '${o:0:120}' (rc ${rc}), não o 6 que prova a âncora"; fi
+  else record_fail "test-workers: (f-MUT) mutante não aplicou" "âncora do CI hospedado ausente ou repetida"; fi
+  # (h-MUT) MUTANTE do nx com --parallel=N (multiplica pelos workers do jest): o caso (h) pega
+  if _tw_mut "${tw}" "${sb}/orc/mut-nx.sh" "nx) printf -- '--parallel=1 -- --maxWorkers=%s\\n'" "nx) printf -- '--parallel=%s\\n'"; then
+    _tw_run "${sb}/orc/mut-nx.sh" 9.5 0.00 16 --flags nx
+    if [ "${rc}" = 0 ] && [ "${o}" = "--parallel=2" ]; then record_pass "test-workers: (h-MUT) MUTANTE do nx com --parallel=N dá --parallel=2 (o caso (h) exige uma tarefa por vez), e o caso o pega"
+    else record_fail "test-workers: (h-MUT)" "o mutante deu '${o:0:120}' (rc ${rc}), não o --parallel=2 que prova a âncora"; fi
+  else record_fail "test-workers: (h-MUT) mutante não aplicou" "âncora da receita do nx ausente ou repetida"; fi
+  rm -rf "${sb}"
+}
+_family run_test_workers_selftests
+
+run_scene_selftests() {
+  echo ""
+  echo "▸ scene — contrato scene.v1 (lint com os defeitos nomeados, com mutante), adaptador baton-pulse e visor local só leitura (SAC-1154), visor 3D (SAC-1211)"
+  # selftest-covers: .claude/utils/scene/scene_lint.py .claude/utils/scene/schema/scene.v1.schema.json .claude/utils/scene/demo/scene.demo.yaml .claude/utils/scene/adapter_baton_pulse.py .claude/utils/scene/demo/pulse-latest.demo.tsv .claude/utils/scene/scene_server.py .claude/utils/scene/viewer/index.html .claude/utils/scene/viewer/scene.js .claude/utils/scene/viewer/scene.css .claude/utils/scene/scene_viewer_check.py .claude/utils/scene/viewer/index3d.html .claude/utils/scene/viewer/scene3d.js
+  local sc="${REPO_ROOT}/.claude/utils/scene" sb out rc code
+  if [ ! -f "${sc}/scene_lint.py" ]; then record_fail "scene" "SUT ausente: ${sc}/scene_lint.py"; return; fi
+  if ! python3 -I -c 'import yaml' 2>/dev/null; then record_skip "scene: PyYAML ausente, o lint sai rc 2 (não mediu)"; return; fi
+  sb="$(TMPDIR=/tmp mktemp -d)"
+  _sc_lint() { if out="$(python3 -I "$1" "$2" 2>&1)"; then rc=0; else rc=$?; fi; }
+  # fixtures: cada uma é a cena da demo com UM defeito injetado (o resto da cena segue válida)
+  python3 -I - "${sc}/demo/scene.demo.yaml" "${sb}" <<'PY'
+import sys, copy, yaml
+base = yaml.safe_load(open(sys.argv[1], encoding="utf-8")); out = sys.argv[2]
+def w(name, s): yaml.safe_dump(s, open(f"{out}/{name}.yaml", "w", encoding="utf-8"), allow_unicode=True, sort_keys=False)
+s = copy.deepcopy(base); s["actors"][0]["binding"]["source"] = "nope"; w("unknown-source", s)
+s = copy.deepcopy(base); del s["actors"][1]["binding"]; w("actor-without-binding", s)
+s = copy.deepcopy(base); del s["states"]["idle"]["sentence"]; w("state-without-sentence", s)
+s = copy.deepcopy(base); del s["sources"]["baton-pulse"]["stale_after"]; w("source-without-stale-after", s)
+s = copy.deepcopy(base); s["rooms"][0]["stations"][0]["color"] = s["states"]["working"]["visual"]["color"].lower(); w("state-color-reused-by-station", s)
+s = copy.deepcopy(base); s["actors"][0]["binding"]["map"]["ACTIVE"] = "ghost"; w("unknown-state", s)
+s = copy.deepcopy(base); s["actors"][0]["station"] = "sessions/ghost"; w("unknown-station", s)
+s = copy.deepcopy(base); s["states"]["idle"]["visual"]["pose"] = "dance"; w("shape", s)
+s = copy.deepcopy(base); s["actors"].append(copy.deepcopy(s["actors"][0])); w("duplicate-id", s)
+s = copy.deepcopy(base); s["default_state"] = "ghost"; w("unknown-default", s)
+s = copy.deepcopy(base); s["states"] = [1]; w("wrong-type", s)
+PY
+  # (a) a cena da demo é válida (rc 0): sem isso todo caso negativo abaixo pode estar reprovando por outro motivo
+  _sc_lint "${sc}/scene_lint.py" "${sc}/demo/scene.demo.yaml"
+  if [ "${rc}" = "0" ]; then record_pass "scene: (a) a cena da demo passa no lint (rc 0)"
+  else record_fail "scene: (a)" "demo reprovou: rc=${rc} $(_emit "${out}" | head -c 300)"; fi
+  # (b) cada defeito nomeado reprova com o PRÓPRIO código (rc 1)
+  for code in unknown-source actor-without-binding state-without-sentence source-without-stale-after state-color-reused-by-station unknown-state unknown-station shape duplicate-id; do
+    _sc_lint "${sc}/scene_lint.py" "${sb}/${code}.yaml"
+    if [ "${rc}" = "1" ] && grep -q "scene-lint: ${code} " <<< "${out}"; then record_pass "scene: (b) ${code} reprova com o próprio código (rc 1)"
+    else record_fail "scene: (b) ${code}" "esperado rc 1 com o código, veio rc=${rc}: $(_emit "${out}" | head -c 300)"; fi
+  done
+  # (c) não mediu é rc 2, nunca «ok»: arquivo ausente e YAML quebrado
+  _sc_lint "${sc}/scene_lint.py" "${sb}/nao-existe.yaml"
+  if [ "${rc}" = "2" ]; then record_pass "scene: (c) arquivo ausente sai rc 2 (não mediu)"; else record_fail "scene: (c) ausente" "rc=${rc}"; fi
+  printf 'version: [scene.v1\n' > "${sb}/broken.yaml"; _sc_lint "${sc}/scene_lint.py" "${sb}/broken.yaml"
+  if [ "${rc}" = "2" ]; then record_pass "scene: (c) YAML quebrado sai rc 2 (não mediu)"; else record_fail "scene: (c) yaml" "rc=${rc}"; fi
+  # (c2) default_state que não existe reprova; tipo errado sai pela forma (rc 1 com código), nunca traceback
+  _sc_lint "${sc}/scene_lint.py" "${sb}/unknown-default.yaml"
+  if [ "${rc}" = "1" ] && grep -q 'scene-lint: unknown-state ' <<< "${out}"; then record_pass "scene: (c2) default_state inexistente reprova com unknown-state"
+  else record_fail "scene: (c2) default" "rc=${rc}: $(_emit "${out}" | head -c 300)"; fi
+  _sc_lint "${sc}/scene_lint.py" "${sb}/wrong-type.yaml"
+  if [ "${rc}" = "1" ] && grep -q 'scene-lint: shape ' <<< "${out}" && ! grep -q Traceback <<< "${out}"; then record_pass "scene: (c2) tipo errado sai rc 1 pela forma, sem traceback"
+  else record_fail "scene: (c2) tipo" "rc=${rc}: $(_emit "${out}" | head -c 300)"; fi
+  if out="$(python3 -I "${sc}/adapter_baton_pulse.py" "${sb}/wrong-type.yaml" --tsv "${sc}/demo/pulse-latest.demo.tsv" 2>&1)"; then rc=0; else rc=$?; fi
+  if [ "${rc}" = "2" ] && ! grep -q Traceback <<< "${out}"; then record_pass "scene: (c2) o adaptador sobre cena de tipo errado sai rc 2 (não mediu), nunca o rc 1 da recusa"
+  else record_fail "scene: (c2) adaptador" "rc=${rc}: $(_emit "${out}" | head -c 300)"; fi
+  # (d) MUTANTE: a cópia do lint sem a camada de regras deixa passar os defeitos que só ela vê. Se o mutante
+  #     também reprovasse, os casos (b) estariam reprovando pela forma e não pela regra: guarda verde-vazia.
+  mkdir -p "${sb}/mut/schema"; cp "${sc}/schema/scene.v1.schema.json" "${sb}/mut/schema/"
+  if python3 -I -c 'import sys
+s=open(sys.argv[1],encoding="utf-8").read(); a="        errs.extend(rule_errors(scene))"
+if s.count(a)!=1: sys.exit(3)
+open(sys.argv[2],"w",encoding="utf-8").write(s.replace(a,"        pass"))' "${sc}/scene_lint.py" "${sb}/mut/scene_lint.py"; then
+    local survived=""
+    for code in unknown-source actor-without-binding state-without-sentence source-without-stale-after state-color-reused-by-station unknown-state unknown-station duplicate-id; do
+      _sc_lint "${sb}/mut/scene_lint.py" "${sb}/${code}.yaml"; [ "${rc}" = "0" ] || survived="${survived} ${code}(rc=${rc})"
+    done
+    if [ -z "${survived}" ]; then record_pass "scene: (d) mutante sem as regras deixa passar os 8 defeitos: os casos (b) dependem da regra"
+    else record_fail "scene: (d) mutante" "o mutante ainda reprova:${survived}"; fi
+  else record_fail "scene: (d)" "âncora do mutante não casou 1 vez no scene_lint.py"; fi
+  # ── adaptador baton-pulse (fase 2) ──
+  local ad="${sc}/adapter_baton_pulse.py" demo_tsv="${sc}/demo/pulse-latest.demo.tsv" j
+  _sc_ad() { if out="$(python3 -I "$1" "${sc}/demo/scene.demo.yaml" --tsv "$2" 2>&1)"; then rc=0; else rc=$?; fi; }
+  _sc_j() { python3 -I -c 'import sys,json; d=json.loads(sys.stdin.read()); print(eval(sys.argv[1], {}, {"d": d}))' "$1" <<< "${out}" 2>/dev/null; }
+  # (e) o retrato da demo resolve cada ator pela classe medida e conta a «sua vez»
+  _sc_ad "${ad}" "${demo_tsv}"
+  j="$(_sc_j '",".join(a["id"]+"="+a["state"] for a in d["actors"])+"|"+str(d["attention"])+"|"+str(len(d["rev"] or ""))')"
+  if [ "${rc}" = "0" ] && [ "${j}" = "core=working,hub=waiting,curation=idle,ops=unreachable|2|64" ]; then record_pass "scene: (e) o adaptador resolve os 4 atores da demo, conta 2 na «sua vez» e dá a revisão sha256"
+  else record_fail "scene: (e)" "rc=${rc} lido=${j}: $(_emit "${out}" | head -c 300)"; fi
+  # (f) cabeçalho fora do contrato é RECUSA (rc 1), nunca colunas adivinhadas
+  { printf 'kind\tref\tclasse\trepo\tidle_min\tqueue\tsource\tdetail\n'; tail -n +2 "${demo_tsv}"; } > "${sb}/bad-header.tsv"
+  _sc_ad "${ad}" "${sb}/bad-header.tsv"
+  if [ "${rc}" = "1" ] && grep -q 'REFUSED' <<< "${out}"; then record_pass "scene: (f) cabeçalho fora do contrato sai rc 1 (recusa)"
+  else record_fail "scene: (f)" "rc=${rc}: $(_emit "${out}" | head -c 300)"; fi
+  # (g) sem retrato: «não medido» para todo ator, rc 0, nunca cena vazia
+  _sc_ad "${ad}" "${sb}/nao-existe.tsv"
+  j="$(_sc_j 'd["status"]+"|"+",".join(sorted({a["state"] for a in d["actors"]}))+"|"+str(len(d["actors"]))')"
+  if [ "${rc}" = "0" ] && [ "${j}" = "unmeasured|unmeasured|4" ]; then record_pass "scene: (g) sem retrato sai «não medido» nos 4 atores (rc 0)"
+  else record_fail "scene: (g)" "rc=${rc} lido=${j}"; fi
+  # (h) .meta com rc=3 é degradado; (i) .meta antigo passa do stale_after e sai «stale»
+  cp "${demo_tsv}" "${sb}/deg.tsv"; printf 'at=%s\nrc=3\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${sb}/deg.meta"
+  _sc_ad "${ad}" "${sb}/deg.tsv"; j="$(_sc_j 'd["status"]')"
+  if [ "${rc}" = "0" ] && [ "${j}" = "degraded" ]; then record_pass "scene: (h) .meta com rc=3 sai degradado"; else record_fail "scene: (h)" "rc=${rc} status=${j}"; fi
+  cp "${demo_tsv}" "${sb}/old.tsv"; printf 'at=2020-01-01T00:00:00Z\nrc=0\n' > "${sb}/old.meta"
+  _sc_ad "${ad}" "${sb}/old.tsv"; j="$(_sc_j 'd["status"]')"
+  if [ "${rc}" = "0" ] && [ "${j}" = "stale" ]; then record_pass "scene: (i) retrato acima do stale_after sai «stale»"; else record_fail "scene: (i)" "rc=${rc} status=${j}"; fi
+  # (j) o cabeçalho do adaptador é O MESMO do contrato do baton-pulse.sh (SNAPSHOT_HEADER): mudou lá, muda aqui no mesmo PR
+  local bp_h ad_h
+  bp_h="$(sed -n "s/^SNAPSHOT_HEADER=\$'\\(.*\\)'\$/\\1/p" "${REPO_ROOT}/.claude/validation/baton-pulse.sh" | sed 's/\\t/,/g')"
+  ad_h="$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import adapter_baton_pulse as a; print(",".join(a.CONTRACT_HEADER))' "${sc}" 2>/dev/null)"
+  if [ -n "${bp_h}" ] && [ "${bp_h}" = "${ad_h}" ]; then record_pass "scene: (j) o cabeçalho do adaptador é o SNAPSHOT_HEADER do baton-pulse.sh"
+  else record_fail "scene: (j)" "baton-pulse=«${bp_h}» adaptador=«${ad_h}»"; fi
+  # (i2) ilegível: o retrato sem permissão de leitura sai «não medido» com a razão, nunca o último estado bom
+  cp "${demo_tsv}" "${sb}/locked.tsv"; chmod 000 "${sb}/locked.tsv"
+  if [ -r "${sb}/locked.tsv" ]; then record_skip "scene: (i2) o usuário lê arquivo 000 (root?), ilegível não medido"
+  else _sc_ad "${ad}" "${sb}/locked.tsv"; j="$(_sc_j 'd["status"]+"|"+str("não pôde ser lido" in d["reason"])')"
+    if [ "${rc}" = "0" ] && [ "${j}" = "unmeasured|True" ]; then record_pass "scene: (i2) retrato ilegível sai «não medido» com a razão"
+    else record_fail "scene: (i2)" "rc=${rc} lido=${j}"; fi; fi
+  chmod 600 "${sb}/locked.tsv"
+  # (i3) a linha de máquina measure/sessions DEGRADED vence o .meta rc=0 (os dois rename não são atômicos juntos)
+  sed 's/^measure\tsessions\tMEASURED/measure\tsessions\tDEGRADED/' "${demo_tsv}" > "${sb}/degline.tsv"; printf 'at=%s\nrc=0\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${sb}/degline.meta"
+  _sc_ad "${ad}" "${sb}/degline.tsv"; j="$(_sc_j 'd["status"]')"
+  if [ "${rc}" = "0" ] && [ "${j}" = "degraded" ]; then record_pass "scene: (i3) measure/sessions DEGRADED no TSV sai degradado mesmo com .meta rc=0"
+  else record_fail "scene: (i3)" "rc=${rc} status=${j}"; fi
+  # (i4) .meta de outra rodada (state_sha diferente da linha sha do TSV) não empresta hora nem veredito
+  cp "${demo_tsv}" "${sb}/mism.tsv"; printf 'at=2020-01-01T00:00:00Z\nrc=3\nstate_sha=outra-rodada\n' > "${sb}/mism.meta"
+  _sc_ad "${ad}" "${sb}/mism.tsv"; j="$(_sc_j 'd["status"]')"
+  if [ "${rc}" = "0" ] && [ "${j}" = "measured" ]; then record_pass "scene: (i4) .meta com state_sha de outra rodada é ignorado"
+  else record_fail "scene: (i4)" "rc=${rc} status=${j}"; fi
+  # (i5) ator sem linha casada sai «absent»; classe fora do mapa cai no default_state; nunca estado nulo
+  grep -v 'demo-hub' "${demo_tsv}" | sed 's/\tACTIVE\tdemo-core/\tWEIRD\tdemo-core/' > "${sb}/absent.tsv"
+  _sc_ad "${ad}" "${sb}/absent.tsv"
+  j="$(_sc_j '",".join(a["id"]+"="+str(a["state"])+":"+str(a["matches"]) for a in d["actors"] if a["id"] in ("core","hub"))')"
+  if [ "${rc}" = "0" ] && [ "${j}" = "core=unknown:1,hub=absent:0" ]; then record_pass "scene: (i5) sem linha = absent; classe fora do mapa = default_state"
+  else record_fail "scene: (i5)" "rc=${rc} lido=${j}"; fi
+  # (k) MUTANTE: sem a conferência do cabeçalho, o retrato de cabeçalho errado passaria (rc 0). Prova que (f) depende dela.
+  mkdir -p "${sb}/mutad"; cp "${sc}/scene_lint.py" "${sb}/mutad/"; cp -r "${sc}/schema" "${sb}/mutad/"
+  if python3 -I -c 'import sys
+s=open(sys.argv[1],encoding="utf-8").read(); a="        if header != CONTRACT_HEADER:"
+if s.count(a)!=1: sys.exit(3)
+open(sys.argv[2],"w",encoding="utf-8").write(s.replace(a,"        if False:"))' "${ad}" "${sb}/mutad/adapter_baton_pulse.py"; then
+    _sc_ad "${sb}/mutad/adapter_baton_pulse.py" "${sb}/bad-header.tsv"
+    if [ "${rc}" = "0" ]; then record_pass "scene: (k) mutante sem a conferência do cabeçalho aceita o retrato errado: o caso (f) depende dela"
+    else record_fail "scene: (k) mutante" "o mutante ainda recusou (rc=${rc})"; fi
+  else record_fail "scene: (k)" "âncora do mutante não casou 1 vez no adapter_baton_pulse.py"; fi
+  # ── visor local só leitura (fase 3): o servidor sobe em porta livre (--port 0) e cai no fim ──
+  _sc_srv_up() {  # $1 = scene_server.py · grava a URL em ${sb}/url, o pid em ${sb}/pid
+    : > "${sb}/srv.log"
+    python3 -I "$1" --demo --port 0 > "${sb}/srv.log" 2>&1 &
+    echo $! > "${sb}/pid"
+    local i=0; while [ "${i}" -lt 40 ] && ! grep -q 'http://127.0.0.1:' "${sb}/srv.log"; do sleep 0.25; i=$((i + 1)); done
+    # servidor que não sobe deixa a URL vazia e o caso reprova; sem o «|| true» o grep vazio sob pipefail abortava a suíte
+    { grep -o 'http://127.0.0.1:[0-9]*' "${sb}/srv.log" || true; } | head -1 > "${sb}/url"
+  }
+  # o servidor que já caiu (mutante que não sobe) não aborta a suíte: o kill falho sob set -e matava tudo
+  _sc_srv_down() { kill "$(cat "${sb}/pid" 2>/dev/null)" 2>/dev/null || true; wait "$(cat "${sb}/pid" 2>/dev/null)" 2>/dev/null || true; }
+  _sc_code() { curl -s -o /dev/null -m 5 -w '%{http_code}' "$@" 2>/dev/null || true; }
+  if ! command -v curl >/dev/null 2>&1; then record_skip "scene: curl ausente, o visor não foi medido"
+  else
+    local u p rv
+    _sc_srv_up "${sc}/scene_server.py"; u="$(cat "${sb}/url")"; p="${u##*:}"
+    if [ -z "${u}" ]; then record_fail "scene: (l) servidor" "não subiu: $(_emit "$(cat "${sb}/srv.log")" | head -c 300)"
+    else
+      # (l) as garantias: GET serve; Host estranho 403; método que não é GET/HEAD 405; caminho fora da lista 404
+      local got="$(_sc_code "${u}/") $(_sc_code -H "Host: evil.example:${p}" "${u}/") $(_sc_code -X POST "${u}/api/state") $(_sc_code -X PUT "${u}/") $(_sc_code -X DELETE "${u}/") $(_sc_code --path-as-is "${u}/../scene_lint.py")"
+      if [ "${got}" = "200 403 405 405 405 404" ]; then record_pass "scene: (l) visor: GET 200, Host estranho 403, POST/PUT/DELETE 405, caminho fora da lista 404"
+      else record_fail "scene: (l)" "esperado «200 403 405 405 405 404», veio «${got}»"; fi
+      # (m) polling por revisão: a mesma rev devolve {same:true}; e a cena pública não leva o binding
+      rv="$(curl -s -m 5 "${u}/api/state" | python3 -I -c 'import sys,json; print(json.load(sys.stdin)["rev"])' 2>/dev/null)"
+      local body; body="$(curl -s -m 5 "${u}/api/state?rev=${rv}")"
+      if [ -n "${rv}" ] && grep -q '"same": true' <<< "${body}"; then record_pass "scene: (m) /api/state?rev=<a mesma> devolve {same:true}"
+      else record_fail "scene: (m)" "rev=«${rv}» não deu same:true"; fi
+      body="$(curl -s -m 5 "${u}/api/scene")"
+      if grep -q 'binding\|demo-core' <<< "${body}"; then record_fail "scene: (m) cena pública" "/api/scene vaza binding ou repo"
+      else record_pass "scene: (m) /api/scene não leva o binding nem o nome do repo"; fi
+      # (n) bind só no loopback: o endereço impresso é 127.0.0.1 e o código não aceita outro
+      if grep -q '^BIND = "127.0.0.1"$' "${sc}/scene_server.py" && ! grep -q -- '--bind\|--host' "${sc}/scene_server.py"; then record_pass "scene: (n) bind fixo em 127.0.0.1, sem opção para mudar"
+      else record_fail "scene: (n)" "BIND não é 127.0.0.1 fixo ou há opção de host"; fi
+      # (n2) HEAD sem corpo; cabeçalhos de segurança também no 404, 403 e 405; /api/state sem binding
+      local hb hd
+      local h403 h405
+      hb="$(curl -s -m 5 -I "${u}/" -o /dev/null -w '%{size_download}')"; hd="$(curl -s -m 5 -D - -o /dev/null "${u}/api/nope")"
+      h403="$(curl -s -m 5 -D - -o /dev/null -H "Host: evil.example:${p}" "${u}/")"; h405="$(curl -s -m 5 -D - -o /dev/null -X POST "${u}/")"
+      if [ "${hb}" = "0" ] && grep -qi "content-security-policy:.*frame-ancestors 'none'" <<< "${hd}" && grep -qi 'x-content-type-options: nosniff' <<< "${hd}" \
+         && grep -qi 'cache-control: no-store' <<< "${hd}" && grep -qi 'content-security-policy' <<< "${h403}" \
+         && grep -qi 'content-security-policy' <<< "${h405}"; then record_pass "scene: (n2) HEAD sem corpo; CSP, nosniff e no-store também no 404, 403 e 405"
+      else record_fail "scene: (n2)" "HEAD corpo=${hb}; cabeçalhos do 404: $(_emit "${hd}" | head -c 300)"; fi
+      body="$(curl -s -m 5 "${u}/api/state")"
+      if grep -q '"binding"' <<< "${body}"; then record_fail "scene: (n2) /api/state" "vaza o binding"
+      else record_pass "scene: (n2) /api/state não leva o binding"; fi
+    fi
+    _sc_srv_down
+    # (n3) a revisão acompanha o retrato: mudou o TSV, muda a rev, e a rev antiga recebe o estado inteiro
+    cp "${sc}/demo/pulse-latest.demo.tsv" "${sb}/live.tsv"
+    : > "${sb}/srv.log"; python3 -I "${sc}/scene_server.py" --scene "${sc}/demo/scene.demo.yaml" --tsv "${sb}/live.tsv" --port 0 > "${sb}/srv.log" 2>&1 &
+    echo $! > "${sb}/pid"; local k=0; while [ "${k}" -lt 40 ] && ! grep -q 'http://127.0.0.1:' "${sb}/srv.log"; do sleep 0.25; k=$((k + 1)); done
+    u="$(grep -o 'http://127.0.0.1:[0-9]*' "${sb}/srv.log" | head -1)"
+    local rv1 rv2
+    rv1="$(curl -s -m 5 "${u}/api/state" | python3 -I -c 'import sys,json; print(json.load(sys.stdin)["rev"])' 2>/dev/null)"
+    sed -i 's/\tACTIVE\tdemo-core/\tIDLE_NO_QUEUE\tdemo-core/' "${sb}/live.tsv"
+    rv2="$(curl -s -m 5 "${u}/api/state" | python3 -I -c 'import sys,json; print(json.load(sys.stdin)["rev"])' 2>/dev/null)"
+    local old; old="$(curl -s -m 5 "${u}/api/state?rev=${rv1}")"
+    if [ -n "${rv1}" ] && [ -n "${rv2}" ] && [ "${rv1}" != "${rv2}" ] && [ -n "${old}" ] && ! grep -q '"same"' <<< "${old}"; then
+      record_pass "scene: (n3) a rev muda com o retrato e a rev antiga recebe o estado inteiro"
+    else record_fail "scene: (n3)" "rv1=«${rv1}» rv2=«${rv2}»"; fi
+    # (n4) retrato com cabeçalho errado chega ao visor como «refused», sem atores
+    { printf 'kind\tref\tclasse\trepo\tidle_min\tqueue\tsource\tdetail\n'; tail -n +2 "${sb}/live.tsv"; } > "${sb}/live.tmp" && mv "${sb}/live.tmp" "${sb}/live.tsv"
+    out="$(curl -s -m 5 "${u}/api/state")"; j="$(_sc_j 'd["status"]+"|"+str(len(d["actors"]))')"
+    if [ "${j}" = "refused|0" ]; then record_pass "scene: (n4) cabeçalho errado chega ao visor como refused, sem atores"
+    else record_fail "scene: (n4)" "lido=${j}"; fi
+    _sc_srv_down
+    # (o) MUTANTE: sem a checagem de Host, o Host estranho passa (200). Prova que (l) depende dela.
+    mkdir -p "${sb}/mutsrv"; cp -r "${sc}/viewer" "${sc}/schema" "${sc}/demo" "${sc}/scene_lint.py" "${sc}/adapter_baton_pulse.py" "${sb}/mutsrv/"
+    if python3 -I -c 'import sys
+s=open(sys.argv[1],encoding="utf-8").read(); a="            if self.headers.get(\"Host\", \"\") not in allowed_hosts:"
+if s.count(a)!=1: sys.exit(3)
+open(sys.argv[2],"w",encoding="utf-8").write(s.replace(a,"            if False:"))' "${sc}/scene_server.py" "${sb}/mutsrv/scene_server.py"; then
+      _sc_srv_up "${sb}/mutsrv/scene_server.py"; u="$(cat "${sb}/url")"; p="${u##*:}"
+      got="$(_sc_code -H "Host: evil.example:${p}" "${u}/")"; _sc_srv_down
+      if [ "${got}" = "200" ]; then record_pass "scene: (o) mutante sem a checagem de Host serve o Host estranho: o caso (l) depende dela"
+      else record_fail "scene: (o) mutante" "o mutante ainda recusou (${got})"; fi
+    else record_fail "scene: (o)" "âncora do mutante não casou 1 vez no scene_server.py"; fi
+  fi
+  # ── visor 3D (SAC-1211): a guarda estática do viewer/, o fallback sem WebGL no navegador e o bind medido no socket ──
+  local vc="${sc}/scene_viewer_check.py"
+  _scene3d_vc() { if out="$(python3 -I "${vc}" "$1" 2>&1)"; then rc=0; else rc=$?; fi; }
+  # aplica UMA mutação numa cópia: a âncora tem de casar 1 vez, senão o caso reprova (mutação não aplicada = verde-vazio)
+  _scene3d_mutate() {  # $1 arquivo-fonte · $2 destino · $3 âncora · $4 substituto
+    python3 -I -c 'import sys
+s=open(sys.argv[1],encoding="utf-8").read()
+if s.count(sys.argv[3])!=1: sys.exit(3)
+open(sys.argv[2],"w",encoding="utf-8").write(s.replace(sys.argv[3],sys.argv[4]))' "$1" "$2" "$3" "$4"
+  }
+  _scene3d_viewer_copy() { rm -rf "${sb}/$1"; mkdir -p "${sb}/$1"; cp "${sc}/viewer/"* "${sb}/$1/"; }
+  # (p) o viewer real passa na guarda (rc 0): sem isso os mutantes abaixo podem reprovar por outro motivo
+  _scene3d_vc "${sc}/viewer"
+  if [ "${rc}" = "0" ]; then record_pass "scene: (p) o viewer/ passa na guarda estática (rc 0)"
+  else record_fail "scene: (p)" "viewer real reprovou: rc=${rc} $(_emit "${out}" | head -c 300)"; fi
+  # (p2) MUTANTE: um <script> de CDN no index3d.html reprova com external-url (nenhuma URL externa no visor)
+  _scene3d_viewer_copy mutv1
+  if _scene3d_mutate "${sc}/viewer/index3d.html" "${sb}/mutv1/index3d.html" '</head>' '  <script src="https://cdn.example.invalid/three.module.js"></script>
+</head>'; then
+    _scene3d_vc "${sb}/mutv1"
+    if [ "${rc}" = "1" ] && grep -q 'viewer-check: external-url index3d.html' <<< "${out}"; then record_pass "scene: (p2) mutante com script de CDN reprova com external-url: o visor não tem URL externa"
+    else record_fail "scene: (p2) mutante" "esperado rc 1 external-url, veio rc=${rc}: $(_emit "${out}" | head -c 300)"; fi
+  else record_fail "scene: (p2)" "mutação não aplicada: a âncora </head> não casou 1 vez no index3d.html"; fi
+  # (q) MUTANTE: o 3D que tira a pose de scene.states (estado próprio) reprova com 3d-own-state
+  _scene3d_viewer_copy mutv2
+  if _scene3d_mutate "${sc}/viewer/scene3d.js" "${sb}/mutv2/scene3d.js" "const v = a.visual || {}, pose = v.pose || 'away'" "const v = (scene.states[a.state] || {}).visual || {}, pose = v.pose || 'away'"; then
+    _scene3d_vc "${sb}/mutv2"
+    if [ "${rc}" = "1" ] && grep -q 'viewer-check: 3d-own-state scene3d.js' <<< "${out}"; then record_pass "scene: (q) mutante que lê scene.states reprova com 3d-own-state: o 3D só lê a função de estado"
+    else record_fail "scene: (q) mutante" "esperado rc 1 3d-own-state, veio rc=${rc}: $(_emit "${out}" | head -c 300)"; fi
+  else record_fail "scene: (q)" "mutação não aplicada: a âncora da pose não casou 1 vez no scene3d.js"; fi
+  # (r) MUTANTE estático: sem a queda para o 2D, reprova com 3d-no-fallback
+  _scene3d_viewer_copy mutv3
+  local fb_anchor="if (!gl) { fallback2D(); return; }"
+  if _scene3d_mutate "${sc}/viewer/scene3d.js" "${sb}/mutv3/scene3d.js" "${fb_anchor}" "if (!gl) { return; }"; then
+    _scene3d_vc "${sb}/mutv3"
+    if [ "${rc}" = "1" ] && grep -q 'viewer-check: 3d-no-fallback scene3d.js' <<< "${out}"; then record_pass "scene: (r) mutante sem a queda para o 2D reprova com 3d-no-fallback"
+    else record_fail "scene: (r) mutante" "esperado rc 1 3d-no-fallback, veio rc=${rc}: $(_emit "${out}" | head -c 300)"; fi
+  else record_fail "scene: (r)" "mutação não aplicada: a âncora do fallback não casou 1 vez no scene3d.js"; fi
+  # (p3) MUTANTE: referência relativa ao protocolo («//host») também é URL externa
+  _scene3d_viewer_copy mutv4
+  if _scene3d_mutate "${sc}/viewer/index3d.html" "${sb}/mutv4/index3d.html" '</head>' '  <script src="//cdn.example.invalid/x.js"></script>
+</head>'; then
+    _scene3d_vc "${sb}/mutv4"
+    if [ "${rc}" = "1" ] && grep -q 'viewer-check: external-url index3d.html: protocol-relative' <<< "${out}"; then record_pass "scene: (p3) mutante com src=\"//host\" reprova com external-url (relativa ao protocolo)"
+    else record_fail "scene: (p3) mutante" "esperado rc 1 protocol-relative, veio rc=${rc}: $(_emit "${out}" | head -c 300)"; fi
+  else record_fail "scene: (p3)" "mutação não aplicada: a âncora </head> não casou 1 vez no index3d.html"; fi
+  # (p4) as exceções valem pelo HOST, não pelo prefixo: loopback e [::1] passam; 127.0.0.1.evil.example reprova
+  _scene3d_viewer_copy okv
+  if _scene3d_mutate "${sc}/viewer/index3d.html" "${sb}/okv/index3d.html" '</head>' '  <!-- http://127.0.0.1:1/x http://[::1]/y http://localhost:2/z -->
+</head>'; then
+    _scene3d_vc "${sb}/okv"; local rc_ok="${rc}"
+    _scene3d_mutate "${sb}/okv/index3d.html" "${sb}/okv/index3d.tmp" 'http://localhost:2/z' 'http://127.0.0.1.evil.example/z' && mv "${sb}/okv/index3d.tmp" "${sb}/okv/index3d.html"
+    _scene3d_vc "${sb}/okv"
+    if [ "${rc_ok}" = "0" ] && [ "${rc}" = "1" ] && grep -q "127.0.0.1.evil.example" <<< "${out}"; then record_pass "scene: (p4) loopback e [::1] passam; 127.0.0.1.evil.example reprova (o host decide, não o prefixo)"
+    else record_fail "scene: (p4)" "loopback rc=${rc_ok}, evil rc=${rc}: $(_emit "${out}" | head -c 300)"; fi
+  else record_fail "scene: (p4)" "mutação não aplicada: a âncora </head> não casou 1 vez no index3d.html"; fi
+  # (p5) não mediu é rc 2, nunca «ok»: pasta sem o scene3d.js
+  mkdir -p "${sb}/emptyv"; _scene3d_vc "${sb}/emptyv"
+  if [ "${rc}" = "2" ] && grep -q 'NOT MEASURED' <<< "${out}"; then record_pass "scene: (p5) pasta sem scene3d.js sai rc 2 (não mediu)"
+  else record_fail "scene: (p5)" "rc=${rc}: $(_emit "${out}" | head -c 300)"; fi
+  # (r3) MUTANTE: o 2D que lê outro valor do parâmetro não avisa a queda do 3D; reprova com 3d-no-fallback no scene.js
+  _scene3d_viewer_copy mutv5
+  if _scene3d_mutate "${sc}/viewer/scene.js" "${sb}/mutv5/scene.js" "fell === 'no-webgl'" "fell === 'sem-webgl'"; then
+    _scene3d_vc "${sb}/mutv5"
+    if [ "${rc}" = "1" ] && grep -q 'viewer-check: 3d-no-fallback scene.js' <<< "${out}"; then record_pass "scene: (r3) mutante do 2D com outro parâmetro reprova com 3d-no-fallback: o 3D e o 2D falam o mesmo parâmetro"
+    else record_fail "scene: (r3) mutante" "esperado rc 1 3d-no-fallback scene.js, veio rc=${rc}: $(_emit "${out}" | head -c 300)"; fi
+  else record_fail "scene: (r3)" "mutação não aplicada: o parâmetro não casou 1 vez no scene.js"; fi
+  # (t) as rotas do 3D: /3d serve o index3d.html (canvas, não o SVG do 2D) e /scene3d.js serve JavaScript; o MUTANTE sem
+  #     a rota /3d na lista fixa devolve 404
+  if command -v curl >/dev/null 2>&1; then
+    local r3d rjs b3d rmut
+    _sc_srv_up "${sc}/scene_server.py"; u="$(cat "${sb}/url")"
+    r3d="$(curl -s -m 5 -o "${sb}/3d.html" -w '%{http_code} %{content_type}' "${u}/3d" || true)"
+    rjs="$(curl -s -m 5 -o /dev/null -w '%{http_code} %{content_type}' "${u}/scene3d.js" || true)"; _sc_srv_down
+    b3d="$(cat "${sb}/3d.html" 2>/dev/null || true)"
+    rm -rf "${sb}/mutroute"; mkdir -p "${sb}/mutroute"; cp -r "${sc}/viewer" "${sc}/schema" "${sc}/demo" "${sc}/scene_lint.py" "${sc}/adapter_baton_pulse.py" "${sb}/mutroute/"
+    if _scene3d_mutate "${sc}/scene_server.py" "${sb}/mutroute/scene_server.py" '    "/3d": ("index3d.html", "text/html; charset=utf-8"),
+' ''; then
+      _sc_srv_up "${sb}/mutroute/scene_server.py"; u="$(cat "${sb}/url")"; rmut="$(_sc_code "${u}/3d")"; _sc_srv_down
+      if [[ "${r3d}" == "200 text/html"* ]] && [[ "${rjs}" == "200 text/javascript"* ]] && grep -q 'id="gl"' <<< "${b3d}" && ! grep -q 'id="floor"' <<< "${b3d}" && [ "${rmut}" = "404" ]; then
+        record_pass "scene: (t) /3d serve o canvas do 3D e /scene3d.js serve JavaScript; o mutante sem a rota devolve 404"
+      else record_fail "scene: (t)" "/3d=«${r3d}» /scene3d.js=«${rjs}» mutante=«${rmut}»"; fi
+    else record_fail "scene: (t)" "mutação não aplicada: a rota /3d não casou 1 vez no scene_server.py"; fi
+  else record_skip "scene: (t) curl ausente, as rotas do 3D não foram medidas"; fi
+  # (p6) MUTANTE: @import relativo ao protocolo no CSS e o truque do userinfo («localhost:80@host») também são externos
+  _scene3d_viewer_copy mutv6
+  if _scene3d_mutate "${sc}/viewer/scene.css" "${sb}/mutv6/scene.css" ':root {' '@import "//cdn.example.invalid/x.css";
+/* http://localhost:80@evil.example/x */
+:root {'; then
+    _scene3d_vc "${sb}/mutv6"
+    if [ "${rc}" = "1" ] && grep -q 'external-url scene.css: protocol-relative' <<< "${out}" && grep -q "evil.example" <<< "${out}"; then record_pass "scene: (p6) mutante com @import «//host» e com userinfo reprova com external-url nos dois"
+    else record_fail "scene: (p6) mutante" "esperado rc 1 com os dois, veio rc=${rc}: $(_emit "${out}" | head -c 300)"; fi
+  else record_fail "scene: (p6)" "mutação não aplicada: a âncora :root { não casou 1 vez no scene.css"; fi
+  # (q2) MUTANTE: a pose fixa no código (sem ler o visual do ator) reprova com 3d-own-state
+  _scene3d_viewer_copy mutv7
+  if _scene3d_mutate "${sc}/viewer/scene3d.js" "${sb}/mutv7/scene3d.js" "const v = a.visual || {}, pose = v.pose || 'away'" "const v = {}, pose = 'work'"; then
+    _scene3d_vc "${sb}/mutv7"
+    if [ "${rc}" = "1" ] && grep -q "viewer-check: 3d-own-state scene3d.js: the pose is not read" <<< "${out}"; then record_pass "scene: (q2) mutante com a pose fixa reprova com 3d-own-state: a pose vem do visual do ator"
+    else record_fail "scene: (q2) mutante" "esperado rc 1, veio rc=${rc}: $(_emit "${out}" | head -c 300)"; fi
+  else record_fail "scene: (q2)" "mutação não aplicada: a âncora da pose não casou 1 vez no scene3d.js"; fi
+  # (r4) MUTANTE: a queda que não faz nada (o texto sobrevive num comentário) reprova com 3d-no-fallback
+  _scene3d_viewer_copy mutv8
+  if _scene3d_mutate "${sc}/viewer/scene3d.js" "${sb}/mutv8/scene3d.js" "function fallback2D(reason = 'no-webgl') { location.replace(\`/?3d=\${reason}\`); }" "function fallback2D() {} // location.replace('/?3d=no-webgl')"; then
+    _scene3d_vc "${sb}/mutv8"
+    if [ "${rc}" = "1" ] && grep -q 'viewer-check: 3d-no-fallback scene3d.js' <<< "${out}"; then record_pass "scene: (r4) mutante com a queda vazia reprova com 3d-no-fallback: vale a definição, não o texto"
+    else record_fail "scene: (r4) mutante" "esperado rc 1, veio rc=${rc}: $(_emit "${out}" | head -c 300)"; fi
+  else record_fail "scene: (r4)" "mutação não aplicada: a definição do fallback2D não casou 1 vez no scene3d.js"; fi
+  # (p7) MUTANTE: a barra invertida encerra o host no padrão WHATWG («http://evil.example\@localhost/» vai a evil.example);
+  #      o host lido antes do «@» com «\» reprova, com localhost e com 127.0.0.1 depois do «@»
+  local p7_ok=1 p7_tail
+  for p7_tail in 'localhost' '127.0.0.1'; do
+    _scene3d_viewer_copy "mutbs-${p7_tail}"
+    if _scene3d_mutate "${sc}/viewer/index3d.html" "${sb}/mutbs-${p7_tail}/index3d.html" '</head>' "  <script src=\"http://evil.example\\@${p7_tail}/x.js\"></script>
+</head>"; then
+      _scene3d_vc "${sb}/mutbs-${p7_tail}"
+      if ! { [ "${rc}" = "1" ] && grep -q "external-url index3d.html: external URL 'http://evil.example" <<< "${out}"; }; then
+        p7_ok=0; record_fail "scene: (p7) mutante \\@${p7_tail}" "esperado rc 1 external-url, veio rc=${rc}: $(_emit "${out}" | head -c 300)"; fi
+    else p7_ok=0; record_fail "scene: (p7)" "mutação não aplicada: a âncora </head> não casou 1 vez no index3d.html"; fi
+  done
+  [ "${p7_ok}" = "1" ] && record_pass "scene: (p7) mutantes com «evil.example\\@localhost» e «\\@127.0.0.1» reprovam com external-url: o host sai do parse WHATWG"
+  # (p8) MUTANTE: «//host» no srcset, também num candidato depois da vírgula, é referência relativa ao protocolo
+  _scene3d_viewer_copy mutss
+  if _scene3d_mutate "${sc}/viewer/index3d.html" "${sb}/mutss/index3d.html" '</head>' '  <img alt="" srcset="x.png 1x, //cdn.example.invalid/y.png 2x">
+</head>'; then
+    _scene3d_vc "${sb}/mutss"
+    if [ "${rc}" = "1" ] && grep -q 'external-url index3d.html: protocol-relative' <<< "${out}"; then record_pass "scene: (p8) mutante com srcset «//host» no 2º candidato reprova com external-url"
+    else record_fail "scene: (p8) mutante" "esperado rc 1 protocol-relative, veio rc=${rc}: $(_emit "${out}" | head -c 300)"; fi
+  else record_fail "scene: (p8)" "mutação não aplicada: a âncora </head> não casou 1 vez no index3d.html"; fi
+  # (p9) MUTANTE: URL wss:// fora do loopback é URL externa como a http(s)
+  _scene3d_viewer_copy mutwss
+  if _scene3d_mutate "${sc}/viewer/scene.css" "${sb}/mutwss/scene.css" ':root {' '/* wss://evil.example/s */
+:root {'; then
+    _scene3d_vc "${sb}/mutwss"
+    if [ "${rc}" = "1" ] && grep -q "external-url scene.css: external URL 'wss://evil.example" <<< "${out}"; then record_pass "scene: (p9) mutante com wss://evil.example reprova com external-url"
+    else record_fail "scene: (p9) mutante" "esperado rc 1 external-url wss, veio rc=${rc}: $(_emit "${out}" | head -c 300)"; fi
+  else record_fail "scene: (p9)" "mutação não aplicada: a âncora :root { não casou 1 vez no scene.css"; fi
+  # (p10) e (p11) MUTANTES: o 2D que abre WebSocket ou EventSource (mesmo para o loopback) reprova: ele só faz polling
+  local sock_anchor="const fell = new URLSearchParams(location.search).get('3d');" sock_kind sock_case
+  for sock_kind in WebSocket EventSource; do
+    if [ "${sock_kind}" = "WebSocket" ]; then sock_case=p10; else sock_case=p11; fi
+    _scene3d_viewer_copy "mutsock-${sock_kind}"
+    if _scene3d_mutate "${sc}/viewer/scene.js" "${sb}/mutsock-${sock_kind}/scene.js" "${sock_anchor}" "const sock = new ${sock_kind}('/api/stream');
+  ${sock_anchor}"; then
+      _scene3d_vc "${sb}/mutsock-${sock_kind}"
+      if [ "${rc}" = "1" ] && grep -q "external-url scene.js: '${sock_kind}'" <<< "${out}"; then record_pass "scene: (${sock_case}) mutante do 2D com ${sock_kind} reprova com external-url: o visor só faz polling"
+      else record_fail "scene: (${sock_case}) mutante" "esperado rc 1 ${sock_kind}, veio rc=${rc}: $(_emit "${out}" | head -c 300)"; fi
+    else record_fail "scene: (${sock_case})" "mutação não aplicada: a âncora do parâmetro 3d não casou 1 vez no scene.js"; fi
+  done
+  # (r5) MUTANTES: o shader falho cai no 2D com motivo próprio; o 3D que manda «no-webgl» nesse caso e o 2D que não lê
+  #      «shader» reprovam com 3d-no-fallback (falha de shader não é «este navegador não tem WebGL»)
+  _scene3d_viewer_copy mutsh1; _scene3d_viewer_copy mutsh2
+  if _scene3d_mutate "${sc}/viewer/scene3d.js" "${sb}/mutsh1/scene3d.js" "{ fallback2D('shader'); return; }" "{ fallback2D(); return; }" \
+    && _scene3d_mutate "${sc}/viewer/scene.js" "${sb}/mutsh2/scene.js" "fell === 'shader' || " ""; then
+    local rc_sh1 out_sh1
+    _scene3d_vc "${sb}/mutsh1"; rc_sh1="${rc}"; out_sh1="${out}"
+    _scene3d_vc "${sb}/mutsh2"
+    if [ "${rc_sh1}" = "1" ] && grep -q 'viewer-check: 3d-no-fallback scene3d.js: a failed shader' <<< "${out_sh1}" \
+      && [ "${rc}" = "1" ] && grep -q "viewer-check: 3d-no-fallback scene.js: the 2D does not read \"fell === 'shader'\"" <<< "${out}"; then
+      record_pass "scene: (r5) mutantes do shader sem motivo próprio (3D) e sem o aviso próprio (2D) reprovam com 3d-no-fallback"
+    else record_fail "scene: (r5) mutante" "3D rc=${rc_sh1} 2D rc=${rc}: $(_emit "${out_sh1} ${out}" | head -c 400)"; fi
+  else record_fail "scene: (r5)" "mutação não aplicada: a queda do shader (scene3d.js) ou «fell === 'shader' || » (scene.js) não casou 1 vez"; fi
+  # ── da 2ª passada do pre-pr (revisor e planejador de testes): cada forma com mutante, todos têm de reprovar ──
+  # _scene3d_reject: copia o viewer para $1, aplica UMA mutação em $2 (âncora $3 → $4, a partir de $6 ou do original) e
+  # exige rc 1 com o texto fixo $5; a falha deixa o motivo em _scene3d_why (mutação não aplicada também reprova)
+  local _scene3d_why=""
+  _scene3d_reject() {
+    _scene3d_viewer_copy "$1"
+    if ! _scene3d_mutate "${6:-${sc}/viewer/$2}" "${sb}/$1/$2" "$3" "$4"; then _scene3d_why="mutação não aplicada em $1/$2: a âncora não casou 1 vez"; return 1; fi
+    _scene3d_vc "${sb}/$1"
+    if [ "${rc}" = "1" ] && grep -qF -- "$5" <<< "${out}"; then return 0; fi
+    _scene3d_why="$1: esperado rc 1 com «$5», veio rc=${rc}: $(_emit "${out}" | head -c 300)"; return 1
+  }
+  local h3d='</head>' css_root=':root {'
+  # (p12) MUTANTES: ws:// fora do loopback, e a barra invertida na autoridade de wss://, também são externos
+  if _scene3d_reject mutws1 index3d.html "${h3d}" '  <!-- ws://evil.example/s -->
+</head>' "external URL 'ws://evil.example" \
+    && _scene3d_reject mutws2 index3d.html "${h3d}" '  <!-- wss://evil.example\@localhost/s -->
+</head>' "external URL 'wss://evil.example"; then
+    record_pass "scene: (p12) mutantes com ws://evil.example e wss://evil.example\\@localhost reprovam com external-url"
+  else record_fail "scene: (p12)" "${_scene3d_why}"; fi
+  # (p13) MUTANTES: o separador com barra invertida («http:\\host», «http:/\host» e o relativo «\\host») é o do WHATWG
+  if _scene3d_reject mutsep1 index3d.html "${h3d}" '  <script src="http:\\evil.example/x.js"></script>
+</head>' "external URL 'http:" \
+    && _scene3d_reject mutsep2 index3d.html "${h3d}" '  <script src="http:/\evil.example/x.js"></script>
+</head>' "external URL 'http:" \
+    && _scene3d_reject mutsep3 index3d.html "${h3d}" '  <script src="\\evil.example/x.js"></script>
+</head>' "external-url index3d.html: protocol-relative"; then
+    record_pass "scene: (p13) mutantes com «http:\\\\host», «http:/\\host» e src=\"\\\\host\" reprovam com external-url"
+  else record_fail "scene: (p13)" "${_scene3d_why}"; fi
+  # (p14) MUTANTES: escape na autoridade (JS \u002e, CSS \2e, entidade HTML &bsol; e %2e) falha FECHADO: o host depende
+  #       da linguagem que lê o texto, e a 1ª cura do p7 (trocar «\» por «/») fazia o escape de JS e CSS passar
+  if _scene3d_reject mutesc1 scene.js "${sock_anchor}" "fetch('http://localhost\\u002eevil.example/x');
+  ${sock_anchor}" "external URL 'http://localhost" \
+    && _scene3d_reject mutesc2 scene.css "${css_root}" '.x { background: url("http://localhost\2e evil.example/x.png"); }
+:root {' "external URL 'http://localhost" \
+    && _scene3d_reject mutesc3 index3d.html "${h3d}" '  <script src="http://evil.example&bsol;@localhost/x.js"></script>
+</head>' "external URL 'http://evil.example" \
+    && _scene3d_reject mutesc4 index3d.html "${h3d}" '  <script src="http://localhost%2eevil.example/x.js"></script>
+</head>' "external URL 'http://localhost"; then
+    record_pass "scene: (p14) mutantes com escape na autoridade (JS, CSS, entidade HTML e %2e) reprovam: a autoridade falha fechado"
+  else record_fail "scene: (p14)" "${_scene3d_why}"; fi
+  # (p15) MUTANTE: tab dentro da URL entre aspas some no navegador; «localhost<TAB>.evil.example» é localhost.evil.example
+  if _scene3d_reject mutws3 index3d.html "${h3d}" "  <script src=\"http://localhost"$'\t'".evil.example/x.js\"></script>
+</head>" "localhost.evil.example"; then
+    record_pass "scene: (p15) mutante com tab dentro do host entre aspas reprova com external-url (lido como o navegador lê)"
+  else record_fail "scene: (p15)" "${_scene3d_why}"; fi
+  # (p16) MUTANTES: os outros atributos que buscam recurso (imagesrcset, poster, formaction, data) com «//host»
+  if _scene3d_reject mutat1 index3d.html "${h3d}" '  <link rel="preload" as="image" imagesrcset="//cdn.example.invalid/y.png 2x">
+</head>' "protocol-relative" \
+    && _scene3d_reject mutat2 index3d.html "${h3d}" '  <video poster="//cdn.example.invalid/p.png"></video>
+</head>' "protocol-relative" \
+    && _scene3d_reject mutat3 index3d.html "${h3d}" '  <button formaction="//evil.example/f">x</button>
+</head>' "protocol-relative" \
+    && _scene3d_reject mutat4 index3d.html "${h3d}" '  <object data="//cdn.example.invalid/o.svg"></object>
+</head>' "protocol-relative"; then
+    record_pass "scene: (p16) mutantes com «//host» em imagesrcset, poster, formaction e data reprovam com external-url"
+  else record_fail "scene: (p16)" "${_scene3d_why}"; fi
+  # (p17) MUTANTE: aspa simples no 1º candidato do srcset não esconde o «//host» do 2º
+  if _scene3d_reject mutss2 index3d.html "${h3d}" "  <img alt=\"\" srcset=\"a'b.png 1x, //cdn.example.invalid/y.png 2x\">
+</head>" "protocol-relative"; then
+    record_pass "scene: (p17) mutante com aspa no 1º candidato do srcset reprova: o terminador é a aspa de abertura"
+  else record_fail "scene: (p17)" "${_scene3d_why}"; fi
+  # (p18) MUTANTE: «//host» como literal de string no JS do 2D (fetch('//host')) é relativo ao protocolo
+  if _scene3d_reject mutjs1 scene.js "${sock_anchor}" "fetch('//evil.example/x');
+  ${sock_anchor}" "external-url scene.js: protocol-relative"; then
+    record_pass "scene: (p18) mutante do 2D com fetch('//host') reprova com external-url"
+  else record_fail "scene: (p18)" "${_scene3d_why}"; fi
+  # (p19) MUTANTE: WebSocket num <script> inline do index.html também é proibido, não só nos .js
+  if _scene3d_reject mutsock3 index.html '</head>' "  <script>const s = new WebSocket('/api/stream');</script>
+</head>" "external-url index.html: 'WebSocket'"; then
+    record_pass "scene: (p19) mutante com WebSocket inline no index.html reprova com external-url"
+  else record_fail "scene: (p19)" "${_scene3d_why}"; fi
+  # (r6) MUTANTES: a âncora que sobrevive só num comentário não vale (o 3D sem a queda do shader e o 2D sem ler «shader»)
+  if _scene3d_mutate "${sc}/viewer/scene.js" "${sb}/stage-r6.js" "fell === 'shader' || " ""; then
+    if _scene3d_reject mutcm1 scene3d.js "{ fallback2D('shader'); return; }" "{ return; } /* { fallback2D('shader'); return; } */" "3d-no-fallback scene3d.js: a failed shader" \
+      && _scene3d_reject mutcm2 scene.js "${sock_anchor}" "// fell === 'shader'
+  ${sock_anchor}" "3d-no-fallback scene.js: the 2D does not read" "${sb}/stage-r6.js"; then
+      record_pass "scene: (r6) mutantes com a queda do shader só em comentário (3D e 2D) reprovam com 3d-no-fallback"
+    else record_fail "scene: (r6)" "${_scene3d_why}"; fi
+  else record_fail "scene: (r6)" "mutação não aplicada: «fell === 'shader' || » não casou 1 vez no scene.js"; fi
+  # (r7) MUTANTES: o contexto perdido tem motivo e texto próprios (3D sem o motivo, 2D sem lê-lo, aviso com o texto
+  #      de outro motivo, chave do texto do shader ausente)
+  if _scene3d_reject mutctx1 scene3d.js "fallback2D('context-lost')" "fallback2D()" "3d-no-fallback scene3d.js: a lost context" \
+    && _scene3d_reject mutctx2 scene.js " || fell === 'context-lost'" "" "3d-no-fallback scene.js: the 2D does not read" \
+    && _scene3d_reject mutctx3 scene.js "note.textContent = FELL_TEXT[fell];" "note.textContent = FELL_TEXT['no-webgl'];" "each fallback reason needs its own text" \
+    && _scene3d_reject mutctx4 scene.js "    'shader': '3D indisponível: o WebGL deste navegador não compilou o desenho (shader)',
+" "" "each fallback reason needs its own text"; then
+    record_pass "scene: (r7) mutantes do contexto perdido e do texto por motivo reprovam com 3d-no-fallback"
+  else record_fail "scene: (r7)" "${_scene3d_why}"; fi
+  # ── da 2ª passada isolada (SAC-1211): a guarda lê o VALOR INTEIRO entre aspas; cada forma com mutante ──
+  # (p20) MUTANTES: userinfo com «)», «>», «'», «`» ou espaço não trunca mais o valor antes do host (o host é evil.example)
+  local q_ap="'" q_bt='`'
+  if _scene3d_reject mutui1 index3d.html "${h3d}" '  <script src="http://localhost)@evil.example/x.js"></script>
+</head>' "external URL 'http://localhost)@evil.example" \
+    && _scene3d_reject mutui2 index3d.html "${h3d}" '  <script src="http://localhost>@evil.example/x.js"></script>
+</head>' "external URL 'http://localhost>@evil.example" \
+    && _scene3d_reject mutui3 index3d.html "${h3d}" "  <script src=\"http://localhost${q_ap}@evil.example/x.js\"></script>
+</head>" "external URL \"http://localhost${q_ap}@evil.example" \
+    && _scene3d_reject mutui4 index3d.html "${h3d}" "  <script src=\"http://localhost${q_bt}@evil.example/x.js\"></script>
+</head>" "external URL 'http://localhost${q_bt}@evil.example" \
+    && _scene3d_reject mutui5 index3d.html "${h3d}" '  <script src="http://localhost @evil.example/x.js"></script>
+</head>' "external URL 'http://localhost @evil.example" \
+    && _scene3d_reject mutui6 scene.js "${sock_anchor}" "fetch('http://localhost)@evil.example/x');
+  ${sock_anchor}" "external URL 'http://localhost)@evil.example"; then
+    record_pass "scene: (p20) mutantes com userinfo «)», «>», «'», «\`», espaço (HTML) e «)» (JS) reprovam: a guarda lê o valor inteiro"
+  else record_fail "scene: (p20)" "${_scene3d_why}"; fi
+  # (p21) MUTANTES: tab dentro do esquema («htt<TAB>p://») e do separador («https:/<TAB>/») some antes do julgamento
+  if _scene3d_reject muttab1 index3d.html "${h3d}" "  <script src=\"htt"$'\t'"p://evil.example/x.js\"></script>
+</head>" "external URL 'http://evil.example/x.js'" \
+    && _scene3d_reject muttab2 index3d.html "${h3d}" "  <script src=\"https:/"$'\t'"/evil.example/x.js\"></script>
+</head>" "external URL 'https://evil.example/x.js'"; then
+    record_pass "scene: (p21) mutantes com tab no esquema e no separador reprovam: os brancos somem antes do julgamento"
+  else record_fail "scene: (p21)" "${_scene3d_why}"; fi
+  # (p22) MUTANTES: JS relativo ao protocolo sem exigir nada depois das barras («///», «\\\\», «/\\», «//%65»)
+  if _scene3d_reject mutpr1 scene.js "${sock_anchor}" "fetch('///evil.example/x');
+  ${sock_anchor}" "external-url scene.js: protocol-relative" \
+    && _scene3d_reject mutpr2 scene.js "${sock_anchor}" "fetch('\\\\\\\\evil.example/x');
+  ${sock_anchor}" "external-url scene.js: protocol-relative" \
+    && _scene3d_reject mutpr3 scene.js "${sock_anchor}" "fetch('/\\\\evil.example/x');
+  ${sock_anchor}" "external-url scene.js: protocol-relative" \
+    && _scene3d_reject mutpr4 scene.js "${sock_anchor}" "fetch('//%65vil.example/x');
+  ${sock_anchor}" "external-url scene.js: protocol-relative"; then
+    record_pass "scene: (p22) mutantes com fetch('///host'), fetch('\\\\\\\\host'), fetch('/\\\\host') e fetch('//%65host') reprovam"
+  else record_fail "scene: (p22)" "${_scene3d_why}"; fi
+  # (p23) MUTANTES: entidade HTML no esquema e nas barras («http&#58;//», «&#47;&#47;») é decodificada antes de julgar
+  if _scene3d_reject mutent1 index3d.html "${h3d}" '  <script src="http&#58;//evil.example/x.js"></script>
+</head>' "external URL 'http://evil.example/x.js'" \
+    && _scene3d_reject mutent2 index3d.html "${h3d}" '  <script src="&#47;&#47;evil.example/x.js"></script>
+</head>' "external URL '//evil.example/x.js'"; then
+    record_pass "scene: (p23) mutantes com entidade HTML no esquema e nas barras reprovam: o valor é decodificado antes"
+  else record_fail "scene: (p23)" "${_scene3d_why}"; fi
+  # (p24) MUTANTES: background=, ping= (também no 2º item da lista), fetch('//host') num <script> inline e image-set("//host")
+  if _scene3d_reject mutbg1 index3d.html "${h3d}" '  <table background="//evil.example/b.png"></table>
+</head>' "external URL '//evil.example/b.png'" \
+    && _scene3d_reject mutping1 index3d.html "${h3d}" '  <a ping="//evil.example/p" href="/">x</a>
+</head>' "external URL '//evil.example/p'" \
+    && _scene3d_reject mutping2 index3d.html "${h3d}" '  <a ping="/a //evil.example/p" href="/">x</a>
+</head>' "external URL '//evil.example/p'" \
+    && _scene3d_reject mutinl1 index3d.html "${h3d}" "  <script>fetch('//evil.example/x');</script>
+</head>" "external-url index3d.html: protocol-relative" \
+    && _scene3d_reject mutis1 scene.css "${css_root}" '.x { background-image: image-set("//evil.example/i.png" 1x); }
+:root {' "external URL '//evil.example/i.png'"; then
+    record_pass "scene: (p24) mutantes com background, ping (1º e 2º item), JS inline no HTML e image-set(\"//host\") reprovam"
+  else record_fail "scene: (p24)" "${_scene3d_why}"; fi
+  # (p25) MUTANTE: o namespace do SVG só vale em createElementNS ou numa constante *NS; num src ele é URL externa
+  #       (o controle é o (p): o scene.js real usa o namespace numa constante NS e passa)
+  if _scene3d_reject mutns1 index3d.html "${h3d}" '  <img alt="" src="http://www.w3.org/2000/svg">
+</head>' "external URL 'http://www.w3.org/2000/svg'"; then
+    record_pass "scene: (p25) mutante com o namespace do SVG num src reprova: a exceção vale só no contexto do namespace"
+  else record_fail "scene: (p25)" "${_scene3d_why}"; fi
+  # (p26) MUTANTES (2ª leitura do pre-pr): o branco e o caractere de controle iniciais (U+0000..U+0020) caem em
+  #       qualquer contexto, não só depois de «=» ou «(»; e o valor SEM aspas («src=https:host», «url(https:host)»,
+  #       entidade sem aspas) também é lido inteiro
+  if _scene3d_reject mutlead1 scene.js "${sock_anchor}" "const cfg = { u: \" //evil.example/x\" }; fetch(cfg.u);
+  ${sock_anchor}" "external URL '//evil.example/x'" \
+    && _scene3d_reject mutlead2 index3d.html "${h3d}" "  <script src=\""$'\x01'"//evil.example/x.js\"></script>
+</head>" "external URL '//evil.example/x.js'" \
+    && _scene3d_reject mutuq1 scene.css "${css_root}" '.x { background: url(https:evil.example/i.png); }
+:root {' "external URL 'https:evil.example/i.png'" \
+    && _scene3d_reject mutuq2 index3d.html "${h3d}" '  <img alt="" src=https:evil.example/x.png>
+</head>' "external URL 'https:evil.example/x.png'" \
+    && _scene3d_reject mutuq3 index3d.html "${h3d}" '  <img alt="" src=&#47;&#47;evil.example/x.png>
+</head>' "external URL '//evil.example/x.png'"; then
+    record_pass "scene: (p26) mutantes com branco ou controle inicial e com valor sem aspas (src=, url(), entidade) reprovam"
+  else record_fail "scene: (p26)" "${_scene3d_why}"; fi
+  # (p27) MUTANTES: valor entre aspas longo (2100 caracteres) é lido até a aspa que fecha, sem teto; e o namespace só
+  #       vale numa declaração const/let/var *NS, não numa atribuição encadeada (img.src = fooNS = "…")
+  local long_tail; long_tail="$(printf 'a%.0s' $(seq 1 2100))"
+  if _scene3d_reject mutlong index3d.html "${h3d}" "  <img alt=\"\" src=\"https:evil.example/${long_tail}\">
+</head>" "external URL 'https:evil.example/aaaa" \
+    && _scene3d_reject mutns2 scene.js "${sock_anchor}" "img.src = fooNS = \"http://www.w3.org/2000/svg\";
+  ${sock_anchor}" "external URL 'http://www.w3.org/2000/svg'"; then
+    record_pass "scene: (p27) mutantes com valor longo e com o namespace numa atribuição encadeada reprovam"
+  else record_fail "scene: (p27)" "${_scene3d_why}"; fi
+  # (p28) MUTANTES (planejador de testes do pre-pr): esquema que não é http/ws (ftp:// no src e num template de JS),
+  #       CR e LF dentro do esquema, item ftp:// no srcset depois de vírgula sem espaço, e background=/ping= sem aspas
+  if _scene3d_reject mutsch1 index3d.html "${h3d}" '  <img alt="" src="ftp://evil.example/x.png">
+</head>' "external URL 'ftp://evil.example/x.png'" \
+    && _scene3d_reject mutsch2 scene.js "${sock_anchor}" "fetch(\`ftp://evil.example/x\`);
+  ${sock_anchor}" "external URL 'ftp://evil.example/x'" \
+    && _scene3d_reject mutcr1 index3d.html "${h3d}" "  <script src=\"htt"$'\r'"p://evil.example/x.js\"></script>
+</head>" "external URL 'http://evil.example/x.js'" \
+    && _scene3d_reject mutlf1 index3d.html "${h3d}" "  <script src=\"http:"$'\n'"//evil.example/x.js\"></script>
+</head>" "external URL 'http://evil.example/x.js'" \
+    && _scene3d_reject mutss3 index3d.html "${h3d}" '  <img alt="" srcset="/a.png 1x,ftp://evil.example/b 2x">
+</head>' "external URL 'ftp://evil.example/b'" \
+    && _scene3d_reject mutuq4 index3d.html "${h3d}" '  <table background=//evil.example/b.png></table>
+</head>' "external URL '//evil.example/b.png'" \
+    && _scene3d_reject mutuq5 index3d.html "${h3d}" '  <a ping=//evil.example/p href="/">x</a>
+</head>' "external URL '//evil.example/p'"; then
+    record_pass "scene: (p28) mutantes com ftp:// (src e JS), CR e LF no esquema, srcset «,ftp://» e background/ping sem aspas reprovam"
+  else record_fail "scene: (p28)" "${_scene3d_why}"; fi
+  # (p29) a guarda não reprova o legítimo: LOCALHOST maiúsculo com porta, [::1] com porta e o namespace inline em
+  #       createElementNS (no JS e num <script> do HTML) passam (rc 0); o MUTANTE com sufixo no namespace reprova
+  _scene3d_viewer_copy okv2
+  if _scene3d_mutate "${sc}/viewer/scene.js" "${sb}/okv2/scene.js" "${sock_anchor}" "const okA = 'http://LOCALHOST:8080/x', okB = 'http://[::1]:8080/x';
+  const okC = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  ${sock_anchor}" \
+    && _scene3d_mutate "${sc}/viewer/index3d.html" "${sb}/okv2/index3d.html" "${h3d}" "  <script>document.createElementNS('http://www.w3.org/2000/svg', 'g');</script>
+</head>"; then
+    _scene3d_vc "${sb}/okv2"; local rc_ok2="${rc}" out_ok2="${out}"
+    if [ "${rc_ok2}" = "0" ] && _scene3d_reject mutns3 scene.js "const NS = 'http://www.w3.org/2000/svg';" "const NS = 'http://www.w3.org/2000/svg#x';" "external URL 'http://www.w3.org/2000/svg#x'"; then
+      record_pass "scene: (p29) LOCALHOST:8080, [::1]:8080 e createElementNS com o namespace inline passam; o namespace com sufixo reprova"
+    else record_fail "scene: (p29)" "legítimo rc=${rc_ok2}: $(_emit "${out_ok2}" | head -c 300) ${_scene3d_why}"; fi
+  else record_fail "scene: (p29)" "mutação não aplicada: a âncora não casou 1 vez no scene.js ou no index3d.html"; fi
+  # (p30) MUTANTES (3ª passada isolada): o «]» do IPv6 que não fecha o host («[::1].evil.example») e o HTML aninhado
+  #       num srcdoc com entidades reprovam. MUTANTES DA GUARDA: o host_of que corta no primeiro «]» e a guarda sem a
+  #       varredura do srcdoc deixam cada ataque passar (rc 0): os casos mordem a cura, não outra regra.
+  local p30_ok=1 p30_why=""
+  if ! _scene3d_reject mutv6 index3d.html "${h3d}" '  <img alt="" src="http://[::1].evil.example/x.png">
+</head>' "external URL 'http://[::1].evil.example/x.png'"; then p30_ok=0; p30_why="${_scene3d_why}"; fi
+  if ! _scene3d_reject mutsrcdoc index3d.html "${h3d}" '  <iframe srcdoc="&lt;img src=&quot;https:evil.example/x.png&quot;&gt;"></iframe>
+</head>' "external URL 'https:evil.example/x.png'"; then p30_ok=0; p30_why="${p30_why} ${_scene3d_why}"; fi
+  local vc_real="${vc}" g1="" g2=""
+  if _scene3d_mutate "${vc_real}" "${sb}/vc-mut-v6.py" '        literal, close, after = host.partition("]")
+        if not close or (after and not after.startswith(":")):
+            return None' '        literal, close, after = host.partition("]")
+        if not close:
+            return None'; then vc="${sb}/vc-mut-v6.py"; _scene3d_vc "${sb}/mutv6"; g1="${rc}"
+  else g1="mutação não aplicada (host_of)"; fi
+  if _scene3d_mutate "${vc_real}" "${sb}/vc-mut-srcdoc.py" '    if is_html:
+        for m in SRCDOC_RE.finditer(text):' '    if False:
+        for m in SRCDOC_RE.finditer(text):'; then vc="${sb}/vc-mut-srcdoc.py"; _scene3d_vc "${sb}/mutsrcdoc"; g2="${rc}"
+  else g2="mutação não aplicada (srcdoc)"; fi
+  vc="${vc_real}"
+  if [ "${p30_ok}" = "1" ] && [ "${g1}" = "0" ] && [ "${g2}" = "0" ]; then
+    record_pass "scene: (p30) «[::1].evil.example» e o HTML aninhado no srcdoc reprovam; a guarda sem cada cura os deixa passar (rc 0)"
+  else record_fail "scene: (p30)" "casos=${p30_ok} ${p30_why} · guarda sem o fecho do «]»: rc=${g1} · guarda sem o srcdoc: rc=${g2}"; fi
+  # (p31) srcdoc em DOIS níveis (o de fora em maiúsculas, o de dentro entre aspas simples, cada um com entidades)
+  #       reprova; MUTANTES DA GUARDA: sem o re.I, com o regex só de aspas duplas e com o nível de dentro lido sem
+  #       html.unescape (is_html=False), ele passa (rc 0). E 12 níveis de srcdoc benigno reprovam pelo teto (sem o
+  #       teto, rc 0), em vez do RecursionError que 1100 níveis davam.
+  local p31_ok=1 p31_why="" g3="" g4="" g5="" g6="" deep
+  if ! _scene3d_reject mutsrcdoc2 index3d.html "${h3d}" '  <iframe SRCDOC="&lt;iframe srcdoc=&#x27;&amp;lt;img src=&amp;quot;https:evil.example/y.png&amp;quot;&amp;gt;&#x27;&gt;&lt;/iframe&gt;"></iframe>
+</head>' "external URL 'https:evil.example/y.png'"; then p31_ok=0; p31_why="${_scene3d_why}"; fi
+  deep="$(python3 -I -c 'import html
+t = "<b>ok</b>"
+for _ in range(12):
+    t = "<iframe srcdoc=\"" + html.escape(t) + "\"></iframe>"
+print(t)')"
+  if ! _scene3d_reject mutsrcdeep index3d.html "${h3d}" "  ${deep}
+</head>" "srcdoc nested deeper than 8 levels"; then p31_ok=0; p31_why="${p31_why} ${_scene3d_why}"; fi
+  _p31_gm() {  # $1 nome · $2 âncora · $3 substituto · $4 viewer · imprime o rc da guarda mutada, ou o motivo
+    if _scene3d_mutate "${vc_real}" "${sb}/vc-mut-$1.py" "$2" "$3"; then vc="${sb}/vc-mut-$1.py"; _scene3d_vc "${sb}/$4"; vc="${vc_real}"; printf '%s' "${rc}"
+    else printf 'mutação não aplicada (%s)' "$1"; fi
+  }
+  g3="$(_p31_gm noi '|([^\s"'"'"'`>]+))""", re.I)' '|([^\s"'"'"'`>]+))""")' mutsrcdoc2)"
+  g4="$(_p31_gm dq '(?:"([^"]*)"|'"'"'([^'"'"']*)'"'"'|' '(?:"([^"]*)"|(?!)()|' mutsrcdoc2)"
+  g5="$(_p31_gm raw 'scan_external(f"{name} (srcdoc)", inner, True, defects, depth + 1)' 'scan_external(f"{name} (srcdoc)", m.group(0), False, defects, depth + 1)' mutsrcdoc2)"
+  g6="$(_p31_gm cap 'SRCDOC_MAX_DEPTH = 8 ' 'SRCDOC_MAX_DEPTH = 800 ' mutsrcdeep)"
+  if [ "${p31_ok}" = "1" ] && [ "${g3}" = "0" ] && [ "${g4}" = "0" ] && [ "${g5}" = "0" ] && [ "${g6}" = "0" ]; then
+    record_pass "scene: (p31) srcdoc em dois níveis (SRCDOC maiúsculo, aspas simples dentro) e 12 níveis reprovam; sem o re.I, sem as aspas simples, sem o unescape de dentro e sem o teto, cada um passa (rc 0)"
+  else record_fail "scene: (p31)" "casos=${p31_ok} ${p31_why} · sem re.I: rc=${g3} · só aspas duplas: rc=${g4} · sem unescape: rc=${g5} · sem teto: rc=${g6}"; fi
+  # (r8) LIMITE declarado e medido: o stripper não tokeniza literal de regex nem ${} aninhado, e âncora dentro de string
+  #      conta. A docstring diz isso, e a âncora escondida atrás de «/"/» ainda passa (rc 0). Se a guarda passar a pegar,
+  #      este caso reprova para a docstring e a KB serem atualizadas junto.
+  _scene3d_viewer_copy limr8
+  if _scene3d_mutate "${sc}/viewer/scene3d.js" "${sb}/limr8/scene3d.js" "{ fallback2D('shader'); return; }" "{ return; } const q = /\"/; // { fallback2D('shader'); return; } \""; then
+    _scene3d_vc "${sb}/limr8"
+    if [ "${rc}" = "0" ] && grep -qF 'não tokeniza literal de regex nem `${}` aninhado' "${vc}"; then
+      record_pass "scene: (r8) LIMITE medido e declarado: a âncora escondida atrás de um literal de regex com aspa ainda conta (rc 0)"
+    else record_fail "scene: (r8)" "rc=${rc} (esperado 0, o limite) ou a docstring não declara o limite: $(_emit "${out}" | head -c 300)"; fi
+  else record_fail "scene: (r8)" "mutação não aplicada: a queda do shader não casou 1 vez no scene3d.js"; fi
+  # (u) a barreira real: o scene_server manda EXATAMENTE o CSP esperado, um cabeçalho só, em toda resposta (/, /3d, os
+  #     estáticos, a API, o 404, o 403, o 405 e o HEAD). (u2) MUTANTES: sem connect-src, e connect-src * no lugar de
+  #     'self', o caso (u) reprova. O CSP esperado fica escrito aqui, não lido do servidor.
+  _scene3d_csp() {  # $1 = url base · imprime «ok» ou a primeira divergência
+    python3 -I - "$1" <<'PY'
+import http.client, sys, urllib.parse
+base = urllib.parse.urlsplit(sys.argv[1])
+want = {"default-src": "'self'", "img-src": "'self' data:", "style-src": "'self'", "script-src": "'self'",
+        "connect-src": "'self'", "frame-ancestors": "'none'"}
+reqs = [("GET", p, None) for p in ("/", "/index.html", "/3d", "/scene.js", "/scene3d.js", "/scene.css", "/api/scene", "/api/state", "/nope")]
+reqs += [("HEAD", "/3d", None), ("POST", "/3d", None), ("GET", "/3d", "evil.example:%d" % base.port)]
+for method, path, host in reqs:
+    c = http.client.HTTPConnection(base.hostname, base.port, timeout=5)
+    c.putrequest(method, path, skip_host=True)
+    c.putheader("Host", host or base.netloc)
+    c.putheader("Content-Length", "0")
+    c.endheaders()
+    r = c.getresponse(); r.read()
+    got = r.headers.get_all("Content-Security-Policy") or []
+    if len(got) != 1:
+        print(f"{method} {path}: {len(got)} CSP headers"); sys.exit(0)
+    d, names = {}, []
+    for part in got[0].split(";"):
+        bits = part.split(None, 1)
+        if bits:
+            names.append(bits[0].lower())
+            d[bits[0].lower()] = " ".join(bits[1].split()) if len(bits) > 1 else ""
+    if d != want or len(names) != len(set(names)):   # repetida: o navegador aplica a 1ª, o dict guardaria a última
+        print(f"{method} {path} ({r.status}): CSP {got[0]!r}"); sys.exit(0)
+# socket cru: as respostas de erro da biblioteca (send_error), que saem antes do _send e da checagem de Host
+import socket
+host_line = f"Host: {base.netloc}\r\n"
+raw = [("malformed request line", b"GARBAGE\r\n\r\n", 400),
+       ("HTTP/3.0", f"GET / HTTP/3.0\r\n{host_line}\r\n".encode(), 505),
+       ("HTTP/x", f"GET / HTTP/x\r\n{host_line}\r\n".encode(), 400),
+       ("HTTP/0.9", b"GET /\r\n\r\n", 400),
+       ("URL of 70000", ("GET /" + "a" * 70000 + f" HTTP/1.1\r\n{host_line}\r\n").encode(), 414),
+       ("150 headers", (f"GET / HTTP/1.1\r\n{host_line}" + "".join(f"X-{i}: a\r\n" for i in range(150)) + "\r\n").encode(), 431),
+       ("HEAD HTTP/3.0", f"HEAD / HTTP/3.0\r\n{host_line}\r\n".encode(), 505),
+       ("HEAD tab HTTP/3.0", f"HEAD\t/\tHTTP/3.0\r\n{host_line}\r\n".encode(), 505),
+       ("HEAD leading blank HTTP/3.0", f" HEAD / HTTP/3.0\r\n{host_line}\r\n".encode(), 505),
+       ("HEAD 150 headers", (f"HEAD / HTTP/1.1\r\n{host_line}" + "".join(f"X-{i}: a\r\n" for i in range(150)) + "\r\n").encode(), 431)]
+for name, req, code in raw:
+    s = socket.create_connection((base.hostname, base.port), timeout=5)
+    s.sendall(req); data = b""
+    while True:
+        chunk = s.recv(65536)
+        if not chunk:
+            break
+        data += chunk
+    s.close()
+    head_raw, _, body = data.partition(b"\r\n\r\n")
+    head = head_raw.decode("latin-1").split("\r\n")
+    status = head[0].split(" ")[1] if len(head[0].split(" ")) > 1 else head[0][:40]
+    csp = [l.split(":", 1)[1].strip() for l in head[1:] if l.lower().startswith("content-security-policy:")]
+    hd = {l.split(":", 1)[0].lower(): l.split(":", 1)[1].strip() for l in head[1:] if ":" in l}
+    d = {}
+    for part in (csp[0] if csp else "").split(";"):
+        bits = part.split(None, 1)
+        if bits:
+            d[bits[0].lower()] = " ".join(bits[1].split()) if len(bits) > 1 else ""
+    if status != str(code) or len(csp) != 1 or d != want or hd.get("x-content-type-options") != "nosniff" or hd.get("cache-control") != "no-store" \
+            or hd.get("connection", "").lower() != "close" or (name.startswith("HEAD") and body):
+        print(f"RAW {name} ({status}): {len(csp)} CSP headers, nosniff={hd.get('x-content-type-options')}, cache={hd.get('cache-control')}, connection={hd.get('connection')}, body={len(body)}"); sys.exit(0)
+print("ok")
+PY
+  }
+  if true; then   # o cheque usa http.client, não curl: roda sempre
+    local csp_real csp_m1 csp_m2 csp_m3 csp_m4 csp_ok=1
+    _sc_srv_up "${sc}/scene_server.py"; u="$(cat "${sb}/url")"; csp_real="$([ -n "${u}" ] && _scene3d_csp "${u}")"; _sc_srv_down
+    if [ "${csp_real}" = "ok" ]; then record_pass "scene: (u) o scene_server manda exatamente o CSP esperado, um cabeçalho só, em toda rota, /3d inclusa, no 403, 404, 405 e HEAD, e nos erros da biblioteca por socket cru (400, 505, HTTP/0.9, 414, 431, e HEAD 505 (também com tab e com branco inicial) e 431 sem corpo), todos com Connection: close"
+    else record_fail "scene: (u)" "CSP divergente: «${csp_real}»"; fi
+    rm -rf "${sb}/mutcsp"; mkdir -p "${sb}/mutcsp"; cp -r "${sc}/viewer" "${sc}/schema" "${sc}/demo" "${sc}/scene_lint.py" "${sc}/adapter_baton_pulse.py" "${sb}/mutcsp/"
+    # o mutante «sem connect-src» saiu: o default-src 'self' cobre a conexão e ele não mudava a semântica; o que
+    # afrouxa a barreira é o default-src *
+    if _scene3d_mutate "${sc}/scene_server.py" "${sb}/mutcsp/scene_server.py" "CSP = \"default-src 'self';" "CSP = \"default-src *;"; then
+      _sc_srv_up "${sb}/mutcsp/scene_server.py"; u="$(cat "${sb}/url")"; csp_m1="$([ -n "${u}" ] && _scene3d_csp "${u}")"; _sc_srv_down
+    else csp_ok=0; record_fail "scene: (u2)" "mutação não aplicada: «default-src 'self'» não casou 1 vez no scene_server.py"; fi
+    if _scene3d_mutate "${sc}/scene_server.py" "${sb}/mutcsp/scene_server.py" "connect-src 'self'" "connect-src *"; then
+      _sc_srv_up "${sb}/mutcsp/scene_server.py"; u="$(cat "${sb}/url")"; csp_m2="$([ -n "${u}" ] && _scene3d_csp "${u}")"; _sc_srv_down
+    else csp_ok=0; record_fail "scene: (u2)" "mutação não aplicada: «connect-src 'self'» não casou 1 vez no scene_server.py"; fi
+    if _scene3d_mutate "${sc}/scene_server.py" "${sb}/mutcsp/scene_server.py" "CSP = \"default-src 'self';" "CSP = \"connect-src *; default-src 'self';"; then
+      _sc_srv_up "${sb}/mutcsp/scene_server.py"; u="$(cat "${sb}/url")"; csp_m3="$([ -n "${u}" ] && _scene3d_csp "${u}")"; _sc_srv_down
+    else csp_ok=0; record_fail "scene: (u2)" "mutação não aplicada: o começo do CSP não casou 1 vez no scene_server.py"; fi
+    if [ "${csp_ok}" = "1" ]; then
+      if [[ "${csp_m1}" == "GET /"* ]] && [[ "${csp_m2}" == "GET /"* ]] && [[ "${csp_m3}" == "GET /"* ]]; then
+        record_pass "scene: (u2) mutantes do CSP (default-src *; connect-src *; connect-src * repetido antes do 'self') reprovam no cheque (u)"
+      else record_fail "scene: (u2) mutante" "default-src *=«${csp_m1}» connect-src *=«${csp_m2}» repetido=«${csp_m3}»"; fi
+    fi
+    # (u3) MUTANTE: sem a sobrescrita do send_error, as respostas de erro da biblioteca (linha malformada, versão
+    #      inválida, URL longa) saem em text/html sem CSP; o trecho de socket cru do cheque (u) reprova
+    if _scene3d_mutate "${sc}/scene_server.py" "${sb}/mutcsp/scene_server.py" "        def send_error(self, code, message=None, explain=None):" "        def _send_error_off(self, code, message=None, explain=None):"; then
+      _sc_srv_up "${sb}/mutcsp/scene_server.py"; u="$(cat "${sb}/url")"; csp_m4="$([ -n "${u}" ] && _scene3d_csp "${u}")"; _sc_srv_down
+      if [[ "${csp_m4}" == "RAW "* ]]; then record_pass "scene: (u3) sem a sobrescrita do send_error as respostas de erro saem sem CSP e o cheque (u) reprova («${csp_m4}»)"
+      else record_fail "scene: (u3) mutante" "sobreviveu: «${csp_m4}»"; fi
+    else record_fail "scene: (u3)" "mutação não aplicada: a definição do send_error não casou 1 vez no scene_server.py"; fi
+    # (u4) MUTANTE: o método lido só do self.command (None numa 505, que sai antes do parse do método) faz o HEAD de
+    #      erro levar corpo; o caso cru «HEAD HTTP/3.0» do cheque (u) reprova (achado pelo próprio caso, no pre-pr)
+    local csp_m5
+    if _scene3d_mutate "${sc}/scene_server.py" "${sb}/mutcsp/scene_server.py" 'method = self.command or (words[0] if words else "")' 'method = self.command'; then
+      _sc_srv_up "${sb}/mutcsp/scene_server.py"; u="$(cat "${sb}/url")"; csp_m5="$([ -n "${u}" ] && _scene3d_csp "${u}")"; _sc_srv_down
+      if [[ "${csp_m5}" == "RAW HEAD HTTP/3.0"* ]]; then record_pass "scene: (u4) com o método só do self.command o HEAD da 505 leva corpo e o cheque (u) reprova («${csp_m5}»)"
+      else record_fail "scene: (u4) mutante" "sobreviveu: «${csp_m5}»"; fi
+    else record_fail "scene: (u4)" "mutação não aplicada: a leitura do método não casou 1 vez no scene_server.py"; fi
+    # (u5) MUTANTE (4ª passada isolada): o método partido só no espaço (split(" ", 1)) não acha o HEAD numa linha com
+    #      tab ou com branco inicial, que a biblioteca aceita (ela usa split()); o HEAD da 505 leva corpo e o cheque (u) reprova
+    local csp_m6
+    if _scene3d_mutate "${sc}/scene_server.py" "${sb}/mutcsp/scene_server.py" '(getattr(self, "requestline", "") or "").split(None, 1)' '(getattr(self, "requestline", "") or "").split(" ", 1)'; then
+      _sc_srv_up "${sb}/mutcsp/scene_server.py"; u="$(cat "${sb}/url")"; csp_m6="$([ -n "${u}" ] && _scene3d_csp "${u}")"; _sc_srv_down
+      if [[ "${csp_m6}" == "RAW HEAD tab HTTP/3.0"* ]]; then record_pass "scene: (u5) com o método partido só no espaço o HEAD da 505 com tab leva corpo e o cheque (u) reprova («${csp_m6}»)"
+      else record_fail "scene: (u5) mutante" "sobreviveu: «${csp_m6}»"; fi
+    else record_fail "scene: (u5)" "mutação não aplicada: o split(None, 1) da linha de requisição não casou 1 vez no scene_server.py"; fi
+  fi
+  # (r2) o fallback MEDIDO num navegador headless sem WebGL (--disable-3d-apis): /3d termina no 2D com o aviso.
+  #      O MUTANTE (servidor servindo o scene3d.js sem a queda) não chega ao 2D. Sem navegador na máquina: skip declarado.
+  local br=""
+  _scene3d_browser() {
+    local c
+    if [ -n "${ONION_SCENE_BROWSER:-}" ] && [ -x "${ONION_SCENE_BROWSER}" ]; then printf '%s' "${ONION_SCENE_BROWSER}"; return; fi
+    for c in "${HOME}"/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-*/chrome-headless-shell; do [ -x "${c}" ] && { printf '%s' "${c}"; return; }; done
+    for c in chromium chromium-browser google-chrome google-chrome-stable; do command -v "${c}" >/dev/null 2>&1 && { command -v "${c}"; return; }; done
+    return 0  # nenhum navegador: saída vazia e rc 0 (o rc 1 do último teste abortava a suíte sob set -e; medido sem navegador)
+  }
+  _scene3d_dom() {  # $1 = url · imprime o DOM depois da navegação, num perfil descartável
+    local prof; prof="$(TMPDIR=/tmp mktemp -d)"
+    timeout 60 "${br}" --headless --no-sandbox --disable-3d-apis --user-data-dir="${prof}" --virtual-time-budget=5000 --dump-dom "$1" 2>/dev/null || true
+    rm -rf "${prof}"
+  }
+  br="$(_scene3d_browser)"
+  if [ -z "${br}" ] || ! command -v curl >/dev/null 2>&1; then record_skip "scene: (r2) sem navegador headless (ou curl) nesta máquina: o fallback sem WebGL não foi medido no navegador, só pela guarda estática (r)"
+  else
+    local dom_real dom_mut
+    _sc_srv_up "${sc}/scene_server.py"; u="$(cat "${sb}/url")"
+    dom_real="$(_scene3d_dom "${u}/3d")"; _sc_srv_down
+    rm -rf "${sb}/mut3d"; mkdir -p "${sb}/mut3d"; cp -r "${sc}/viewer" "${sc}/schema" "${sc}/demo" "${sc}/scene_lint.py" "${sc}/adapter_baton_pulse.py" "${sc}/scene_server.py" "${sb}/mut3d/"
+    if _scene3d_mutate "${sc}/viewer/scene3d.js" "${sb}/mut3d/viewer/scene3d.js" "${fb_anchor}" "if (!gl) { return; }"; then
+      _sc_srv_up "${sb}/mut3d/scene_server.py"; u="$(cat "${sb}/url")"
+      dom_mut="$(_scene3d_dom "${u}/3d")"; _sc_srv_down
+      if [ -z "${dom_real}" ]; then record_skip "scene: (r2) o navegador (${br##*/}) não devolveu DOM: o fallback não foi medido no navegador"
+      elif grep -q 'id="mode-note"' <<< "${dom_real}" && grep -q 'id="floor"' <<< "${dom_real}" && grep -q 'id="gl"' <<< "${dom_mut}" && ! grep -q 'id="mode-note"' <<< "${dom_mut}"; then
+        record_pass "scene: (r2) sem WebGL o /3d cai no 2D com o aviso (navegador ${br##*/}); o mutante sem a queda não chega lá"
+      else record_fail "scene: (r2)" "real com aviso=$(grep -c 'id="mode-note"' <<< "${dom_real}") mutante com aviso=$(grep -c 'id="mode-note"' <<< "${dom_mut}")"; fi
+    else record_fail "scene: (r2)" "mutação não aplicada: a âncora do fallback não casou 1 vez no scene3d.js"; fi
+  fi
+  # (s) o servidor escuta SÓ em 127.0.0.1, medido no socket (/proc/net/tcp: 0100007F); o MUTANTE escuta em 127.0.0.2
+  #     (0200007F) e o caso o vê. O mutante fica no loopback de propósito: um mutante em 0.0.0.0 que sobrevive a uma
+  #     suíte interrompida expõe a máquina (medido: três órfãos assim na 1ª versão deste caso). Sem /proc/net/tcp: skip.
+  _scene3d_listen_addr() {  # $1 = porta · imprime o endereço local hex do socket LISTEN nessa porta
+    python3 -I -c 'import sys
+port = "%04X" % int(sys.argv[1])
+for line in open("/proc/net/tcp").read().splitlines()[1:]:
+    f = line.split()
+    addr, p = f[1].split(":")
+    if p == port and f[3] == "0A":
+        print(addr); break' "$1" 2>/dev/null
+  }
+  if [ ! -r /proc/net/tcp ]; then record_skip "scene: (s) sem /proc/net/tcp: o bind não foi medido no socket"
+  else
+    local la lm
+    _sc_srv_up "${sc}/scene_server.py"; u="$(cat "${sb}/url")"; la=""; [ -n "${u}" ] && la="$(_scene3d_listen_addr "${u##*:}")"; _sc_srv_down
+    rm -rf "${sb}/mutbind"; mkdir -p "${sb}/mutbind"; cp -r "${sc}/viewer" "${sc}/schema" "${sc}/demo" "${sc}/scene_lint.py" "${sc}/adapter_baton_pulse.py" "${sb}/mutbind/"
+    if _scene3d_mutate "${sc}/scene_server.py" "${sb}/mutbind/scene_server.py" 'BIND = "127.0.0.1"' 'BIND = "127.0.0.2"'; then
+      # o mutante imprime o endereço que escuta (127.0.0.2), não o 127.0.0.1: lê a porta de qualquer host impresso
+      : > "${sb}/srv.log"; python3 -I "${sb}/mutbind/scene_server.py" --demo --port 0 > "${sb}/srv.log" 2>&1 &
+      echo $! > "${sb}/pid"; local w=0; while [ "${w}" -lt 40 ] && ! grep -q 'http://[0-9.]*:[0-9]' "${sb}/srv.log"; do sleep 0.25; w=$((w + 1)); done
+      u="$({ grep -o 'http://[0-9.]*:[0-9]*' "${sb}/srv.log" || true; } | head -1)"
+      lm=""; [ -n "${u}" ] && lm="$(_scene3d_listen_addr "${u##*:}")"; _sc_srv_down
+      if [ "${la}" = "0100007F" ] && [ -n "${lm}" ] && [ "${lm}" != "0100007F" ]; then record_pass "scene: (s) o socket escuta só em 127.0.0.1 (0100007F); o mutante com outro BIND escuta em ${lm} e o caso o vê"
+      else record_fail "scene: (s)" "real=«${la}» mutante=«${lm}»"; fi
+    else record_fail "scene: (s)" "mutação não aplicada: BIND = \"127.0.0.1\" não casou 1 vez no scene_server.py"; fi
+  fi
+  rm -rf "${sb}"
+}
+_family run_scene_selftests
 
 # ═══ ONION-BENCH: INÍCIO DO SUMÁRIO — daqui ao fim é MOTOR outra vez (agregação e veredito) ═══
 

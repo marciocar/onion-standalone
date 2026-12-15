@@ -85,6 +85,15 @@ do harness, e fechar barraria todo Bash de toda sessão. Grafo:
 > `bash .claude/validation/judge-verdict-check.sh <vereditos.json>` (rc 1 = reprovação recusada e
 > contada), e a superação achada vira nó.
 
+### 8. Busca sobre transcritos leva teto, e o teto mata o grupo
+Medido em 2026-12-14 (SAC-1246): um ugrep órfão varreu ~2 GB de `~/.claude*/projects` por mais de 20 min, e a carga da VPS
+compartilhada chegou a 36. O `pretooluse-transcript-search-guard.sh` veta (Bash e Grep) a busca em massa sobre a pasta de
+transcritos sem `timeout`. A pasta acima dela também é vetada (`~/.claude`, a HOME), porque a recursão atravessa os
+mesmos arquivos. Passam o transcrito único, a auto memory (`projects/<proj>/memory/`) e a busca com teto. No script, o teto é `timeout -k`, que já
+sinaliza o próprio grupo de processos. Medido: `setsid` DENTRO do `timeout` tira o neto do grupo, e ele sobrevive ao
+estouro. A tarefa de fundo do Claude Code deixar o filho vivo é limite do harness. Grafo:
+`docs/evolution/research/guard-transcript-search-2026-12/transcript-search-2026-12.kg.yaml`.
+
 ## A camada nativa: o `permissions.deny` portátil
 
 Desde 2026-11-08 o `.claude/settings.json` carrega uma lista pequena de atos irreversíveis e de leitura de
@@ -142,7 +151,7 @@ segredos. Ela é a 1ª camada e o hook é a 2ª: nenhuma substitui a outra, e ne
   `-fqdx`, `-qdfx`, `-fdqx`, `-qfdX`). Lista de formas não fecha contra variação; o que fecha
   é o sistema operacional.
 - **Em adotante com sandbox ligado (medido em fixture com `bwrap` real):** `.ssh`, `.aws` e `.gnupg` somem para o processo;
-  `.netrc` e o `.credentials.json` do Claude dão *Permission denied*; `source .env` e `cat .env` andam. Nada do que viaja em
+  `.netrc` e o `.credentials.json` do Claude dão *Permission denied*; o source do `.env` e o `cat .env` andam. Nada do que viaja em
   `.claude/` lê os caminhos negados, fora o `hosts.yml`. Em ssh, espere falha no push (`ssh -i` avisa que a chave não é
   acessível); de ponta a ponta **não foi medido**. Assinatura gpg falhou no sandbox com e sem o deny, porque o processo não
   grava no home: o efeito isolado do deny sobre ela **não foi medido**.

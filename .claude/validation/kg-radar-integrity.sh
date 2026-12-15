@@ -55,7 +55,33 @@
 # o alvo desta regra é o ACERVO do repo, e o pre-commit roda depois do `git add`. Se o gap
 # doer, a cura é `find` + filtro de `.git/`, não um segundo gate.
 #
-# Uso : bash .claude/validation/kg-radar-integrity.sh [<repo_root>] [--format tsv]
+# ═══ A PONTA EXTERNA E O MODO --staged (2026-12-11, SAC-1094) ═══
+# Até aqui a chamada única ia SEM `--corpus`, e sem ele o leitor nem emite `integrity.dangling-external`:
+# renomear um nó citado por `external_edges` de OUTRO grafo passava verde (medido: rc 0 e 0 linhas; com
+# `--corpus`, o código MUST). Agora o modo completo (CI e lint) passa `--corpus <repo>` e o código está no
+# HARD_MUST. O custo medido no corpus de 299 grafos: ~17 s sem, ~20 s com.
+# O pre-commit (ONION_KG_INTEGRITY_STAGED=1, exportado ao lint pelo .githooks/pre-commit) chama `--staged`:
+#   1. `kg_gate.py --staged` (kg-ssot 4.70) com os --exclude do CI (fonte única: .claude/utils/kg/kg-gate-excludes.sh)
+#      é o FILTRO RÁPIDO: lê o ÍNDICE e confere o MUST dos grafos staged contra o corpus do índice e a ponta externa
+#      nos dependentes reversos (quem cita um staged), a aresta que CHEGA e que validar só os alterados não via.
+#      rc 0 = o commit está limpo nesse eixo. rc 1 NÃO reprova sozinho: o gate cobra o MUST INTEIRO do contrato e
+#      passaria por cima das isenções da casa (`on:` legado e valid_from inteiro são SOFT aqui, o modo proposta
+#      relaxa, o predicado de fixture isenta, e a dívida MUST herdada fora do HARD_MUST não reprova). Com rc 1, a
+#      régua da casa julga o CORPUS INTEIRO com `--corpus` e decide pelos códigos; nunca pela prosa do gate.
+#   2. a régua da casa (HARD_MUST, escalada do REFUTES, SOFT, modo proposta, radar de quem não parseia) roda só nos
+#      grafos staged, sem `--corpus` (a ponta externa já passou pelo filtro do passo 1).
+#   Sem o kg_gate.py, sem o modo (vendor anterior à 4.70) ou rc fora de 0/1, o modo completo roda inteiro, com um
+#   SOFT que diz por quê: nunca verde por ausência. LIMITES declarados: um REFUTES vindo de grafo staged sobre nó de
+#   grafo NÃO staged fica para o CI (modo completo); a régua da casa lê o DISCO, e o filtro lê o índice, então
+#   `git add -p` seguido de edição julga conteúdos diferentes nos dois passos; o endurecimento foi medido no corpus
+#   do core (0 pontas quebradas em 299 grafos), não nos adotantes, que o recebem no próximo update. O `--corpus` também faz
+#   o leitor contar o REFUTES que CHEGA por external_edges (de outro grafo sobre nó local), e a escalada da casa o torna
+#   HARD; no pre-commit, o grafo staged que declara esse REFUTES mantém o `--corpus`. Com rc 1 do filtro e grafo com o
+#   disco diferente do índice NUM GRAFO QUE PESA (staged, que cita um staged ou que um staged cita), sai HARD
+#   STAGED-DISCO-DIVERGE: no rc 1 o verde do disco não vale pelo índice. No rc 0 a divergência fica no limite do
+#   `git add -p` acima.
+#
+# Uso : bash .claude/validation/kg-radar-integrity.sh [<repo_root>] [--format tsv] [--staged]
 # TSV : sev<TAB>tag<TAB>path<TAB>msg   (mesmo contrato dos irmãos: 29, 42, 45, 49)
 # Exit: 0 = sem HARD · 1 = HARD presente · 2 = erro de uso
 set -uo pipefail
@@ -68,10 +94,12 @@ _KFP="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/kg-fixture-paths.sh"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 FMT=human
+STAGED=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --format) FMT="${2:-human}"; shift ;;
-    -*)       printf 'uso: %s [<repo_root>] [--format tsv]\n' "$0" >&2; exit 2 ;;
+    --staged) STAGED=1 ;;
+    -*)       printf 'uso: %s [<repo_root>] [--format tsv] [--staged]\n' "$0" >&2; exit 2 ;;
     *)        [ -d "$1" ] && REPO_ROOT="$(cd "$1" && pwd)" ;;
   esac
   shift
@@ -99,7 +127,7 @@ hard=0; total=0; proposta=0; fora=0
 # inteiro (medido em 2026-10-23: 187 grafos em ~9 s, contra ~75 s do laço de um radar por grafo) e o
 # veredito sai dos CÓDIGOS, nunca da prosa. Mapa medido, defeito a defeito, contra o radar:
 #   · DUPLICADAS (vêm do contrato, MUST): id repetido, chave repetida, aresta solta (from/to/trigger),
-#     ponta local de external_edges, nó órfão, edge_type, node_type, plane, layer, status, impact,
+#     ponta local de external_edges, ponta EXTERNA (com --corpus, desde 2026-12-11), nó órfão, edge_type, node_type, plane, layer, status, impact,
 #     confidence, alfabeto do id;
 #   · MAIS RÍGIDA NA CASA (catraca: nada afrouxa): REFUTES sobre alvo pendente é SHOULD no contrato
 #     (integrity.refutes-unreconciled) e HARD aqui — escalada;
@@ -114,12 +142,70 @@ hard=0; total=0; proposta=0; fora=0
 _KGT="$(kgssot_tools_dir "${REPO_ROOT}")" || _KGT="${REPO_ROOT}/vendor/kg-ssot/tools"
 VAL="${ONION_KG_INTEGRITY_VALIDATOR:-${_KGT}/kg_validate.py}"
 GRAPHS="$(git ls-files '*.kg.yaml' | bash "${_KFP}" --filter)"
+CORPUS_ARGS=(--corpus "${REPO_ROOT}")
+
+# ══ MODO --staged (pre-commit): kg_gate --staged para a ponta externa, a régua da casa só nos staged ══════════════
+if [ "${STAGED}" = 1 ]; then
+  _sfail=""; _sfull=""; _sdisk=""
+  _kge="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../utils/kg/kg-gate-excludes.sh"
+  if [ ! -f "${_KGT}/kg_gate.py" ]; then _sfail="kg_gate.py ausente em ${_KGT}"
+  elif [ ! -f "${_kge}" ]; then _sfail="lista de --exclude ausente (${_kge})"
+  elif ! command -v python3 >/dev/null 2>&1; then _sfail="python3 ausente"
+  else
+    # shellcheck source=/dev/null
+    . "${_kge}"
+    _sx=(); for _e in "${KG_GATE_EXCLUDES[@]}"; do _sx+=(--exclude "${_e}"); done
+    _sout="$(mktemp)"
+    _grc=0
+    python3 -I "${_KGT}/kg_gate.py" --staged "${_sx[@]}" >"${_sout}" 2>&1 || _grc=$?
+    case "${_grc}" in
+      0) : ;;
+      1) _sfull="o filtro kg_gate.py --staged acusou o índice (rc 1: ponta externa, MUST do contrato ou carimbo do vendor); a régua da casa julgou o corpus inteiro, com a ponta externa (detalhe do filtro: python3 -I ${_KGT#"${REPO_ROOT}"/}/kg_gate.py --staged ${_sx[*]})"
+         # O DISCO NÃO DESMENTE O ÍNDICE (passada adversarial do SAC-1094): a régua da casa lê o disco; se o filtro acusou
+         # o índice e há grafo com o disco diferente do índice, o verde dela seria do disco, não do que entra no commit.
+         # Só pesa o grafo que entra no veredito: um staged, um que cita (no índice) um staged, ou um que um staged
+         # cita. WIP alheio em outro grafo não trava o commit (2ª passada adversarial: falso vermelho medido).
+         _sdirty=""
+         # --no-renames: o rename conta o caminho antigo como removido (o dependente cita o antigo), como no kg_gate.
+         _sst="$(git diff --cached --name-only --no-renames -- '*.kg.yaml' 2>/dev/null)"
+         _sblob="$(for _p in ${_sst}; do git show ":${_p}" 2>/dev/null; done)"
+         for _f in $(git diff --name-only -- '*.kg.yaml' 2>/dev/null | bash "${_KFP}" --filter); do
+           if grep -qxF -- "${_f}" <<< "${_sst}" || grep -qF -- "${_f}" <<< "${_sblob}" \
+              || ( for _p in ${_sst}; do git grep --cached -q -F -e "${_p}" -- "${_f}" 2>/dev/null && exit 0; done; exit 1 ); then
+             _sdirty+="${_f} "
+           fi
+         done
+         [ -n "${_sdirty}" ] && _sdisk="o filtro kg_gate.py --staged acusou o índice (rc 1) e estes grafos têm o disco diferente do índice: ${_sdirty}— a régua da casa leria o disco, não o que entra no commit; faça o stage (git add) ou reverta o índice e commite de novo" ;;
+      *) _sfail="kg_gate.py --staged saiu rc ${_grc} (vendor anterior à 4.70 ou entrada quebrada): $(head -c 200 "${_sout}" | tr '\t\n' '  ')" ;;
+    esac
+    rm -f "${_sout}"
+  fi
+  if [ -n "${_sfull}" ]; then
+    emit SOFT STAGED-RECONFERIDO "." "${_sfull}"
+    [ -n "${_sdisk}" ] && { emit HARD STAGED-DISCO-DIVERGE "." "${_sdisk}"; hard=$(( hard + 1 )); }
+  elif [ -z "${_sfail}" ]; then
+    GRAPHS="$(git diff --cached --name-only --diff-filter=ACMR -- '*.kg.yaml' | bash "${_KFP}" --filter)"
+    # O REFUTES QUE CHEGA por external_edges (de outro grafo sobre nó local) só se conta com --corpus, e a casa o escala a
+    # HARD: um grafo staged que o declara mantém o --corpus (custo medido: ~6 s); os demais julgam sem ele (~0,3 s).
+    _keep_corpus=0
+    # Aproximação POR CIMA (2ª passada: o awk por bloco perdia a forma inline, a chave entre aspas e o espaço antes dos
+    # dois-pontos): qualquer REFUTES no blob staged mantém o --corpus. Custa os ~6 s só a quem tem REFUTES.
+    for _g in ${GRAPHS}; do
+      # git grep no índice, NUNCA `git show | grep -q`: sob pipefail o grep -q fecha o pipe cedo, o git show morre de
+      # SIGPIPE (141) e o pipeline vale «não casou» em blob grande (3ª passada: verde falso medido a 292 KB).
+      if git grep --cached -q -F -e 'REFUTES' -- "${_g}" 2>/dev/null; then _keep_corpus=1; break; fi
+    done
+    [ "${_keep_corpus}" = 1 ] || CORPUS_ARGS=()
+  else
+    emit SOFT STAGED-INDISPONIVEL "." "o modo --staged não pôde julgar (${_sfail}); a REGRA 52 (Todo .kg.yaml do repo passa no radar de INTEGRIDADE) rodou no corpus inteiro, com a ponta externa"
+  fi
+fi
 CONTRACT_TSV=""
 if [ -n "${GRAPHS}" ] && [ -f "${VAL}" ] && command -v python3 >/dev/null 2>&1; then
   _ct="$(mktemp -d)"; trap 'rm -rf "${_ct}"' EXIT
   _vrc=0
   # shellcheck disable=SC2086
-  python3 -I -B "${VAL}" --format json -- ${GRAPHS} >"${_ct}/v.json" 2>"${_ct}/v.err" || _vrc=$?
+  python3 -I -B "${VAL}" --format json "${CORPUS_ARGS[@]}" -- ${GRAPHS} >"${_ct}/v.json" 2>"${_ct}/v.err" || _vrc=$?
   if [ "${_vrc}" -eq 0 ] || [ "${_vrc}" -eq 1 ]; then
     _trc=0
     python3 -I -B - "${_ct}/v.json" "${_ct}/out.tsv" <<'PY' || _trc=$?
@@ -131,9 +217,10 @@ HARD_MUST = {
     "form.enum.edge.edge_type", "form.enum.top.external_edges.edge_type", "form.enum.node.node_type",
     "form.enum.node.plane", "form.enum.node.layer", "form.enum.node.status", "form.range.node.impact",
     "form.range.node.confidence", "form.pattern.node.id", "form.pattern.edge.from", "form.pattern.edge.to",
+    "integrity.dangling-external",
 }
 RELAXABLE = {"integrity.orphan-node", "integrity.dangling-from", "integrity.dangling-to",
-             "integrity.dangling-trigger", "integrity.dangling-external-local"}
+             "integrity.dangling-trigger", "integrity.dangling-external-local", "integrity.dangling-external"}
 ESCALATE = {"integrity.refutes-unreconciled"}
 SOFT_MAP = {"yaml.forbidden-key-on": "ON-LEGADO", "form.type.node.valid_from": "VALID-FROM-INTEIRO"}
 rep = json.load(open(src, encoding="utf-8"))

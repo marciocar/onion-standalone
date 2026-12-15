@@ -277,7 +277,7 @@ The last lines:
 
 ```text
 —
-latest: 1052/1052 (gates the rc)
+latest: 1087/1087 (gates the rc)
 optional: 10/24 (report only)
 ```
 
@@ -358,6 +358,37 @@ rc 0, with a request to lock in the gain. Run `--update` in the same PR so the d
 | `--area-policy-digest sha256:HEX\|@FILE` | Only with `--area-policy`. The digest the policy must have, as printed by `kg_policy.py digest FILE`, given as the value or as `@FILE`, a committed file that holds it on one line. A policy with another digest, a malformed value, and the option without `--area-policy` are broken input (rc 2); see *Pin the policy* below |
 | `--no-default-excludes` | Turns off the default excludes (and then the vendor fixtures enter the corpus) |
 | `--repo DIR` · `--baseline FILE` | Another repository, another baseline |
+
+### Check what the commit carries: `--staged` (4.70.0)
+
+`--staged` is the pre-commit mode. It reads the graphs from the **git index**, never from the disk, so it judges what
+the commit will carry, and it fails (rc 1) on three things:
+
+- a staged graph that fails the MUST, with every external end resolved against the corpus **of the index**;
+- a graph that is not staged but cites a staged one by `external_edges` (a reverse dependent) and is left with
+  `integrity.dangling-external`: renaming or deleting a node, or deleting or moving a graph, breaks the graphs that
+  point at it, and validating only the changed files never sees that. In a reverse dependent only that code is charged:
+  its older debt is not the commit's;
+- a node touched since `HEAD` that carries the debt of `--touched` (and of `--profile`, when given).
+
+It judges the whole index from the root of the git repository, wherever `--repo` points, because external ends are relative to the root (so `--exclude` globs match paths from the root too). When the index changes no graph, it stops before reading the corpus. Options it does not apply yet (`--sources`,
+`--private-repos`, the classification checks, `--rituals-overdue`) are broken input (rc 2), never ignored.
+
+```bash
+python3 -I vendor/kg-ssot/tools/kg_gate.py --staged
+```
+
+With the [pre-commit](https://pre-commit.com) framework, the mirror carries `.pre-commit-hooks.yaml` (it is not in the vendored kit); the hook runs on
+every commit (a deleted graph is not a staged file, and the hook still has to run), with no file names:
+
+```yaml
+- repo: https://github.com/marciocar/kg-ssot
+  rev: kg-ssot-v4.75.0
+  hooks:
+    - id: kg-gate-staged
+```
+
+The CI keeps the full gate: `--staged` judges the commit, the ratchet judges the corpus.
 
 ### A private repository cited without the marker: `--private-repos` (4.51.0)
 
@@ -1477,7 +1508,7 @@ alvo.kg.yaml  EV_A  evidence/confirmed/DEV imp=3  A evidência sintética que su
 | `--around ID` | The neighborhood: `<path>#<id>`, or an id that is unique in the corpus; `--depth`, `--edge-type` (repeatable), `--direction out\|in\|both` |
 | `--sort corpus\|impact\|attention` | Corpus order, declared impact, or attention (impact × confidence × status factor × (1 + degree), the radar's value) |
 | `--limit N` and `--cursor C` | The page (up to 1000) and the cursor for the next one, valid for the same query over the same corpus |
-| `--fields GLOB` | Node keys that come out in `extra`, as they are in the graph: `--fields 'x_*'` |
+| `--fields GLOB` | Node keys that come out in `extra`, as they are in the graph: `--fields 'x_*'`; in the human output, one indented `key: value` line per field under the node |
 | `--narrative` | Includes each node's narrative |
 | `--format json` | The stable `kg-ssot.query/1` format; `kg-ssot.query/2` with `--due`, which adds `due_on` and `days_late` (`spec/query.schema.json`) |
 
@@ -2101,6 +2132,66 @@ python3 -I -B vendor/kg-ssot/tools/kg_audit.py --root . --format csv --view evid
   or, with `--fail-on-gap`, when an item has a gap or something was skipped, and 2 on broken input, which includes a
   graph that fails the MUST. `xlsx` needs `--output`. Give the corpus with
   `--root`: an edge to another graph resolves by its path from the root.
+
+### A profile as a spreadsheet: `--view profile` (4.72.0)
+
+Some tables live better in the graph than in a spreadsheet, such as a price table. Each billed item is a node with an
+`x_` profile, and `--view profile --profile <key>` lays the profile out as a spreadsheet. The spreadsheet comes from
+the graph, so it never drifts from it. Any `x_` key works. For a price table, the contract has the canonical profile
+`x_price_item` since v4.35 ([chapter 4](04-contract.md#the-price-table-item-contract-v435-release-4730)): it judges only the price, as
+decimal text in quotes, and the ISO 4217 currency, and the other keys are yours:
+
+```yaml
+  - id: PRICE_QUERY
+    node_type: claim
+    plane: DEV
+    status: open
+    impact: 2
+    confidence: 0.9
+    label: "Query, per answered query."
+    x_price_item:
+      category: usage
+      unit_text: per_query
+      tiers: [{up_to: 1000, unit_amount: "0.10"}, {up_to: null, unit_amount: "0.05"}]
+      valid: {from: "2026-01-01", to: null}
+```
+
+```bash
+python3 -I -B vendor/kg-ssot/tools/kg_audit.py --root . --view profile --profile x_price_item --format csv --group-by category
+python3 -I -B vendor/kg-ssot/tools/kg_audit.py --root . --view profile --profile x_price_item --format xlsx --output prices.xlsx
+```
+
+With a second item (`PRICE_SEAT`, category `license`), the CSV is:
+
+```text
+Graph,Node,Label,Status,Type,category,unit_text,tiers,valid.from,valid.to
+prices.kg.yaml,PRICE_SEAT,"Seat, per user and month.",open,claim,license,per_seat_month,"{""unit_amount"": ""20"", ""up_to"": null}",2026-01-01,2026-12-31
+prices.kg.yaml,PRICE_QUERY,"Query, per answered query.",open,claim,usage,per_query,"{""unit_amount"": ""0.10"", ""up_to"": 1000}; {""unit_amount"": ""0.05"", ""up_to"": null}",2026-01-01,
+```
+
+- **One row per node** that has the profile as a map. A node without the key, or with the key as text or a list, stays
+  out.
+- **The columns.** Graph, Node, Label, Status and Type are fixed. Then comes one column per key of the profile, in the
+  order of first appearance. A nested map is flattened by dot (`valid.from`), and a list becomes text, with items
+  separated by `; `.
+- **The formats.** `xlsx` has one sheet per source graph and a comparison sheet last. The graph sheet takes the file
+  name without `.kg.yaml`, with the characters Excel refuses replaced, cut at 31 characters, and with a suffix when
+  two names clash. A leading or trailing apostrophe is dropped, and `History`, a name Excel reserves, gets a `_`. The
+  comparison sheet is ordered by `--group-by <field>` and named `By <field>`, or named `All` without it. Numbers sort
+  by value, text in natural order, and a node without the field comes last. Since 4.74.0, in `xlsx` a cell is numeric
+  when its value is text that matches the contract's decimal (`"340.00"`, `"-5"`), with the text's own decimal places
+  as the cell format (`0.00` for `"340.00"`, `0.000` for `"0.105"`), so the sheet sums. Anything else stays text: a
+  YAML number (`340.00` without quotes, already read as `340.0`), `"1,5"`, `"1e3"`, text with a leading zero in the integer part (`"007"`, `"00123"`, a code that would lose its zeros), a decimal with more than 15
+  significant digits (what Excel keeps) or more than 30 decimal places (what Excel's number format shows), and a list
+  such as `tiers`, which is one text cell. `csv` carries the comparison sheet, with a formula neutralized by an
+  apostrophe, as in the package. `json` has its own schema, `kg-ssot.audit-profile/1`
+  (`spec/audit-profile.schema.json`). `human` also works. The same graphs give the same bytes.
+- **It fails closed and refuses what makes no sense.** A graph that mentions the profile key and fails the MUST gives
+  rc 2, as in the package, even when the failure drops the node itself (a duplicated id). Two keys that fall in the
+  same column, such as a literal `"a.b"` next to a nested `a: {b: …}`, give rc 2 instead of losing one of them.
+  `--questionnaire`, `--column`, `--as-of` and `--fail-on-gap` give rc 2 with `--view profile`. So do `--profile` or
+  `--group-by` without `--view profile`, and a `--group-by` that is not a column of the profile. A graph that cannot be
+  read gives a partial sheet, rc 1, and an `UNREADABLE` line on stderr.
 
 ## `kg_trace.py`: the trace that does not resolve (4.25.0)
 

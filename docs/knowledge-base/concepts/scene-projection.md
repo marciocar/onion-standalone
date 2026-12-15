@@ -1,0 +1,167 @@
+# Projeção em cena: os rituais e os agentes de um adotante vistos como um lugar
+
+> **Versão**: 1.2.0 | **Última atualização**: 2026-12-14 | **Categoria**: Conceitos
+> Uma **cena** é a projeção, só leitura, de um estado que o Onion já mede (o pulso da batuta, por
+> exemplo) num lugar com salas, estações e atores. O contrato é o **scene.v1**: a cena declara as
+> fontes, os estados e o mapa de classe medida para estado. O visor só desenha o que o adaptador
+> resolveu. Nada é escrito em lugar nenhum.
+
+---
+
+## 📋 Metadata
+
+| Campo | Valor |
+|-------|-------|
+| **Versão** | 1.2.0 |
+| **Data de Criação** | 2026-12-12 |
+| **Última Atualização** | 2026-12-14 (fatia 2: o visor 3D, SAC-1211) |
+| **Categoria** | Conceitos |
+| **Grafo** | `docs/evolution/dissect/codetavern-factory-2026-12/codetavern-factory-2026-12.kg.yaml` (decisão `D_CODETAVERN_VERDICT`, molde `P_MOLD_SCENE_V1_VISUAL`) |
+| **Origem** | SAC-1154, selado pelo maestro em 2026-12-12 («Selar e construir»); fatia 2 no SAC-1211 |
+| **Referência dissecada** | `docs/evolution/dissect/codetavern-factory-2026-12/` (veredito: rejeitar o código, colher 5 padrões) |
+| **Peças** | `.claude/utils/scene/` (schema, lint, adaptador, servidor, visores 2D e 3D, guarda do visor) |
+| **Bancada** | família `run_scene_selftests` (casos do SAC-1154 com 3 mutantes, mais 48 casos do 3D, de (p) a (u5), com 94 mutantes, contados da bancada; (p), (p5) e (u) são controles sem mutante, (r8) mede um limite declarado, e vários casos têm mais de um) |
+
+---
+
+## 🎯 O padrão
+
+Cinco padrões de valor, colhidos da referência e selados no grafo de dissecação:
+
+1. **Uma só função de estado, várias formas de desenhar.** O adaptador resolve cada ator para
+   `{state, sentence, attention, visual}`, e a figura, a dica, o painel, o rótulo de leitor de tela e
+   a lista «Sua vez» leem esse mesmo objeto. São duas formas: o 2D (SVG, em `/`) e o 3D (WebGL, em `/3d`),
+   e a guarda do visor reprova o 3D que tira a aparência de outro lugar.
+2. **Linguagem corporal por estado.** Cada estado tem uma pose (`work`, `wave`, `rest`, `blocked`,
+   `pass`, `fail`, `away`), uma cor e um selo. A cor de estado nunca repete a cor de uma estação (o
+   lint reprova `state-color-reused-by-station`).
+3. **«Sua vez» primeiro.** O topo mostra quantos atores pedem a atenção de quem olha e quem são.
+4. **O ponto ao vivo nomeia a fonte atrasada.** Fica verde com o retrato fresco. Fica âmbar quando
+   a fonte passou do `stale_after`, quando o retrato saiu degradado ou quando o servidor parou de
+   responder, e nos três casos diz qual fonte e por quê. Fica vermelho na recusa.
+5. **Degradação.** Com `prefers-reduced-motion` não há animação, e com a aba oculta o polling cai
+   de 4 s para 30 s. O retrato ausente vira «não medido» em todo ator, nunca uma cena vazia.
+
+## 🧱 As peças
+
+| Peça | O que faz | Retorno |
+|---|---|---|
+| `schema/scene.v1.schema.json` | a forma (fonte única) | — |
+| `scene_lint.py <cena>` | forma + regras nomeadas (`unknown-source`, `actor-without-binding`, `state-without-sentence`, `source-without-stale-after`, `state-color-reused-by-station`, `unknown-state`, `unknown-station`, `duplicate-id`) | 0 ok · 1 defeito · 2 não mediu |
+| `adapter_baton_pulse.py <cena> [--tsv F]` | lê o `pulse-latest.tsv` com o cabeçalho conferido contra o `SNAPSHOT_HEADER` do `baton-pulse.sh`; o degradado vem da linha `measure/sessions` do próprio TSV, e um `.meta` de outra rodada (`state_sha` diferente) é ignorado | 0 (medido, degradado, stale ou não medido, no JSON) · 1 recusa de cabeçalho · 2 não mediu |
+| `scene_server.py --scene <cena> \| --demo` | serve o visor em `127.0.0.1` (fixo), recusa Host fora do loopback (403) e todo método que não é GET/HEAD (405) | — |
+| `viewer/` | o 2D em SVG (`/`) e o 3D em WebGL (`/3d`) | — |
+| `scene_viewer_check.py [viewer/]` | guarda estática do visor: `external-url` (lê o valor inteiro entre aspas: nada que comece com esquema ou com `//`, `\\`, `/\` ou `\/` fora do loopback, também o valor sem aspas de atributo e de url(), nada de «//host» em src/href/(form)action/poster/data/background/ping/(image)srcset/url()/import, nada de CDN, e nenhum WebSocket/EventSource nos visores; no 3D quem barra é o `3d-own-state`), `3d-own-state` (o 3D só lê `/api/scene` e `/api/state` e tira a pose do `visual` do ator), `3d-no-fallback` (sem WebGL cai no 2D com `/?3d=no-webgl`, o shader falho com `/?3d=shader` e o contexto perdido com `/?3d=context-lost`; o 2D lê os três e avisa cada um com o seu texto; as âncoras contam sem comentário comum, com o limite do stripper declarado) | 0 ok · 1 defeito · 2 não mediu |
+
+## ▶️ Como rodar
+
+```bash
+# a demo, com cena e retrato sintéticos
+python3 -I .claude/utils/scene/scene_server.py --demo
+# a cena de verdade, lendo o retrato da batuta (pasta de estado padrão)
+python3 -I .claude/utils/scene/scene_server.py --scene <sua-cena>.yaml
+```
+
+Abra o endereço impresso (`http://127.0.0.1:4180/`) para o 2D, ou `/3d` no mesmo endereço para o 3D. Para ver de outra máquina, use um túnel SSH
+(`ssh -L 4180:127.0.0.1:4180 <host>`): o servidor nunca escuta fora do loopback.
+
+## ⏰ Como agendar o retrato (`--snapshot`)
+
+A cena lê o retrato e **nunca roda o pulso**. Quem grava o retrato é o
+`.claude/validation/baton-pulse.sh <repo> --snapshot`. Ele escreve `pulse-latest.tsv` e
+`pulse-latest.meta` (0600) na pasta de estado da batuta (`${BATON_STATE_DIR}` ou
+`${XDG_STATE_HOME:-~/.local/state}/onion/baton`).
+
+- **No core:** o relógio já existe, `ops/baton-pulse-timer.sh` (core-only). É um timer systemd de
+  usuário que roda a cada 10 min e só mede com o checkout na `main`. Ligar o relógio é **ato do
+  maestro** (MOAT): `! bash ops/baton-pulse-timer.sh status` (core-only), depois `install` (dry-run) e
+  `install --apply`.
+- **No adotante que não tem o `--snapshot`** (o hub, pelo testemunho registrado em `E_HUB_PULSE_ABSENT`: Onion f75412b, sem `--snapshot`):
+  1. atualize o Onion do repo; o `--snapshot` chega com a atualização;
+  2. agende a rodada por um relógio que o dono do repo controla, por exemplo um timer de usuário
+     com o mesmo desenho (oneshot, `Nice=10`, a cada 10 min).
+  Até lá, a cena mostra «não medido» com a razão, e isso é o comportamento certo.
+- **Sem relógio nenhum:** rode o `--snapshot` à mão antes de abrir a cena. O ponto fica âmbar
+  assim que o retrato passa do `stale_after` da fonte.
+
+## 🔒 Garantias e limites
+
+- **Só leitura:** nenhuma peça escreve, chama rede externa ou roda o pulso.
+- **Sem dado de sessão no repo:** a demo é sintética (`demo-core`, `demo-hub`…). A cena pública
+  (`/api/scene`) não leva o binding nem os nomes de repo.
+- **Sem URL externa no visor, e a barreira é o CSP:** o scene_server manda em toda resposta, `/3d` inclusa, o CSP
+  `default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self';
+  frame-ancestors 'none'`, com `nosniff` e `no-store`. As respostas de erro da biblioteca (linha malformada 400,
+  HTTP/3.0 505, HTTP/0.9 400, URL acima de 65536 caracteres 414, cabeçalhos demais 431) saem pelo mesmo caminho, em
+  JSON curto. A bancada confere esse valor exato, num cabeçalho só, em cada rota e no 403, 404, 405 e HEAD, e em dez
+  requisições por socket cru, quatro delas HEAD sem corpo (caso u), uma com tab e outra com branco inicial na linha, sem diretiva repetida; os mutantes com `default-src *`, com `connect-src *` e
+  com `connect-src *` repetido antes do `'self'` reprovam (u2), e o servidor sem a sobrescrita do `send_error`
+  também (u3), e o HEAD de uma 505 sem corpo (u4), e o método partido só no espaço, que não acha o HEAD com tab ou
+  com branco inicial (u5). Esse é o cheque que importa.
+- **LIMITE do HEAD de erro:** o HEAD de uma 414 leva corpo, porque a biblioteca zera a linha de requisição antes do
+  erro (`requestline` e `command` ficam vazios; ler o método do `raw_requestline` ficou de fora). A 505 e a 431 do HEAD saem sem corpo.
+- **A guarda `external-url` pega o descuido textual:** ela lê o VALOR INTEIRO de cada string entre aspas, tira
+  tab e quebra de linha, decodifica entidades HTML nos `.html`, tira o branco e o controle iniciais (U+0000..U+0020)
+  e só então julga; o valor sem aspas de atributo e de `url()` também é lido. Valor que começa com esquema ou com
+  `//`, `\\`, `/\`, `\/` ou `///` conta como externo se o host não for exatamente 127.0.0.1, localhost ou `[::1]`.
+  O host sai do parse WHATWG e falha FECHADO: `\`, `%`, `&`, `)`, espaço ou outro caractere fora do alfabeto de host
+  conta como externo. Assim reprovam `http://localhost)@evil.example/` (p20), `htt<TAB>p://` (p21),
+  `fetch('///host')` e `fetch('//%65host')` (p22), `http&#58;//` (p23), `background=`, `ping=`, JS inline e
+  `image-set("//host")` (p24), `" //host"` com branco inicial e `src=https:host` sem aspas (p26), valor de 2100
+  caracteres (p27), `ftp://`, CR e LF no esquema, `srcset` com `,ftp://` e `background`/`ping` sem aspas (p28), `[::1].evil.example` (o `]` tem de fechar o host ou
+  vir antes de `:`) e HTML aninhado num `srcdoc` com entidades, que é varrido de novo como HTML (p30), em até 8 níveis, com `SRCDOC` maiúsculo e aspas simples por dentro; srcdoc mais fundo é defeito (p31).
+  O relativo ao protocolo (`//…`) conta sempre como externo, mesmo para o loopback; `LOCALHOST:8080` e `[::1]:8080`
+  passam (p29). O namespace do SVG só vale em `createElementNS(` ou numa declaração `const|let|var *NS` (p25, p27,
+  p29).
+- **LIMITE da guarda `external-url`:** a guarda pega o descuido textual; a barreira contra serviço externo é o CSP do
+  scene_server, que a bancada confere. Ficam fora da guarda a URL montada por concatenação ou template, o escape de JS
+  ou CSS no esquema ou no separador (`htt\x70://`, `\2f` em CSS, `https:\/\/` em JS), a URL sem aspas quebrada por
+  tab ou linha e o `<meta http-equiv=refresh>`.
+- **LIMITE das âncoras da queda:** o stripper não tokeniza literal de regex nem `${}` aninhado; âncora dentro de
+  string conta. Um comentário comum some, mas o que fica atrás de um literal de regex com aspa (`/"/`) sobrevive
+  (caso r8, que mede o limite).
+- **LIMITE da guarda `3d-own-state`:** ela não vê pose derivada de `a.class` (hoje o código tira a pose só do
+  `visual` do ator).
+- **LIMITE do que foi visto:** o 3D não foi visto em GPU real nem em navegador que não seja Chromium.
+
+## 🧊 O visor 3D (fatia 2, SAC-1211)
+
+O 2D foi visto num navegador real antes (`E_2D_SEEN_IN_BROWSER` no grafo da dissecação): Chromium headless nos
+estados medido, âmbar, não medido e reduced-motion. Um defeito apareceu e foi curado: com a fonte atrasada, a
+cápsula «Sua vez» seguia verde viva; agora ela fica âmbar junto com o ponto.
+
+- **Biblioteca: nenhuma.** WebGL 1 cru com primitivas próprias (cubo, esfera e cilindro de poucos polígonos, luz
+  difusa). A cena só precisa disso, e o three.js (MIT, padrão de mercado) traria ~700 KB de terceiro vendorizados
+  num repo público, mais a conferência de integridade a cada subida. O three.js segue como caminho de subida se a
+  cena pedir modelos, sombras ou texturas (decisão `D_SCENE_3D_PRIMITIVES` no grafo).
+- **Salas e estações são caixas:** cada sala é uma faixa, cada estação um nicho com piso tingido e parede na cor
+  dela. Cada ator tem uma pose por estado: `work` (bancada e ferramenta batendo), `wave` (braço acenando), `rest`
+  (cabeça baixa), `blocked` (barreira amarela à frente), `pass` (visto verde), `fail` («!» vermelho piscando) e
+  `away` (translúcido). A lâmpada sob o ator tem a cor do estado, e o anel verde marca a «sua vez».
+- **Rótulos em HTML sobre o canvas** (o padrão do CSS2DRenderer, sem ele): focáveis, lidos pelo leitor de tela,
+  abrem o mesmo painel do 2D. As teclas 1–9, 0 e Esc fazem o mesmo que no 2D.
+- **O mesmo cabeçalho:** «Sua vez» no topo e o ponto ao vivo que nomeia a fonte atrasada.
+- **Degradação (medida no Chromium, salvo o que se diz lido no código):** com reduced-motion não há quadro animado (0 quadros em 2 s, contra 69 sem
+  ele); com a aba oculta o polling vai a 30 s; sem WebGL (`--disable-3d-apis`) o `/3d` cai em `/?3d=no-webgl`, e
+  o 2D avisa «3D indisponível: este navegador não tem WebGL» no lugar do link. A bancada mede essa queda num
+  navegador headless quando acha um (`ONION_SCENE_BROWSER`, depois o `chrome-headless-shell` do Playwright, depois
+  `chromium`/`google-chrome` no PATH); sem navegador, o caso (r2) sai como skip declarado e vale só a guarda estática.
+  Lido no código, não medido no navegador: contexto WebGL perdido (reset da GPU) espera 5 s pela restauração e recarrega; sem ela, cai em `/?3d=context-lost`,
+  e o 2D diz que o 3D parou e oferece tentar de novo. Shader que não compila ou não liga cai em `/?3d=shader`, e o 2D
+  diz que o WebGL não compilou o desenho, nunca «não tem WebGL» (caso r5; a queda por shader foi lida no código e
+  pela guarda, não provocada num navegador). Também lido no código, não medido: com o servidor
+  calado por mais de 1 min, o canvas esmaece junto com o ponto âmbar.
+- **Mutante de bind fica no loopback:** o caso (s) sobe o mutante em 127.0.0.2, nunca em 0.0.0.0. Na 1ª versão, três
+  suítes interrompidas deixaram mutantes órfãos escutando em 0.0.0.0 (achados pelo revisor do pre-pr e derrubados).
+- **Para ver o WebGL num Chromium headless** (sem GPU), use o SwiftShader:
+  `--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader` (medido em 2026-12-14 com o
+  `chrome-headless-shell` 1243 nas capturas do SAC-1211; a bancada não usa essas flags, porque só mede o caminho sem
+  WebGL).
+- **Ainda fora:** o adaptador do `log-exec` do hub (start/end com pass/fail), em card próprio.
+
+## 🔗 Relacionados
+
+- Grafo da dissecação: `docs/evolution/dissect/codetavern-factory-2026-12/codetavern-factory-2026-12.kg.yaml`
+  (`D_CODETAVERN_VERDICT`, `P_MOLD_SCENE_V1_VISUAL`, `E_HUB_PULSE_ABSENT`)
+- Pulso da batuta: `/meta:baton` e `.claude/validation/baton-pulse.sh`
+- [Sem dependência de serviço externo](no-external-service-dependency.md)

@@ -36,6 +36,10 @@ Uso:
   kg_audit.py [--root DIR [--exclude GLOB]... [--no-default-excludes] | ARQ...] [--questionnaire NOME]
               [--as-of AAAA-MM-DD] [--column CHAVE]... [--format human|csv|xlsx|json] [--view questions|evidence]
               [--output ARQ] [--fail-on-gap]
+       kg_audit.py --view profile --profile X_CHAVE [--group-by CAMPO] [--format human|csv|xlsx|json] [--output ARQ]
+                   (ARQUIVO... | --root RAIZ)
+--view profile (SAC-1122) projeta qualquer perfil x_ em mapa numa planilha derivada: uma linha por nó, uma coluna por chave
+do perfil (o mapa aninhado achatado por ponto), e no XLSX uma aba por grafo de origem mais a aba comparativa por --group-by.
 --column traz a chave do nó de resposta (uma x_ do adotante, como x_remediation_cards) como coluna a mais.
 --view diz qual planilha o CSV leva: as perguntas (uma linha por item), a evidência (uma linha por item e evidência)
 ou o que foi pulado; o XLSX leva as três, e o JSON (kg-ssot.audit/1, spec/audit.schema.json) leva tudo aninhado.
@@ -65,6 +69,7 @@ else:  # script ou vendor
 _ = kg_i18n._
 
 SCHEMA_VERSION = "kg-ssot.audit/1"
+PROFILE_SCHEMA_VERSION = "kg-ssot.audit-profile/1"  # a visão de perfil (spec/audit-profile.schema.json)
 CLOSED_VERDICTS = ("meets", "not_applicable")
 ROLES = ("item", "evidence_request", "evidence_requirement")
 NOT_LIVE = ("refuted", "superseded")  # a resposta, a contradição ou a evidência nesses status não vale para o item
@@ -291,7 +296,7 @@ def read_graphs(corpus, questionnaire=None):
     return files
 
 
-def must_failures(corpus, questionnaire=None):
+def must_failures(corpus, questionnaire=None, wanted=None):
     """[(arquivo, [códigos MUST])] dos grafos que o pacote lê (read_graphs) e que reprovam no contrato vigente, pelo
     leitor de referência. O grafo sem relação com o pacote não bloqueia, nem com dívida MUST que o adotante tolera por
     linha de base. O grafo que não parseia fica de fora: ele já sai em unreadable. A ponta externa é conferida contra
@@ -301,7 +306,8 @@ def must_failures(corpus, questionnaire=None):
     bad = {u["file"] for u in corpus.unreadable}
     texts = [(n, corpus.texts[n]) for n in corpus.files if n not in bad and n in corpus.texts]
     index = _LoadedIndex(kg_validate.index_texts(texts))
-    wanted = read_graphs(corpus, questionnaire)
+    if wanted is None:
+        wanted = read_graphs(corpus, questionnaire)
     out = []
     for name, text in texts:
         if name not in wanted:
@@ -396,11 +402,48 @@ def _xml(text):
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
+# SAC-1138: o texto decimal do contrato v4.35 (o preço do x_price_item entre aspas, na unidade maior). É o mesmo padrão
+# do schema SHOULD (o teste confere), lido inteiro com fullmatch: «1,5», «1e3», « 5» e «.5» não são decimais.
+DECIMAL_TEXT = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
+# o zero à esquerda da parte inteira («007», «00123», «-01.5») é forma escrita que o número não guarda: um código, um CEP
+# ou um SKU perderia os zeros calado na célula numérica, então segue texto. «0», «0.5» e «-0.5» não têm zero sobrando.
+LEADING_ZERO = re.compile(r"-?0[0-9]")
+XLSX_DIGITS_MAX = 15  # os dígitos significativos que o double do Excel guarda; acima disso a célula fica em texto
+XLSX_SCALE_MAX = 30  # as casas decimais que o formato de número do Excel mostra; acima disso a célula fica em texto
+
+
+class XlsxNumber(str):
+    """O texto decimal que o XLSX grava como célula numérica, com o formato de casas do próprio texto (scale): «340.00»
+    dá 0.00 e «0.105» dá 0.000. No CSV e no JSON segue sendo o mesmo texto."""
+    scale = 0
+
+
+def _xlsx_value(value):
+    """A célula da visão de perfil no XLSX: o valor que é TEXTO e casa com o decimal do contrato vira XlsxNumber; o resto
+    é o texto de sempre. O número YAML (float, int) segue texto: o float já perdeu a forma escrita (340.00 virou 340.0) e
+    o contrato avisa isso. O texto com zero à esquerda na parte inteira («007») segue texto. O decimal com mais de 15 dígitos significativos, ou com mais de 30 casas (o teto do formato
+    do Excel: "0." + "0" * 400 + "1" viraria 0 sem aviso), segue texto, para não perder precisão calado."""
+    if isinstance(value, str) and DECIMAL_TEXT.fullmatch(value) and not LEADING_ZERO.match(value):
+        digits = value.lstrip("-").replace(".", "").lstrip("0")
+        scale = len(value.partition(".")[2])
+        if len(digits) <= XLSX_DIGITS_MAX and scale <= XLSX_SCALE_MAX:
+            cell = XlsxNumber(value)
+            cell.scale = scale
+            return cell
+    return _text(value)
+
+
+def _scale_style(scale):
+    return 2 + scale  # o estilo 0 é o normal, o 1 é o cabeçalho; daí em diante, um por número de casas
+
+
 def _sheet(head, body):
     rows = []
     for r, row in enumerate([head] + body, start=1):
         style = ' s="1"' if r == 1 else ""  # o cabeçalho em negrito
-        cells = "".join(f'<c r="{_col(c)}{r}" t="inlineStr"{style}><is><t xml:space="preserve">{_xml(v)}</t></is></c>'
+        cells = "".join(f'<c r="{_col(c)}{r}" s="{_scale_style(v.scale)}"><v>{v}</v></c>'
+                        if r > 1 and isinstance(v, XlsxNumber) else
+                        f'<c r="{_col(c)}{r}" t="inlineStr"{style}><is><t xml:space="preserve">{_xml(v)}</t></is></c>'
                         for c, v in enumerate(row))
         rows.append(f'<row r="{r}">{cells}</row>')
     return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
@@ -410,9 +453,18 @@ def _sheet(head, body):
 
 
 def to_xlsx(sheets):
-    """Um XLSX mínimo (SpreadsheetML), sem dependência: as planilhas [(nome, cabeçalho, linhas)], todo valor como texto,
-    com o cabeçalho em negrito e congelado. Os bytes são estáveis: o mesmo pacote dá o mesmo arquivo."""
+    """Um XLSX mínimo (SpreadsheetML), sem dependência: as planilhas [(nome, cabeçalho, linhas)], todo valor como texto
+    (menos o XlsxNumber, célula numérica com o formato das casas dele), com o cabeçalho em negrito e congelado. Os bytes
+    são estáveis: o mesmo pacote dá o mesmo arquivo."""
     ns = "http://schemas.openxmlformats.org"
+    # um formato de número e um estilo por quantidade de casas, de 0 até a maior usada (a lista não depende da ordem das
+    # células); sem célula numérica, o styles.xml sai igual ao de antes
+    top = max((v.scale for _n, _h, body in sheets for row in body for v in row if isinstance(v, XlsxNumber)), default=-1)
+    num_fmts = ("" if top < 0 else f'<numFmts count="{top + 1}">' + "".join(
+        f'<numFmt numFmtId="{164 + k}" formatCode="{"0." + "0" * k if k else "0"}"/>' for k in range(top + 1))
+        + "</numFmts>")
+    num_xfs = "".join(f'<xf numFmtId="{164 + k}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
+                      for k in range(top + 1))
     files = {
         "[Content_Types].xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
@@ -440,14 +492,14 @@ def to_xlsx(sheets):
         + f'<Relationship Id="rId{len(sheets) + 1}" Type="{ns}/officeDocument/2006/relationships/styles" '
           'Target="styles.xml"/></Relationships>',
         "xl/styles.xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-        f'<styleSheet xmlns="{ns}/spreadsheetml/2006/main">'
+        f'<styleSheet xmlns="{ns}/spreadsheetml/2006/main">{num_fmts}'
         '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font>'
         '<font><b/><sz val="11"/><name val="Calibri"/></font></fonts>'
         '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>'
         '</fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
         '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-        '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
-        '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>'
+        f'<cellXfs count="{2 + top + 1}"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+        f'<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>{num_xfs}</cellXfs>'
         '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>',
     }
     for i, (_name, head, body) in enumerate(sheets, start=1):
@@ -459,6 +511,126 @@ def to_xlsx(sheets):
             info.compress_type = zipfile.ZIP_DEFLATED
             z.writestr(info, text.encode("utf-8"))
     return out.getvalue()
+
+
+# SAC-1122: a visão de perfil. Qualquer perfil x_ em mapa vira planilha derivada do grafo: uma linha por nó, uma coluna
+# por chave do perfil (o mapa aninhado achatado por ponto), uma aba por grafo de origem e uma aba comparativa.
+PROFILE_FIXED = ("graph", "id", "label", "status", "node_type")
+
+
+class ProfileCollision(ValueError):
+    """Duas chaves do perfil caem na mesma coluna (a literal «a.b» e a aninhada a: {b: …})."""
+
+
+def _flatten(value, prefix, out):
+    """O perfil em colunas: o mapa aninhado vira chave por ponto (vigencia.de), a ordem é a do arquivo; o resto
+    (texto, número, lista, data) é o valor da célula. A coluna que já existe é colisão (ProfileCollision): sem ela, a
+    última chave venceria e a outra sumiria em silêncio."""
+    if isinstance(value, dict) and value:
+        for k in value:
+            _flatten(value[k], f"{prefix}.{k}" if prefix else str(k), out)
+    else:
+        if prefix in out:
+            raise ProfileCollision(prefix)
+        out[prefix] = value
+
+
+def profile_rows(corpus, key):
+    """[linha] dos nós que têm o perfil key EM MAPA, em todos os grafos carregados, na ordem (grafo, id natural). O nó
+    sem a chave, ou com ela fora de mapa (texto, lista), fica de fora: a forma do perfil é do contrato, não daqui."""
+    rows = []
+    for nk in corpus.order:
+        node = corpus.nodes[nk]
+        prof = node.get(key)
+        if not isinstance(prof, dict):
+            continue
+        flat = {}
+        try:
+            for k in prof:
+                _flatten(prof[k], str(k), flat)
+        except ProfileCollision as exc:
+            raise ProfileCollision(f"{nk[0]}#{node.get('id')}: {exc}") from None
+        rows.append({"graph": nk[0], "id": node.get("id"), "label": node.get("label"), "status": node.get("status"),
+                     "node_type": node.get("node_type"), "profile": flat})
+    rows.sort(key=lambda r: (_natural(r["graph"]), r["graph"], _natural(_text(r["id"])), _text(r["id"])))
+    return rows
+
+
+def profile_columns(rows):
+    """As chaves do perfil na ordem da primeira aparição (determinística, porque as linhas já vêm ordenadas)."""
+    seen = []
+    for r in rows:
+        for k in r["profile"]:
+            if k not in seen:
+                seen.append(k)
+    return seen
+
+
+def profile_table(rows, columns, group_by=None, cell=_text):
+    """O cabeçalho e as linhas da visão de perfil. Com group_by (uma coluna do perfil), as linhas vêm ordenadas pelo
+    valor dela, depois pelo grafo e pelo id: a aba comparativa. cell faz a célula do perfil: o texto (CSV) ou, no
+    XLSX, _xlsx_value, que dá a célula numérica ao texto decimal (SAC-1138)."""
+    head = [_("Graph"), _("Node"), _("Label"), _("Status"), _("Type")] + list(columns)
+    ordered = rows
+    if group_by is not None:
+        ordered = sorted(rows, key=lambda r: (_group_key(r["profile"].get(group_by)), _natural(r["graph"]),
+                                              r["graph"], _natural(_text(r["id"])), _text(r["id"])))
+    body = [[_text(r["graph"]), _text(r["id"]), _text(r["label"]), _text(r["status"]), _text(r["node_type"])]
+            + [cell(r["profile"].get(c)) for c in columns] for r in ordered]
+    return head, body
+
+
+def _group_key(value):
+    """A ordem da aba comparativa: número por valor (0.025 antes de 0.1), depois o texto em ordem natural; a célula
+    vazia vai por último."""
+    if isinstance(value, bool) or value is None:
+        return (2, [], _text(value))
+    if isinstance(value, (int, float)):
+        return (0, value, "")
+    return (1, _natural(_text(value)), _text(value))
+
+
+_SHEET_BAD = re.compile(r"[\[\]:*?/\\]")
+
+
+def _sheet_name(raw):
+    """O nome de aba que o Excel aceita: sem colchete, dois-pontos, asterisco, interrogação nem barras, sem apóstrofo
+    na ponta, não vazio e diferente de History (nome reservado)."""
+    name = _SHEET_BAD.sub("_", raw).strip("'") or "graph"
+    return name + "_" if name.lower() == "history" else name
+
+
+def profile_sheets(rows, columns, group_by=None):
+    """[(nome, cabeçalho, linhas)] do XLSX: uma aba por grafo de origem (o nome do arquivo sem .kg.yaml, sem os
+    caracteres que o Excel recusa, cortado em 31 e desempatado por sufixo) e, por último, a aba comparativa."""
+    sheets, used = [], set()
+    for graph in sorted({r["graph"] for r in rows}, key=lambda g: (_natural(g), g)):
+        base = _sheet_name(re.sub(r"\.kg\.(ya?ml|json)$", "", pathlib.PurePosixPath(graph).name))
+        name, n = base[:31].rstrip("'") or "graph", 1
+        while name.lower() in used:
+            n += 1
+            suffix = f" ({n})"
+            name = base[:31 - len(suffix)].rstrip("'") + suffix
+        used.add(name.lower())
+        sheets.append((name, *profile_table([r for r in rows if r["graph"] == graph], columns,
+                                            cell=_xlsx_value)))
+    last = (_("By {field}").format(field=group_by) if group_by is not None else _("All"))
+    last = _sheet_name(last)[:31]
+    while last.lower() in used:
+        last = ("_" + last)[:31]
+    sheets.append((last, *profile_table(rows, columns, group_by, cell=_xlsx_value)))
+    return sheets
+
+
+def profile_human(rows, columns):
+    out = []
+    for r in rows:
+        out.append(f"{r['graph']}#{_text(r['id'])}  {_text(r['label'])}")
+        for c in columns:
+            if c in r["profile"]:
+                out.append(f"    {c}: {_text(r['profile'][c])}")
+    out.append(_("· {n} node(s) with the profile").format(n=len(rows)))
+    return "\n".join(out) + "\n"
 
 
 def human(rows, skipped=()):
@@ -497,9 +669,13 @@ def main(argv=None):
     ap.add_argument("--column", action="append", default=[], metavar=_("KEY"),
                     help=_("a key of the answer node to add as a column (repeatable)"))
     ap.add_argument("--format", default="human", choices=("human", "csv", "xlsx", "json"))
-    ap.add_argument("--view", default="questions", choices=("questions", "evidence", "skipped"),
+    ap.add_argument("--view", default="questions", choices=("questions", "evidence", "skipped", "profile"),
                     help=_("csv: the questions (one row per item), the evidence (one row per item and evidence), or "
-                           "what was skipped"))
+                           "what was skipped; profile: one row per node with the --profile key, in any format"))
+    ap.add_argument("--profile", metavar=_("KEY"),
+                    help=_("with --view profile, the x_ key of the node profile to project (one column per key)"))
+    ap.add_argument("--group-by", metavar=_("FIELD"),
+                    help=_("with --view profile, the profile column the comparison sheet is ordered by"))
     ap.add_argument("--output", metavar=_("FILE"), help=_("write here instead of the standard output (required for xlsx)"))
     ap.add_argument("--fail-on-gap", action="store_true", help=_("rc 1 when an item has a gap or something was skipped"))
     args = ap.parse_intermixed_args(argv)
@@ -512,6 +688,13 @@ def main(argv=None):
         return broken(_("give --root, the files, or both"))
     if args.format == "xlsx" and not args.output:
         return broken(_("xlsx needs --output"))
+    if args.view == "profile":
+        if not args.profile or not args.profile.startswith("x_"):
+            return broken(_("--view profile needs --profile with an x_ key"))
+        if args.questionnaire or args.column or args.as_of or args.fail_on_gap:
+            return broken(_("--view profile does not take --questionnaire, --column, --as-of or --fail-on-gap"))
+    elif args.profile or args.group_by:
+        return broken(_("--profile and --group-by go with --view profile"))
     as_of = None
     if args.as_of is not None:
         as_of = kg_validate.iso_date(args.as_of)
@@ -521,6 +704,8 @@ def main(argv=None):
         corpus = kg_query.load(args.root, args.files, args.exclude, not args.no_default_excludes, keep_texts=True)
     except (OSError, ValueError, UnicodeDecodeError) as exc:
         return broken(exc)
+    if args.view == "profile":
+        return _profile_main(args, corpus, broken)
     failing = must_failures(corpus, args.questionnaire)
     if failing:  # falha fechada: o pacote lido de um grafo fora da forma diria uma lacuna falsa com rc 0
         for name, found in failing:
@@ -564,6 +749,62 @@ def main(argv=None):
     if args.format == "csv" and args.view != "skipped" and skipped:  # o CSV de uma planilha só não leva o pulado
         print(_("· {n} skipped: see --view skipped").format(n=len(skipped)), file=sys.stderr)
     return 1 if args.fail_on_gap and (skipped or any(r["gaps"] for r in rows)) else 0
+
+
+def _emit(args, data, broken):
+    try:
+        if args.output:
+            pathlib.Path(args.output).write_bytes(data)
+        else:
+            sys.stdout.buffer.write(data) if hasattr(sys.stdout, "buffer") else sys.stdout.write(data.decode("utf-8"))
+            sys.stdout.flush()
+    except BrokenPipeError:
+        try:
+            sys.stdout = open(os.devnull, "w")
+        except OSError:
+            pass
+    except OSError as exc:
+        return broken(exc)
+    return None
+
+
+def _profile_main(args, corpus, broken):
+    """--view profile (SAC-1122): falha fechada no MUST dos grafos que têm o perfil, como as outras visões."""
+    try:
+        rows = profile_rows(corpus, args.profile)
+    except ProfileCollision as exc:
+        return broken(_("two keys of the {key} profile fall in the same column {column}: rename one").format(
+            key=args.profile, column=exc))
+    # todo grafo cujo texto cita a chave, não só os das linhas lidas: o nó que o loader descarta (id duplicado, id que
+    # não é texto) sumiria da planilha com rc 0, e o grafo dele precisa da falha fechada
+    wanted = {name for name, text in corpus.texts.items() if args.profile in str(text)} | {r["graph"] for r in rows}
+    failing = must_failures(corpus, wanted=wanted)
+    if failing:
+        for name, found in failing:
+            broken(_("{file} does not pass the contract MUST ({codes}): the view would read it wrong; see "
+                     "kg_validate.py {file}").format(file=name, codes=", ".join(found)))
+        return 2
+    columns = profile_columns(rows)
+    if args.group_by is not None and args.group_by not in columns:
+        return broken(_("--group-by {field} is not a column of the {key} profile (columns: {columns})").format(
+            field=args.group_by, key=args.profile, columns=", ".join(columns) or "-"))
+    if args.format == "json":
+        data = (json.dumps({"schema_version": PROFILE_SCHEMA_VERSION, "view": "profile", "profile": args.profile,
+                            "group_by": args.group_by, "columns": columns,
+                            "rows": [dict(r, profile=kg_query._plain(r["profile"])) for r in rows],
+                            "unreadable": corpus.unreadable}, ensure_ascii=False, indent=1, default=str) + "\n").encode("utf-8")
+    elif args.format == "csv":
+        data = ("\ufeff" + to_csv(*profile_table(rows, columns, args.group_by))).encode("utf-8")
+    elif args.format == "xlsx":
+        data = to_xlsx(profile_sheets(rows, columns, args.group_by))
+    else:
+        data = profile_human(rows, columns).encode("utf-8")
+    err = _emit(args, data, broken)
+    if err is not None:
+        return err
+    for u in corpus.unreadable:
+        print(_("UNREADABLE  {file}  {code}").format(file=u["file"], code=u["code"]), file=sys.stderr)
+    return 1 if corpus.unreadable else 0
 
 
 if __name__ == "__main__":

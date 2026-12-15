@@ -63,9 +63,28 @@ if [ -f "${ENV_FILE}" ]; then
     case "${pf}" in jira|clickup|asana|linear|zoho|kg|none|"") ;; *) pf=invalido ;; esac
   fi
   if [ -n "${pf}" ]; then
-    emit "Onion: TASK_MANAGER_PROVIDER=${pf} declarado no .env mas NAO no ambiente — carregue (set -a; source ${ENV_HINT}; set +a) senao o adapter fica cego"
+    # SAC-1190: o aviso aponta o caminho que le o .env COMO DADO. Recomendar o source fazia o agente obediente executar o arquivo.
+    # So o provider com executavel (adapters/<p>.py|.sh) e servido pelo tm.sh; os outros leem o AMBIENTE (o adapter em prosa),
+    # e o aviso diz isso em vez de prometer o que o tm.sh nao faz (achado do pre-pr).
+    # none e invalido saem ANTES da checagem de executavel: o tm.sh sai com rc 2 nos dois («modo offline» e «invalido»),
+    # e o conselho de credencial seria falso (refutador do SAC-1190). O valor cru nunca chega aqui (os dois parsers o trocam por invalido antes), e o aviso tambem nao o ecoa: pode ter $(...).
+    case "${pf}" in
+      none)
+        emit "Onion: TASK_MANAGER_PROVIDER=none declarado no .env — modo offline (@task-specialist decompoe localmente): nao ha task manager remoto nem credencial a carregar, e nenhuma chamada de API se tenta"
+        exit 0 ;;
+      jira|clickup|asana|linear|zoho|kg) ;;
+      *)
+        emit "Onion: TASK_MANAGER_PROVIDER no .env tem valor invalido (fora de jira|clickup|asana|linear|zoho|kg|none) — rode /meta:setup-integration para corrigir; o tm.sh recusa ate la. Nunca carregue o .env por source: isso executa o arquivo"
+        exit 0 ;;
+    esac
+    _adp="${CLAUDE_PROJECT_DIR:-.}/.claude/utils/task-manager/adapters/${pf}"
+    if [ -f "${_adp}.py" ] || [ -f "${_adp}.sh" ]; then
+      emit "Onion: TASK_MANAGER_PROVIDER=${pf} declarado no .env e fora do ambiente — o tm.sh le o .env como dado sozinho (bash .claude/utils/task-manager/tm.sh <capacidade>); para conferir: bash .claude/utils/task-manager/env-check.sh --env ${ENV_HINT} --provider|--check|--get <CHAVE>. Nunca carregue o .env por source: isso executa o arquivo"
+    else
+      emit "Onion: TASK_MANAGER_PROVIDER=${pf} declarado no .env e fora do ambiente — o tm.sh ainda nao tem executavel para ${pf}, e o adapter em prosa le o AMBIENTE: entregue as credenciais por direnv, pass ou o mecanismo de secrets do projeto (/meta:setup-integration); para conferir o que o adapter enxerga: bash .claude/utils/task-manager/env-check.sh --env-only --check ${pf} (ou --env-only --test ${pf}), que olha SO o ambiente (o --check comum cai no .env e daria ok com o adapter cego). Nunca carregue o .env por source: isso executa o arquivo"
+    fi
     exit 0
   fi
 fi
 
-emit "Onion: TASK_MANAGER_PROVIDER ativo = none"
+emit "Onion: TASK_MANAGER_PROVIDER ativo = none (nada declarado: modo offline, sem chamada de API; para configurar um provider, /meta:setup-integration)"

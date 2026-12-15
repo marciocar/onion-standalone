@@ -39,7 +39,9 @@
 # O corpo da aprovação nunca passa pela campainha (doorbell): por lá, se um dia passar algo, só ponteiro.
 #
 # Uso:
-#   one_touch.py request --act merge --repo R --ref REF --sha SHA [--pr N] --session SID --run CMD [--level 1]
+#   one_touch.py request --act merge --repo R --ref REF --sha SHA [--pr N] --session SID --run CMD --script S [--level 1]
+#        forma INTERNA do executor: a sessão pede por `bash ops/pr-merge-verified.sh <N> --one-touch-request`, que roda  (core-only)
+#        os gates e resolve repo, ref, sha e script sozinho (SAC-917). O --run tem de ser o `--one-touch` do executor.  (core-only)
 #   one_touch.py hook            < payload UserPromptSubmit (stdout: JSON additionalContext; exit 0 sempre)
 #   one_touch.py verify  --act merge --repo R --ref REF --sha SHA [--pr N] --session SID
 #        exit 0 viva · 3 viva mas o alvo mudou (o executor consome e recusa) · 1 não há/recusada
@@ -54,6 +56,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import sys
 import time
 import unicodedata
@@ -92,6 +95,77 @@ DECLARED_CHANNELS = {"prompt": 1, "slack-signed": 2, "passkey": 3}
 ACT_POLICY = {"merge": {"level": 1, "effect": "external",
                         "approvals_required": [{"role": "maestro", "scope": "execution", "min_level": 1}]}}
 OUT_OF_V1 = {"deploy", "firewall", "secret", "publish"}
+# (SAC-917, medido no merge do #1857 em 07/12) o hook ecoava o `run` do pedido, texto livre de quem pediu: o pedido feito à
+# mão com `--run "… --maestro"` virou «Rode agora: … --maestro», e o veto do MOAT nega isso à sessão. O comando que a
+# sessão roda depois da palavra é o `--one-touch` do executor; as flags do maestro nunca entram nele.
+MAESTRO_ONLY_FLAGS = ("--maestro", "--baton", "--dispensa", "--ci-inoperante", "--allow-draft", "--one-touch-request")
+HOW_TO_ASK = "peça pelo executor: bash ops/pr-merge-verified.sh <N> --one-touch-request (ele roda os gates e resolve repo, ref, sha e script)"  # (core-only)
+
+
+# o que a shell lê como operador, expansão ou glob dentro de UMA palavra (o shlex só separa por espaço): no diretório do
+# cd e no caminho do script, qualquer um destes faria o bash rodar outra coisa (revisão isolada de 07/12, 3ª passada)
+SHELL_META = re.compile(r"[;&|<>(){}*?\[\]~!#$`'\"\\]")
+
+
+def run_problem(run, target=None):
+    """'' se o `run` é o que a sessão pode rodar depois da palavra; senão o porquê. LISTA PERMITIDA, a gramática que o
+    executor grava: [cd DIR &&] bash <script> <N> [--repo dono/nome] [--foreign-repo] [--merge-commit] [--keep-branch]
+    [--assert-ancestor REF] --one-touch, lida como a shell lê (aspas contam), sem caractere de controle (a quebra de linha
+    encadeia comando), valor de flag que não começa por «-», o script pelo caminho absoluto literal do executor e, com o
+    alvo do pedido, o mesmo PR e o mesmo repo. O CONTEÚDO do script não se confere aqui: o `run` nomeia ${_PMV_DIR}/ops/…,
+    que não é o arquivo invocado quando o executor roda de cópia com outro nome ou por symlink, e quem amarra o conteúdo é
+    o verify, pelo script_sha256 do executor que roda. TETO: o `$'…'` do printf %q
+    (caractere de controle, acento sob locale C), metacaractere no caminho real e a ref fora de [A-Za-z0-9._/-] não passam:
+    falha fechada na mensagem (o hook diz o canônico) e no pedido à mão."""
+    raw = run or ""
+    if re.search(r"[\x00-\x1f\x7f]", raw):
+        return "o comando tem caractere de controle (a quebra de linha encadeia outro comando)"
+    try:
+        toks = shlex.split(raw)
+    except ValueError:
+        return "o comando não se lê (aspas desbalanceadas)"
+    if len(toks) >= 3 and toks[0] == "cd" and toks[2] == "&&":
+        if not toks[1].startswith("/") or SHELL_META.search(toks[1]):   # o executor grava o caminho absoluto literal
+            return "o diretório do cd não é um caminho absoluto literal"
+        toks = toks[3:]
+    if len(toks) < 4 or toks[0] != "bash" or not re.fullmatch(r"[1-9][0-9]{0,6}", toks[2]) or toks[-1] != "--one-touch":
+        return "o comando não é o `--one-touch` do executor do merge verificado"
+    target = target or {}
+    if type(target.get("pr")) is int and toks[2] != str(target["pr"]):
+        return "o PR do comando (#%s) não é o do pedido (#%d)" % (toks[2], target["pr"])
+    flags, bad, i = toks[3:-1], [], 0
+    while i < len(flags):
+        f, nxt = flags[i], (flags[i + 1] if i + 1 < len(flags) else "")
+        if f in ("--foreign-repo", "--merge-commit", "--keep-branch"):
+            i += 1
+        elif f == "--repo" and nxt[:1] not in ("", "-") and not SHELL_META.search(nxt) and slug_norm(nxt) and slug_norm(nxt) == (target.get("repo") or slug_norm(nxt)):
+            i += 2
+        elif f == "--assert-ancestor" and re.fullmatch(r"[A-Za-z0-9._][A-Za-z0-9._/-]*", nxt):
+            i += 2
+        else:
+            bad.append(f)
+            i += 1
+    if bad:
+        mae = sorted(set(t.split("=", 1)[0] for t in bad if t.split("=", 1)[0] in MAESTRO_ONLY_FLAGS))
+        if mae:
+            return "o comando traz %s, que a sessão não roda depois da palavra (flag do maestro, que o veto do MOAT ou o executor nega, ou o pedido)" % ", ".join(mae)
+        return "o comando traz %s, fora da forma que o executor grava" % ", ".join(bad[:3])
+    if not toks[1].startswith("/") or SHELL_META.search(toks[1]) or os.path.basename(toks[1]) != "pr-merge-verified.sh":
+        return "o script do comando não é o executor do merge verificado (o caminho absoluto literal dele)"
+    return ""
+
+
+def session_run(req):
+    """O comando que a sessão roda depois da palavra: o `run` do pedido quando coerente; senão o canônico do executor."""
+    ex = req.get("executor") or {}
+    run = ex.get("run", "")
+    if not run_problem(run, req.get("target")):
+        return run, ""
+    pr = (req.get("target") or {}).get("pr")
+    executor = os.path.join(ENGINE_ROOT, "ops", "pr-merge-verified.sh")
+    canon = "bash %s %s --one-touch" % (shlex.quote(executor), pr if type(pr) is int else "NUMERO_DO_PR")
+    # a nota não repete as flags do pedido: o que se diz à sessão é só o que ela pode rodar
+    return canon, "o comando gravado no pedido não é o que a sessão roda depois da palavra; da próxima vez, %s" % HOW_TO_ASK
 
 
 def state_dir():
@@ -273,7 +347,11 @@ def cmd_request(argv):
         return 1
     sha, repo, ref = a.get("sha", ""), a.get("repo", "").lower(), a.get("ref", "")
     if not re.fullmatch(r"[0-9a-f]{40}", sha) or not re.fullmatch(r"[a-z0-9._-]+/[a-z0-9._-]+", repo) or not ref.startswith("refs/"):
-        print("✗ alvo ilegível (repo '%s', ref '%s', sha '%s'): o pedido precisa de repo + ref completo + sha." % (repo, ref, sha))
+        print("✗ alvo ilegível (repo '%s', ref '%s', sha '%s'): o pedido precisa de repo + ref completo + sha; %s." % (repo, ref, sha, HOW_TO_ASK))
+        return 1
+    why = run_problem(a.get("run", ""), {"repo": repo, "pr": int(a["pr"]) if re.fullmatch(r"[1-9][0-9]{0,6}", a.get("pr", "")) else None})
+    if why:
+        print("✗ --run recusado: %s. Depois da palavra a sessão roda `<N> --one-touch`; %s." % (why, HOW_TO_ASK))
         return 1
     target = {"repo": repo, "ref": ref, "sha": sha}
     if a.get("pr"):
@@ -288,7 +366,7 @@ def cmd_request(argv):
                      "args": [act, repo, ref, sha] + ([a["pr"]] if a.get("pr") else [])},
     }
     if not req["executor"]["script_sha256"]:
-        print("✗ não li o script do executor (--script): o hash do pedido cobre o conteúdo dele.")
+        print("✗ não li o script do executor (--script): o hash do pedido cobre o conteúdo dele; %s." % HOW_TO_ASK)
         return 1
     req["hash"] = digest(req)
     root = ensure_dirs()
@@ -406,7 +484,7 @@ def hook_numbered(payload, sid, prs, prompt):
                              HOOK_BUDGET_S - (time.time() - t0), "os arquivos do PR")
             hit = [f for f in files if RATCHET_RE.fullmatch(f.strip())]
             if hit:
-                raise LookupError("este PR muda a catraca (%s): peço o pedido com o sha na tela e você responde «pode rodar»" % ", ".join(hit[:3]))
+                raise LookupError("este PR muda a catraca (%s): a sessão pede com bash ops/pr-merge-verified.sh %d --one-touch-request (o sha na tela) e você responde «pode rodar»" % (", ".join(hit[:3]), n))  # (core-only)
             age = head_age_s(slug, sha, HOOK_BUDGET_S - (time.time() - t0))
             if age < HOOK_HEAD_MIN_AGE():
                 raise LookupError("o PR acabou de mudar (head @%s há %ds); repita a frase" % (sha[:7], max(0, int(age))))
@@ -484,7 +562,7 @@ def cmd_hook(_argv):
     req_path = os.path.join(root, "requests", sid + ".json")
     if not os.path.isfile(req_path):
         if norm_phrase(prompt) in PHRASES:
-            hook_say("«pode rodar» sem ato pendente nesta sessão: nada foi autorizado. A sessão prepara o ato primeiro (o executor pede e mostra a linha «responda: pode rodar»).")
+            hook_say("«pode rodar» sem ato pendente nesta sessão: nada foi autorizado. A sessão prepara o ato primeiro: %s, e ele mostra a linha «responda: pode rodar»." % HOW_TO_ASK)
         return 0
     if any(m in low for m in FOREIGN_MARKERS):
         hook_say("✗ não autorizei: mensagem com moldura de outra sessão ou do sistema nunca autoriza. Só a frase digitada pelo maestro, sozinha.")
@@ -502,7 +580,7 @@ def cmd_hook(_argv):
             raise ValueError("o pedido é de outra sessão")
         age = time.time() - parse_utc(req["created_at"])
         if age > REQUEST_MAX_AGE_S or age < -60:
-            hook_say("✗ não autorizei: o pedido de %s caducou (30 min sem a palavra). A sessão prepara de novo." % req["created_at"][11:16])
+            hook_say("✗ não autorizei: o pedido de %s caducou (30 min sem a palavra). A sessão prepara de novo: %s." % (req["created_at"][11:16], HOW_TO_ASK))
             act_log("grant", ["pedido %s velho (%ds)" % (req.get("hash", "?")[:12], age)], False, "recusado · pedido caducou")
             return 0
         now = time.time()
@@ -526,9 +604,10 @@ def cmd_hook(_argv):
     act_log("grant", ["aprovação %s do pedido %s" % (appr["hash"], req["hash"]), "canal prompt · prompt_id %s" % appr["evidence"]["prompt_id"]],
             True, "autorizado · act=%s level=1 wait_s=%d target=%s" % (req["act"], wait, short_target(req)))
     usage("grant", req["act"], 1, wait, short_target(req), "granted")
-    run = (req.get("executor") or {}).get("run", "")
+    # (SAC-917) o comando dito é o que a sessão pode rodar: o `run` do pedido só quando ele é o `--one-touch` do executor
+    run, note = session_run(req)
     # o hook não vê a origem (a entrada do transcript nasce depois dele): a promessa é condicional, e diz a condição
-    hook_say("✓ palavra registrada (nível 1, 10 min, uso único): %s %s. Vale se o maestro DIGITOU a frase (sugestão aceita não autoriza); o executor confere no transcript. Rode agora: %s" % (req["act"], short_target(req), run))
+    hook_say("✓ palavra registrada (nível 1, 10 min, uso único): %s %s. Vale se o maestro DIGITOU a frase (sugestão aceita não autoriza); o executor confere no transcript. Rode agora: %s%s" % (req["act"], short_target(req), run, (". Nota: " + note) if note else ""))
     return 0
 
 

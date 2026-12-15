@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+r"""scene_viewer_check.py: guarda estática dos visores da cena (SAC-1211).
+
+Uso:
+  python3 -I scene_viewer_check.py [<pasta-do-viewer>]      (padrão: viewer/ ao lado deste arquivo)
+
+Regras (cada uma tem caso e mutante em run_scene_selftests):
+  external-url     o visor nunca depende de serviço externo (nada de CDN). A guarda lê o VALOR INTEIRO de cada string entre
+                   aspas (atributo, literal de JS ou de CSS, até a aspa que fecha, sem teto) e de cada valor sem aspas de
+                   atributo que busca recurso ou de url(): tira «\t», «\r» e «\n» (o navegador os remove), decodifica as
+                   entidades HTML nos *.html (html.unescape), tira o branco e o controle iniciais (U+0000..U+0020) e só
+                   então julga. Valor que começa com «//», «\\», «/\», «\/» ou «///» conta sempre como externo (o
+                   visor não tem motivo para o relativo ao protocolo); valor que começa com esquema («http:»,
+                   «https:host», «ftp:», «data:», …) conta como externo se o host não for exatamente 127.0.0.1, localhost
+                   ou [::1] (palavra seguida de «: » e espaço é prosa, não esquema). O host sai do parse WHATWG (o separador aceita «/» e
+                   «\», o userinfo cai no último «@») e falha FECHADO: «\», «%», «&», «)», espaço ou outro caractere fora
+                   do alfabeto de host na autoridade (o host então dependeria de quem lê o texto) conta como externo, e
+                   o «]» de um literal IPv6 tem de fechar o host ou vir antes de «:» («[::1].evil.example» é externo).
+                   O valor de srcdoc (depois do html.unescape) é outro documento HTML e é varrido de novo como HTML,
+                   até 8 níveis; srcdoc mais fundo que isso é defeito. O achado de dentro pode sair repetido no nível
+                   de fora (o texto de dentro segue no de fora): barulho, nunca omissão.
+                   Valem ainda: URL http(s)/ws(s) em qualquer lugar (comentário incluso), «//host» ou «\\host» em src,
+                   href, (form)action, poster, data, background, ping, (image)srcset, url() e import, o literal «'//»,
+                   «"//» ou «`//» nos .js e no script inline do HTML, e nenhum WebSocket/EventSource nos visores (no
+                   scene3d.js quem barra é o 3d-own-state). A única URL aceita fora do loopback é o namespace XML do SVG,
+                   e só como argumento de createElementNS ou numa declaração const/let/var *NS: um identificador que o
+                   navegador nunca busca.
+                   LIMITE: a guarda pega o descuido textual; a barreira contra serviço externo é o CSP do scene_server,
+                   que a bancada confere em toda resposta. Ficam de fora URL montada por concatenação ou template, escape
+                   de JS ou CSS no esquema ou no separador («htt\x70://», «\2f» em CSS, «https:\/\/» em JS), URL sem
+                   aspas quebrada por tab ou linha e «<meta http-equiv=refresh>».
+  3d-own-state     o scene3d.js lê a cena só por /api/scene e /api/state (exatamente um «fetch(» no arquivo, e todo
+                   getJSON('…') aponta para essas rotas), não guarda estado próprio (storage, socket ou import dinâmico) e
+                   nunca deriva a aparência do ator de outra coisa que não a função de estado do adaptador: nada de
+                   scene.states, binding, stale_after ou nomes de classe medida, e a pose vem do visual do ator.
+                   LIMITE: a guarda não vê pose derivada de a.class; ela confere que o trecho da pose lida do visual
+                   aparece uma vez.
+  3d-no-fallback   o scene3d.js cai no 2D (location.replace para /?3d=no-webgl) quando falta WebGL e para /?3d=shader quando
+                   o shader não compila ou não liga, e o 2D (scene.js) lê esses mesmos parâmetros para avisar, cada um com
+                   o seu texto (falha de shader não é «sem WebGL»); o mesmo para o contexto perdido (/?3d=context-lost).
+                   As âncoras são contadas no JS depois de um stripper de comentários simples, que não é um tokenizador.
+                   LIMITE: o stripper não tokeniza literal de regex nem `${}` aninhado; âncora dentro de string conta. Um
+                   comentário comum some, mas o que fica atrás de um literal de regex com aspa («/"/») sobrevive (r8).
+                   Esta é a metade estática; a bancada também mede a queda num navegador headless quando há um.
+
+Saída: 0 limpo · 1 ao menos um defeito (uma linha por defeito: «viewer-check: <código> <arquivo>: <mensagem>», em inglês,
+contrato de máquina) · 2 não mediu (pasta, scene3d.js ou scene.js ausente, ou arquivo ilegível).
+"""
+import html
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LOOPBACK = {"127.0.0.1", "localhost", "[::1]"}
+NAMESPACES = {"http://www.w3.org/2000/svg"}   # identificadores, nunca buscados
+URL_RE = re.compile(r"(?:https?|wss?):[/\\]{2}[^\s'\"`)<>]+", re.I)   # WHATWG: «/» e «\» valem como separador
+PROTO_RELATIVE_RE = re.compile(r"""(?:\b(?:src|href|(?:form)?action|poster|data|background|ping)\s*=\s*["']?|url\(\s*["']?|@import\s*["']|\bfrom\s*["']|import\(\s*["'])[/\\]{2}""", re.I)
+SRCSET_RE = re.compile(r"""\b(?:image)?srcset\s*=\s*(?:(["'])(?:(?:(?!\1)[^,])*,)*)?\s*[/\\]{2}""", re.I)   # em qualquer candidato
+JS_PROTO_RELATIVE_RE = re.compile(r"""["'`][/\\]{2}""")   # fetch('//host'), fetch('///host'), fetch('\\\\host'): nada se exige depois
+SOCKET_RE = re.compile(r"\b(?:WebSocket|EventSource)\b")   # o visor só faz polling em /api/state
+HOST_SAFE_RE = re.compile(r"[A-Za-z0-9.\-_:\[\]@]*")   # alfabeto da autoridade; fora dele, o host não é lido, falha fechado
+SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:(?=[^\s]|$)")   # começo de valor com esquema (RFC 3986); «Atrasada: …» é prosa
+SLASHES_START_RE = re.compile(r"[/\\]{2}")   # «//», «\\», «/\», «\/», «///»: relativo ao protocolo
+LIST_ATTR_RE = re.compile(r"\b(?:ping|(?:image)?srcset)\s*=\s*$", re.I)   # atributos cujo valor é uma lista de URLs
+NS_CONTEXT_RE = re.compile(r"(?:\bcreateElementNS\s*\(|\b(?:const|let|var)\s+[\w$]*NS\s*=)\s*$")   # onde o namespace vale: createElementNS(… ou const *NS =
+FORBIDDEN_3D = [
+    (re.compile(r"\b(?:XMLHttpRequest|WebSocket|EventSource|localStorage|sessionStorage|indexedDB)\b"), "keeps or fetches state outside /api/state"),
+    (re.compile(r"\bimport\s*\("), "dynamic import"),
+    (re.compile(r"\bscene\.states\b"), "reads scene.states: the look must come from the actor's state function"),
+    (re.compile(r"\bbinding\b"), "reads a binding: resolving classes is the adapter's job"),
+    (re.compile(r"\bstale_after\b"), "computes staleness: the adapter's status says it"),
+    (re.compile(r"\b(?:ACTIVE|IDLE_WITH_QUEUE|IDLE_WITH_BACKLOG|IDLE_NO_QUEUE|UNREACHABLE|PARKED|PARK_UNMEASURED)\b"), "names a measured class"),
+]
+FALLBACK_CALL = "if (!gl) { fallback2D(); return; }"
+FALLBACK_DEF = "function fallback2D(reason = 'no-webgl') { location.replace(`/?3d=${reason}`); }"   # a queda é a definição, não um texto solto
+POSE_FROM_VISUAL = "const v = a.visual || {}, pose = v.pose || 'away'"
+FALLBACK_ANNOUNCE = "fell === 'no-webgl'"   # o 2D lê o MESMO parâmetro que o 3D manda
+FALLBACK_SHADER = "{ fallback2D('shader'); return; }"   # shader ou link falho: motivo próprio, nunca «sem WebGL»
+SHADER_ANNOUNCE = "fell === 'shader'"
+FALLBACK_CONTEXT = "fallback2D('context-lost')"   # contexto perdido sem restauração: motivo próprio
+CONTEXT_ANNOUNCE = "fell === 'context-lost'"
+FELL_GATE = "if (fell === 'no-webgl' || fell === 'shader' || fell === 'context-lost') {"   # o aviso abre para os três motivos
+FELL_TEXT_USE = "note.textContent = FELL_TEXT[fell];"   # cada motivo tem o seu texto, e o aviso usa o do motivo
+FELL_TEXT_KEYS = ("'no-webgl': '", "'shader': '", "'context-lost': '")
+
+
+def strip_js_comments(src):
+    """O JS sem comentários («//…» e «/*…*/»), com strings e templates intactos. Não é tokenizador: literal de regex e
+    `${}` aninhado não são lidos, e o texto dentro de string conta (LIMITE declarado no topo)."""
+    out, i, n, quote = [], 0, len(src), None
+    while i < n:
+        c = src[i]
+        if quote:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(src[i + 1]); i += 2; continue
+            if c == quote:
+                quote = None
+            i += 1; continue
+        if c in "'\"`":
+            quote = c; out.append(c); i += 1; continue
+        if src.startswith("//", i):
+            j = src.find("\n", i); i = n if j < 0 else j; continue
+        if src.startswith("/*", i):
+            j = src.find("*/", i + 2); i = n if j < 0 else j + 2; out.append(" "); continue
+        out.append(c); i += 1
+    return "".join(out)
+
+
+C0_AND_SPACE = "".join(map(chr, range(0x21)))   # o parse de URL tira U+0000..U+0020 do começo do valor (WHATWG)
+UNQUOTED_RE = re.compile(r"""(?:\b(?:src|href|(?:form)?action|poster|data|background|ping|(?:image)?srcset)\s*=\s*|url\(\s*)([^\s"'`>)]+)""", re.I)
+
+
+def quoted_values(text, is_html):
+    """Cada string entre aspas, lida a partir de TODA aspa (abertura ou não: um apóstrofo da prosa não esconde a URL
+    que vem depois). Devolve (início, valor normalizado): entidades HTML decodificadas nos *.html, depois sem «\t\r\n»
+    e sem o branco e o caractere de controle iniciais (U+0000..U+0020), como o parse de URL faz em qualquer contexto."""
+    for i, q in enumerate(text):
+        if q not in "'\"`":
+            continue
+        close = text.find(q, i + 1)
+        if close < 0:
+            continue
+        val = text[i + 1:close]
+        if is_html:
+            val = html.unescape(val)
+        yield i, re.sub(r"[\t\r\n]", "", val).lstrip(C0_AND_SPACE)
+
+
+def unquoted_values(text, is_html):
+    """Valor SEM aspas de atributo que busca recurso e de url(): «src=https:host», «url(https:host)»."""
+    for m in UNQUOTED_RE.finditer(text):
+        val = html.unescape(m.group(1)) if is_html else m.group(1)
+        yield m.start(1), val.lstrip(C0_AND_SPACE)
+
+
+def ns_allowed(text, quote_at, url):
+    """O namespace do SVG só vale como argumento de createElementNS ou valor de uma constante *NS."""
+    return url in NAMESPACES and bool(NS_CONTEXT_RE.search(text[max(0, quote_at - 80):quote_at]))
+
+
+def value_is_external(val):
+    """Julga um valor inteiro: começa com esquema ou com duas barras (de qualquer lado) e o host não é exatamente o
+    loopback. None quando o valor não é URL com autoridade (caminho relativo, texto)."""
+    if SLASHES_START_RE.match(val):
+        return True   # relativo ao protocolo: o visor não tem motivo para usá-lo, nem para o loopback
+    m = SCHEME_RE.match(val)
+    if not m:
+        return None
+    return host_of(val) not in LOOPBACK
+
+
+def host_of(url):
+    """O host pelo parse WHATWG: depois do esquema, toda barra («/» ou «\») cai; a autoridade vai até «/», «?» ou «#»;
+    o userinfo cai no último «@». Fora do alfabeto de host na autoridade («\», «%», «&», «)», espaço…): None."""
+    m = SCHEME_RE.match(url)
+    if not m:
+        return None
+    rest = url[m.end():].lstrip("/\\")
+    auth = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    if not auth or not HOST_SAFE_RE.fullmatch(auth):
+        return None   # «\» (WHATWG o lê como «/», JS e CSS como escape), «%» ou «&»: o host depende do leitor, falha fechado
+    host = auth.rsplit("@", 1)[-1]   # «http://localhost:80@evil.example/» vai a evil.example: o userinfo cai primeiro
+    if host.startswith("["):
+        literal, close, after = host.partition("]")
+        if not close or (after and not after.startswith(":")):
+            return None   # «[::1].evil.example»: o «]» tem de fechar o host ou vir antes da porta, senão falha fechado
+        return literal + "]"
+    return host.split(":", 1)[0].lower()
+
+
+SRCDOC_MAX_DEPTH = 8   # srcdoc dentro de srcdoc além disso é defeito, nunca recursão sem teto (1100 níveis = RecursionError)
+SRCDOC_RE = re.compile(r"""\bsrcdoc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'`>]+))""", re.I)
+
+
+def scan_external(name, text, is_html, defects, depth=0):
+    """A regra external-url sobre um texto. Nos *.html, o valor de cada srcdoc (depois do html.unescape) é outro
+    documento HTML: ele é varrido de novo, como HTML, até não sobrar srcdoc aninhado; além de SRCDOC_MAX_DEPTH
+    níveis, o aninhamento é ele mesmo um defeito (o visor não tem motivo para isso)."""
+    if is_html:
+        for m in SRCDOC_RE.finditer(text):
+            if depth >= SRCDOC_MAX_DEPTH:
+                defects.append(("external-url", name, f"srcdoc nested deeper than {SRCDOC_MAX_DEPTH} levels: not read, counted as external"))
+                break
+            inner = html.unescape(next(g for g in m.groups() if g is not None))
+            scan_external(f"{name} (srcdoc)", inner, True, defects, depth + 1)
+    seen = set()
+    for at, val in list(quoted_values(text, is_html)) + list(unquoted_values(text, is_html)):
+        # ping e (image)srcset levam uma lista: cada item é um valor inteiro
+        items = re.split(r"[\s,]+", val) if LIST_ATTR_RE.search(text[max(0, at - 40):at]) else [val]
+        for item in items:
+            if value_is_external(item) and not ns_allowed(text, at, item) and item not in seen:
+                seen.add(item)
+                defects.append(("external-url", name, f"external URL {item!r}: the viewer must not depend on an external service"))
+    for m in URL_RE.finditer(text):
+        url = m.group(0).rstrip(".,;")
+        quote_at = m.start() - 1 if m.start() and text[m.start() - 1] in "'\"`" else m.start()
+        if url in seen or ns_allowed(text, quote_at, url) or host_of(url) in LOOPBACK:
+            continue
+        defects.append(("external-url", name, f"external URL {url!r}: the viewer must not depend on an external service"))
+    for rx in (PROTO_RELATIVE_RE, SRCSET_RE) + ((JS_PROTO_RELATIVE_RE,) if is_html or name.endswith(".js") else ()):
+        for m in rx.finditer(text):
+            defects.append(("external-url", name, f"protocol-relative reference near {text[m.start():m.end() + 30]!r}"))
+    if name != "scene3d.js" and not name.endswith(".css"):   # o scene3d.js já responde por isso em 3d-own-state
+        for m in SOCKET_RE.finditer(text):
+            defects.append(("external-url", name, f"{m.group(0)!r}: the viewer only polls /api/state, it opens no socket or stream"))
+
+
+def check(viewer):
+    defects = []
+    names = sorted(n for n in os.listdir(viewer) if n.endswith((".html", ".js", ".css")))
+    for name in names:
+        with open(os.path.join(viewer, name), encoding="utf-8") as fh:
+            scan_external(name, fh.read(), name.endswith(".html"), defects)
+    js3d = os.path.join(viewer, "scene3d.js")
+    with open(js3d, encoding="utf-8") as fh:
+        src = fh.read()
+    code3d = strip_js_comments(src)
+    for rx, why in FORBIDDEN_3D:
+        for m in rx.finditer(src):
+            defects.append(("3d-own-state", "scene3d.js", f"{m.group(0)!r}: {why}"))
+    fetches = len(re.findall(r"\bfetch\s*\(", src))
+    if fetches != 1:
+        defects.append(("3d-own-state", "scene3d.js", f"{fetches} fetch() calls: exactly one, inside getJSON, is expected"))
+    for m in re.finditer(r"\bgetJSON\(\s*(['\"`])([^'\"`]*)", src):
+        if not (m.group(2).startswith("/api/scene") or m.group(2).startswith("/api/state")):
+            defects.append(("3d-own-state", "scene3d.js", f"getJSON({m.group(2)!r}): only /api/scene and /api/state are read"))
+    if code3d.count(POSE_FROM_VISUAL) != 1:
+        defects.append(("3d-own-state", "scene3d.js", f"the pose is not read from the actor's visual ({POSE_FROM_VISUAL!r})"))
+    if code3d.count(FALLBACK_CALL) != 1 or code3d.count(FALLBACK_DEF) != 1:
+        defects.append(("3d-no-fallback", "scene3d.js", f"missing {FALLBACK_CALL!r} or the definition {FALLBACK_DEF!r}"))
+    if code3d.count(FALLBACK_SHADER) != 1:
+        defects.append(("3d-no-fallback", "scene3d.js", f"a failed shader or link does not fall back with its own reason ({FALLBACK_SHADER!r})"))
+    if code3d.count(FALLBACK_CONTEXT) != 1:
+        defects.append(("3d-no-fallback", "scene3d.js", f"a lost context does not fall back with its own reason ({FALLBACK_CONTEXT!r})"))
+    with open(os.path.join(viewer, "scene.js"), encoding="utf-8") as fh:
+        js2d = strip_js_comments(fh.read())
+    if FALLBACK_ANNOUNCE not in js2d or "mode-note" not in js2d:
+        defects.append(("3d-no-fallback", "scene.js", f"the 2D does not read {FALLBACK_ANNOUNCE!r} to announce the fallback"))
+    if SHADER_ANNOUNCE not in js2d:
+        defects.append(("3d-no-fallback", "scene.js", f"the 2D does not read {SHADER_ANNOUNCE!r}: a shader failure would read as «no WebGL»"))
+    if CONTEXT_ANNOUNCE not in js2d:
+        defects.append(("3d-no-fallback", "scene.js", f"the 2D does not read {CONTEXT_ANNOUNCE!r}: a lost context would go unannounced"))
+    if js2d.count(FELL_GATE) != 1:
+        defects.append(("3d-no-fallback", "scene.js", f"the 2D does not read every fallback reason where it announces ({FELL_GATE!r})"))
+    missing = [k for k in FELL_TEXT_KEYS if k not in js2d]
+    if FELL_TEXT_USE not in js2d or missing:
+        defects.append(("3d-no-fallback", "scene.js", f"each fallback reason needs its own text ({FELL_TEXT_USE!r}; missing keys: {missing})"))
+    return defects
+
+
+def main(argv):
+    viewer = argv[0] if argv else os.path.join(HERE, "viewer")
+    if not all(os.path.isfile(os.path.join(viewer, n)) for n in ("scene3d.js", "scene.js")):
+        print(f"viewer-check: NOT MEASURED: {viewer} has no scene3d.js or scene.js", file=sys.stderr)
+        return 2
+    try:
+        defects = check(viewer)
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"viewer-check: NOT MEASURED: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+    for code, name, msg in defects:
+        print(f"viewer-check: {code} {name}: {msg}")
+    return 1 if defects else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

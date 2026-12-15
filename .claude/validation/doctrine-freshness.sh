@@ -69,6 +69,9 @@
 #     · doc FORA da lista, SEM verified_at, contendo TOKEN GATILHO (enumerados abaixo)
 #       → SOFT (LEXICAL) "usa linguagem sensível-ao-tempo sem verified_at, é snapshot?".
 #       Convenção-COM-rede: pega o que a lista dura ainda não enumerou, sem reprovar.
+#       NÃO lê: cerca ```, trecho em crase, nem token colado a - _ . / OU a letra ou número (identificador,
+#       caminho ou palavra maior: «atualizada» não é «atual»; o ponto de fim de frase não conta).
+#       Corte do falso-positivo de campo SAC-1186.
 #
 # ---------------------------------------------------------------------------
 # (3) RELÓGIO (pressuposto) — REUSA a lógica de a2a-verify.sh
@@ -477,7 +480,25 @@ if [ -d "${KB_ROOT}" ]; then
     # (`getLatestRuns`) ou num env-example é CÓDIGO, não afirmação doutrinária em prosa — não
     # é o que esta rede pega. Varrer código gerava uma classe inteira de falso-positivo (docker,
     # exemplos). O awk alterna dentro/fora da cerca ``` e só entrega a PROSA ao grep.
+    # PULA CÓDIGO INLINE E IDENTIFICADOR (SAC-1186): o falso-positivo de campo era `pulse-latest.tsv`
+    # em crase (scene-projection.md) acendendo SOFT em todo adotante. Dois cortes, cada um com o seu
+    # mutante na bancada: (1) o sed apaga os trechos em crase da linha, pareando as crases na ordem;
+    # (2) o token só conta com borda FORA de [-_./[:alnum:]] dos dois lados,
+    # então `foo_latest`, pulse-latest.tsv, v1/latest e getLatestRuns são identificador, não afirmação.
+    # Exceção à direita: o ponto seguido de não-alfanumérico (ou fim de linha) é fim de frase, e
+    # «… é o latest.» segue prosa; só «latest.tsv» (ponto + alfanumérico) é extensão de arquivo.
+    # O 2º grep reextrai só o token para o relato. «a versão latest» em prosa segue casando.
+    # LIMITES MEDIDOS (revisor do pre-pr, não bloqueiam; rede SOFT-only): crase sem par no MEIO da linha
+    # desloca o pareamento e esconde a prosa até a crase seguinte; itálico com sublinhado (_latest_)
+    # conta como identificador (0 ocorrências na KB em 2026-12-13); crase dupla (``latest``) ainda
+    # acende (lado conservador); dois gatilhos separados por UM espaço saem como um só no relato (o
+    # doc acende do mesmo jeito). A borda de letra/número é limite de palavra: «A versão atualizada é a 4.2.»
+    # acendia em origin/main por «versão atual» dentro de «atualizada» e agora não acende. Também calam (0 na KB
+    # em 2026-12-13, refutador do SAC-1186): __latest__, latest/estável, atual-estável, «latest.Depois» (ponto
+    # sem espaço) e v1.latest.
     hits="$(awk '/^[[:space:]]*```/{c=!c; next} !c' "${abs}" 2>/dev/null \
+             | sed -E 's/`[^`]*`//g' \
+             | grep -ioE "(^|[^-_./[:alnum:]])(${_re})([^-_./[:alnum:]]|[.]([^[:alnum:]]|$)|$)" 2>/dev/null \
              | grep -ioE "${_re}" 2>/dev/null | sort -u | tr '\n' ',' | sed 's/,$//' || true)"
     [ -n "${hits}" ] || continue
     say "SOFT" "LEXICAL" "${rel}" "usa linguagem sensível-ao-tempo (${hits}) sem verified_at — é snapshot? Se afirma lineup/versão/GA, carimbe verified_at+source (ou promova à lista world-facing); se é atemporal, ignore (rede frágil, SOFT-only)"

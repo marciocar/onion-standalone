@@ -11,7 +11,7 @@
 | Comandos invocáveis | **109** |
 | Agentes | **51** |
 | Skills | **15** |
-| Knowledge Bases | **128** |
+| Knowledge Bases | **131** |
 
 ## Comandos por categoria (11 categorias + root)
 

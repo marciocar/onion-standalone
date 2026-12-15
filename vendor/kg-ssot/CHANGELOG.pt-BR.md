@@ -10,6 +10,209 @@ Esta é a tradução; a fonte é o [CHANGELOG.md](CHANGELOG.md) em inglês. As r
 
 ## [Unreleased]
 
+## [4.75.0] - 2026-12-13
+
+Nenhuma mudança de contrato (segue v4.36) e nenhuma mudança de veredito de comando: o `spec/release.json` ganha um
+objeto `change` que declara a classe da release para a ferramenta que automatiza a atualização, e esta release é a
+primeira a levá-lo (`class: feature`, `contract_changed: false`, `verdicts_changed: false`): uma `feature` é comportamento novo numa
+ferramenta que viaja, ou um campo novo que o consumidor lê numa superfície que viaja, como este. A identidade do contrato
+não muda, e o gate não traz dívida de catraca para aceitar. O que o consumidor vê é novo: o objeto `change` no
+`spec/release.json` e a seção dele no ADOPTING e no capítulo 6 do manual; as ferramentas, a saída delas e os outros
+arquivos não mudam.
+
+### Adicionado
+
+- **O `spec/release.json` declara a classe da mudança (SAC-1184).** Um objeto `change` no topo diz que tipo de release
+  ela é, para a ferramenta que automatiza a atualização: `class` (`security`, `breaking`, `contract`, `feature`,
+  `fix` ou `cosmetic`, uma por release, a mais alta que se aplica), `contract_changed`, `verdicts_changed`, `scope` (a
+  ferramenta e a flag ou a visão, como `kg_audit --view profile xlsx`) e `advisories` (o id GHSA ou OSV, ou a URL, do
+  que uma release `security` corrige). O CI da release confere a declaração contra a tag anterior: a classe casa com o
+  salto de versão, o `contract_changed` casa com o contrato (a versão e o nome e o conteúdo dos schemas), o
+  `verdicts_changed: false` e o `cosmetic` casam com o diff (nos vereditos, os schemas do contrato, o mapa dos perfis
+  estritos, o validador e o gate com os imports e, do lado conservador, a suíte e o schema do perfil estrito; sem o
+  `kg_i18n.py`, a tabela das identidades, o `spec/release.json`, o `spec/examples/` e os schemas de saída), e o arquivo
+  de `tools/` ou de `spec/` que o adotante deixa de receber (apagado, renomeado, fora do `files` ou de um perfil, ou
+  movido para o `mirror_only`) pede `breaking`; a suíte (`spec/conformance/`), que é para quem escreve leitores, só
+  conta no diff. Uma release `cosmetic` também só muda o `spec/release.json` em `version`, `tag` e `change`, e entrega o
+  mesmo conjunto de arquivos em `tools/` e `spec/`, nos `files` e em cada perfil. Release sem o campo (toda tag anterior a esta) tem classe não declarada. O sentido de cada chave está no
+  [ADOPTING.pt-BR.md](ADOPTING.pt-BR.md#ler-a-classe-da-mudança-desde-a-4750).
+
+## [4.74.0] - 2026-12-13
+
+Nenhuma mudança de contrato (segue v4.36) e nenhuma mudança de veredito de comando: no `xlsx`, o `kg_audit --view
+profile` grava o texto decimal do contrato como célula numérica, e a tabela de preço soma. A identidade do contrato não
+muda, e o gate não traz dívida de catraca para aceitar. O que o consumidor vê é novo: as células numéricas da saída
+`xlsx` da visão profile; o `csv`, o `json` e as outras visões e comandos não mudam.
+
+### Mudado
+
+- **`kg_audit --view profile`: o texto decimal vira célula numérica no `xlsx` (SAC-1138).** Antes, todo valor saía
+  como célula de texto, e um preço como `"340.00"` não somava. Agora o valor que é texto e casa com o decimal do
+  contrato (`^-?[0-9]+(\.[0-9]+)?$`, o padrão do `x_price_item` no v4.35) é gravado como número, com as casas do texto
+  no formato (`0.00` para `"340.00"`, `0.000` para `"0.105"`). O número YAML, o texto que não é decimal (`"1,5"`,
+  `"1e3"`), o texto com zero à esquerda na parte inteira (`"007"`, `"00123"`, um código ou um CEP que perderia os zeros) e o decimal com mais de 15 dígitos significativos ou mais de 30 casas (o teto do Excel) seguem texto, para
+  não perder precisão calado. O `csv` e o `json` não mudam, e os mesmos grafos seguem dando os mesmos bytes.
+
+## [4.73.0] - 2026-12-12
+
+Contratos v4.35 e v4.36, só SHOULD: nenhum grafo que passava reprova, e nenhum veredito MUST muda. O item de tabela
+de preço ganha um perfil canônico, o `x_price_item`, só com o núcleo que uma decisão selada em 2026-12-11 assentou, e
+o perfil de verificação pede de quem é a verdade externa sempre que houver uma. O `strict-1` não muda. O contrato
+SHOULD muda, então o gate imprime o aviso `· identidade` uma vez; os códigos novos são dívida herdada num nó intacto.
+O que o consumidor vê é novo: os avisos do `x_price_item`, o `form.required.node.x_verification.external_relation` e a
+correção da dívida herdada do gate para um código que se repete no nó. A suíte vai de 1068 a 1087 casos.
+
+### Adicionado
+
+- **Contrato v4.35: o item de tabela de preço, `x_price_item`.** Um perfil de nó aberto, em qualquer nó: não fecha as
+  chaves e não exige campo, e o perfil que não é mapa não é julgado.
+  - **O preço é texto decimal.** `price`, `unit_amount` e `flat_amount`, no perfil e em cada item de `tiers`, vão como
+    texto decimal entre aspas (`"0.10"`, `"-1.75"`, `"300"`), na unidade maior da moeda. O número sem aspas alerta
+    como `form.type.node.x_price_item.<campo>`: o YAML lê `0.1` como ponto flutuante binário, e `0.1 + 0.2` dá
+    `0.30000000000000004`. O texto que não é decimal (vírgula, expoente, símbolo de moeda) alerta como
+    `form.pattern.node.x_price_item.<campo>`. Em `tiers`, o campo é `tiers.unit_amount` ou `tiers.flat_amount`.
+  - **O item não é arredondado, e o arredondamento é do faturamento.** O preço não tem teto de casas. O modo, a etapa
+    e o incremento do arredondamento são regra da fatura, fora do item, e o contrato não prescreve modo.
+  - **A moeda é a ISO 4217 em maiúsculas.** `price_currency` tem três letras A-Z; fora disso, alerta como
+    `form.pattern.node.x_price_item.price_currency` (minúsculas, como `brl`) ou
+    `form.type.node.x_price_item.price_currency` (um número, como 986).
+  - **Texto livre, e a fonte no `provenance`.** A categoria e as outras chaves são livres; a fonte com a página vai no
+    `provenance` do nó, sem campo novo. Pacote, mínimo ou máximo com período, `unit_code` e a precedência entre
+    vigências ficam fora do perfil até uma fonte os assentar.
+  - **O que o seu gate vê.** O contrato SHOULD muda, então o gate imprime o aviso `· identidade` uma vez, e o
+    `kg_gate.py --update` grava a identidade nova. Os códigos novos olham só o próprio nó, então entram no
+    `INHERIT_SINCE` (v4.35): num nó intacto são dívida herdada, não piora. O gate agora conta cada ocorrência de um
+    código no nó ao decidir a herança, então o nó cujas três faixas levam número sem aspas é herdado inteiro. Medido em
+    2026-12-11, nenhum grafo rastreado deste repositório fora da suíte e das fixtures de teste, nem do core no head
+    daquele dia, usa `x_price_item` como chave, então ninguém ganha dívida nova hoje. A suíte ganha 15 casos em
+    `latest/form/price-item/`, seis deles das três linhas sintéticas que o hub do pedido mandou: vai de 1068 a 1083
+    casos.
+- **Contrato v4.36: a verdade externa pede a relação.** Um `x_verification` com `external_truth` em texto não vazio e
+  sem `external_relation` alerta como `form.required.node.x_verification.external_relation`, em qualquer verdict.
+  Sem essa chave, o `integrity.verification-diverged-without-third-party` (v4.34) não pode disparar, e a refutação
+  contra uma fonte da própria organização passava calada, que é o caso que esse aviso existe para pegar. A sugestão
+  veio do primeiro adotante do perfil, e uma decisão selada em 2026-12-11 a fez só aviso. O `external_truth` vazio,
+  só com espaço ou fora de texto não pede a relação.
+  - **O que o seu gate vê.** O contrato SHOULD muda de novo, então o aviso `· identidade` e o `kg_gate.py --update`
+    cobrem as duas versões de uma vez. O código olha só o próprio nó, então entra no `INHERIT_SINCE` (v4.36): num nó
+    intacto é dívida herdada, não piora; o nó tocado é cobrado, e declarar o `external_relation` paga. Medido em
+    2026-12-11, nenhum nó de grafo rastreado deste repositório fora da suíte, nem do core no head daquele dia, traz
+    `x_verification.external_truth`, então ninguém ganha dívida nova hoje. A suíte ganha 4 casos em
+    `latest/form/verification/`, e cinco casos antigos passam a declarar a relação ou a listar o aviso novo, sem
+    mudar veredito: vai de 1083 a 1087 casos.
+
+### Corrigido
+
+- **CORREÇÃO: a dívida herdada do gate conta cada ocorrência de um código no nó.** Antes, o nó contava uma vez e era
+  comparado com as ocorrências do grafo inteiro, então um código herdável que se repete num nó saía como falso
+  `PIOROU` 0 → 1 num nó intacto. Isso já acontecia desde o v4.32 com o `form.type.node.x_decision.rejected.item`, um
+  por item de `rejected` que não é texto, e aconteceria com as faixas do `x_price_item`. Agora esse nó é dívida
+  trazida pelo contrato, e o nó tocado segue cobrado.
+
+## [4.72.0] - 2026-12-11
+
+Nenhuma mudança de contrato (segue v4.34) e nenhuma mudança de veredito de comando existente: o `kg_audit` ganha uma
+visão que dispõe qualquer perfil `x_` numa planilha derivada do grafo. A identidade do contrato não muda, e o gate não
+traz dívida de catraca para aceitar. O que o consumidor vê é novo: o `kg_audit --view profile --profile <chave>`, com
+schema JSON próprio (`spec/audit-profile.schema.json`); as outras visões e comandos não mudam.
+
+### Adicionado
+
+- **`kg_audit --view profile`: qualquer perfil `x_` como planilha derivada do grafo.** O `--profile <chave>` dá uma
+  linha por nó que tem o perfil em mapa: as colunas fixas Grafo, Nó, Rótulo, Status e Tipo, e depois uma coluna por
+  chave do perfil (o mapa aninhado achatado por ponto, como `vigencia.de`, e a lista como texto). O XLSX tem uma aba
+  por grafo de origem (o nome saneado, cortado em 31 caracteres e desempatado) e a aba comparativa, ordenada pelo
+  `--group-by <campo>` ou chamada `Todos` sem ele (`All` na saída em inglês); csv (com a fórmula neutralizada), json
+  (schema próprio, `kg-ssot.audit-profile/1`, em `spec/audit-profile.schema.json`) e human também valem. A falha é
+  fechada no MUST de todo grafo que cita a chave do perfil (rc 2), duas chaves que caem na mesma coluna dão rc 2, e `--questionnaire`, `--column`, `--as-of`, `--fail-on-gap`, o
+  `--profile` sem a visão e um `--group-by` que não é coluna dão rc 2. A saída é determinística. O caso de uso é a
+  tabela de preço: cada item cobrado é um nó com um perfil `x_`, e a planilha nunca diverge do grafo. O nome do perfil é
+  escolha do adotante até o contrato ter um canônico.
+
+## [4.71.0] - 2026-12-11
+
+Contrato v4.34, só SHOULD: nenhum grafo que passava reprova, e nenhum veredito MUST muda. O perfil de verificação
+(`x_verification`, v4.33) passa a dizer de quem é a verdade externa e por que uma conferência ficou unverifiable, por
+uma decisão selada em 2026-12-11 que se apoia nas normas internacionais de auditoria de evidência de auditoria e de
+confirmação externa (ISA 500 e ISA 505). O `strict-1` não muda. O contrato SHOULD muda, então o gate imprime uma vez o
+aviso `· identity`; os códigos novos são dívida herdada num nó intacto. Duas coisas que um consumidor vê: um código
+SHOULD troca por outro (sai o `form.exclusive.node.x_verification`, entra o
+`form.required.node.x_verification.unresolved_reason`) ao lado de um aviso novo do leitor, e o `kg_gate.py --staged`
+não quebra mais num grafo excluído que não pode ser lido.
+
+- **Contrato v4.34: `external_relation` e `unresolved_reason`.** Duas chaves opcionais no `x_verification`. O
+  `external_relation` diz de quem é a verdade externa: `third_party` (um terceiro fora da organização, como a fatura do
+  fornecedor ou o extrato do banco), `organization` (interna à organização: o relatório do sistema de origem da
+  própria empresa é independente do caminho da consulta, mas não é externo) ou `self` (o autor da entrega); fora do
+  enum alerta como `form.enum.node.x_verification.external_relation`. O `unresolved_reason` é texto não vazio, como no
+  v4.23: por que a conferência ficou `unverifiable`, como a diferença de corte, timing ou escopo ainda não
+  reconciliada, a fonte inacessível ou que não conhece o assunto, ou o canal duvidoso; fora da forma alerta como
+  `form.type.node.x_verification.unresolved_reason` ou `form.pattern.node.x_verification.unresolved_reason`.
+- **Sai o `form.exclusive.node.x_verification`, entra o `form.required.node.x_verification.unresolved_reason`.** Ter a
+  verdade externa à mão não decide o verdict, e a diferença tem de ser investigada antes de refutar. Então
+  `external_truth` com o verdict `unverifiable` não alerta mais por si: alerta só quando falta o `unresolved_reason`.
+- **A regra de refutação, no manual (capítulo 3).** A verdade externa refuta sozinha (`diverged` e `REFUTES`) só
+  quando três condições valem juntas: a fonte é `third_party` e conhece o assunto; nenhum caminho próprio a contradiz;
+  e a diferença foi investigada e não se explica por corte, timing ou escopo, como a `divergence` registra. Quando a
+  refutação se apoia só na verdade externa e essas condições não valem, a fonte `organization`, ou o terceiro que
+  conhece pouco o assunto, só baixa a confiança; a diferença ainda não reconciliada, a fonte inacessível ou o canal
+  duvidoso deixam o verdict `unverifiable`, com `unresolved_reason`. A refutação que se apoia em outra coisa, como a
+  conferência pelo caminho independente, segue podendo dar `diverged`, e a `divergence` diz em que ela se apoia.
+- **Um aviso do leitor, nos dois leitores:** `integrity.verification-diverged-without-third-party`, numa `evidence`
+  viva (nem `superseded` nem `refuted`) cujo verdict é `diverged`, com `external_truth` não vazio e
+  `external_relation` `self` ou `organization`: essa fonte não refuta sozinha. Se a refutação se apoia em outra coisa,
+  como o caminho independente, a `divergence` o diz e o verdict fica; se ela se apoia só nessa fonte, baixe a confiança
+  ou investigue a diferença antes de refutar. Ele olha só o nó, não as arestas dele. Sem `external_truth` válido, o
+  `external_relation` não é comparado, e sem `external_relation`, nada alerta.
+- **O que o seu gate vê.** O contrato SHOULD muda, então o gate imprime uma vez o aviso `· identity`, e o
+  `kg_gate.py --update` grava a identidade nova. Os códigos novos olham só o próprio nó, que o hash do nó cobre, então
+  entram na `INHERIT_SINCE` (v4.34); o código que saiu deixa a lista. Uma linha de base que guarda a dívida por código
+  vê, no mesmo nó, o `form.exclusive.node.x_verification` sumir e o
+  `form.required.node.x_verification.unresolved_reason` aparecer, numa verificação com `external_truth`, o verdict
+  `unverifiable` e sem `unresolved_reason`. No nó intacto é dívida herdada, não piora. Se uma linha de base ainda
+  acusar piora, acrescente o `unresolved_reason` ou registre com o motivo, `python3 -I -B vendor/kg-ssot/tools/kg_gate.py --update --accept-regression
+  "contract v4.34: the unresolved reason replaces the exclusive warning, debt that already existed"`. Medido em
+  2026-12-11: nenhum grafo rastreado deste repositório fora da suíte e das fixtures de teste, nem do primeiro adotante
+  no head atual, tem `external_truth` com o verdict `unverifiable` ou usa `external_relation`, então ninguém ganha
+  dívida nova hoje. A suíte ganha 17 casos e perde 1 (o caso `warn-verification-unverifiable-with-external-truth` virou
+  `warn-verification-unverifiable-external-truth-without-reason`): vai de 1052 a 1068 casos.
+
+- **Correção: o `kg_gate --staged` não quebra mais num grafo excluído que não é UTF-8.** Ele decodificava todo grafo do
+  índice do git antes de aplicar as exclusões, e uma fixture em `*/fixtures/*` que não é UTF-8 dava `GATE BROKEN` (rc 2)
+  em todo commit com grafo staged. Agora o grafo excluído ou de vendor que não se lê não é julgado, como no modo
+  completo, e segue contando como mudado: o grafo julgado que o cita por `external_edges` e perde a ponta reprova com
+  `integrity.dangling-external`, como no modo completo. O grafo julgado que não se lê segue dando rc 2.
+
+## [4.70.0] - 2026-12-11
+
+Sem mudança de contrato (ele segue v4.33) e sem mudança de veredito em nenhum comando que já existia: o gate ganha um
+modo para o pre-commit, e a saída humana do `kg_query --fields` mostra os campos pedidos. A identidade do contrato não
+muda, e o gate não traz dívida de catraca para aceitar. Duas coisas que um consumidor vê: o `kg_gate.py --staged` é
+novo (lê o índice do git, julga os grafos que citam um staged e vem com um `.pre-commit-hooks.yaml` que o espelho
+leva), e a saída humana do `kg_query` ganha uma linha recuada por campo quando o `--fields` é dado.
+
+### Adicionado
+
+- **`kg_gate --staged`, o modo do pre-commit.** Ele julga o que o commit leva, lido do índice do git e nunca do disco:
+  o MUST de cada grafo staged contra o corpus do índice, a ponta externa quebrada (`integrity.dangling-external`) em
+  todo grafo que cita um staged por `external_edges` (um dependente reverso), e a dívida dos nós tocados desde o `HEAD`
+  (com o `--profile`, quando dado). Validar só os arquivos alterados perdia a aresta que chega: renomear ou apagar um nó
+  quebrava os grafos que apontam para ele com toda conferência verde. O dependente reverso paga só esse código, nunca a
+  dívida antiga dele. Sem nenhum grafo staged, ele para antes de ler o corpus; uma opção que ele ainda não aplica sai rc 2.
+  Medido num corpus de 1365 grafos com 5 staged: cerca de 6 s.
+- **`.pre-commit-hooks.yaml`** (hook `kg-gate-staged`, `pass_filenames: false`, `always_run: true`) e o calço
+  instalável `pyproject.toml` de que ele precisa, que fixa o pacote `kg-ssot` da release; o `kg_hygiene.py` confere o pin
+  contra o `spec/release.json`. Os dois vão só ao espelho (o framework pre-commit lê o hook de lá), não ao kit vendorizado, e as dependências do hook instalam sem pin por hash.
+
+### Corrigido
+
+- **`kg_query --fields` na saída humana.** Até a 4.69.0 os campos pedidos só saíam no `--format json` (em `extra`) e no
+  `--format brief`; a saída humana imprimia o nó e as arestas e os deixava de fora, e as receitas `parked-triggers` e
+  `dissect-triggers` escondiam o gatilho que existem para mostrar. Agora cada campo casado sai numa linha recuada abaixo
+  do nó, antes das arestas (`    chave: valor`), com a chave e o valor numa linha e o valor cortado em 160
+  caracteres com reticências. **Mudança visível:** a
+  saída humana ganha essas linhas só quando o `--fields` é dado; a linha do nó, o JSON e a forma curta não mudam.
+
 ## [4.69.0] - 2026-12-09
 
 Sem mudança de contrato (segue v4.33) e sem mudança de veredito: o leitor ensina em execução, e o migrador ganha um verbo

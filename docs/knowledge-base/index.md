@@ -8,8 +8,8 @@
 
 ## 📊 Estatísticas
 
-- **122 documentos de conteúdo** de knowledge base (exceto `index.md` e READMEs de (sub)categoria)
-- **65** em `concepts/` · **9** em `frameworks/` · **7** em `tools/` · **5** em `platforms/` · **4** em `patterns/` · **1** em `architectures/` · **2** em `meta/` · **8** em `agentic-patterns/` (+ 4 READMEs de (sub)categoria) · **4** em `education/` (+ 1 README de categoria) · **17** em `decisions/` (+ 1 README de categoria)
+- **125 documentos de conteúdo** de knowledge base (exceto `index.md` e READMEs de (sub)categoria)
+- **68** em `concepts/` · **9** em `frameworks/` · **7** em `tools/` · **5** em `platforms/` · **4** em `patterns/` · **1** em `architectures/` · **2** em `meta/` · **8** em `agentic-patterns/` (+ 4 READMEs de (sub)categoria) · **4** em `education/` (+ 1 README de categoria) · **17** em `decisions/` (+ 1 README de categoria)
 
 ---
 
@@ -17,7 +17,7 @@
 
 ```
 docs/knowledge-base/
-├── concepts/            # 65 — Conceitos fundamentais
+├── concepts/            # 68 — Conceitos fundamentais
 ├── frameworks/          # 9  — Frameworks e metodologias
 ├── tools/               # 7  — Ferramentas e recursos
 ├── platforms/           # 5  — Plataformas e tecnologias
@@ -34,7 +34,7 @@ docs/knowledge-base/
 
 ---
 
-## 🧠 Conceitos Fundamentais (65)
+## 🧠 Conceitos Fundamentais (68)
 
 - [Abstraction Patterns Catalog](concepts/abstraction-patterns-catalog.md) — catálogo de padrões de abstração
 - [Onboarding do adotante](concepts/adopter-onboarding.md) — a fonte canônica da orientação de adoção (vendorizada); guias por adotante apontam para cá, não duplicam
@@ -90,6 +90,7 @@ docs/knowledge-base/
 - [Spec-Driven Development](concepts/spec-driven-development.md) — metodologia emergente de desenvolvimento com IA
 - [Specification-Driven AI Abstraction Layer (SDAAL)](concepts/specification-driven-ai-abstraction-layer.md) — padrão-pai das camadas de abstração
 - [Task Manager Abstraction](concepts/task-manager-abstraction.md) — instância canônica do SDAAL (API-first; MCP opcional)
+- [Workers de teste em máquina compartilhada](concepts/shared-machine-test-workers.md) — a esteira de dez/2026 e a cláusula «teste em máquina compartilhada pede workers ao helper»: `test-workers.sh` tira o número de jest, nx e pytest da régua do load-lease; padrão conservador declarado sem lease; limites (não é teto duro; medidor por sessão no SAC-1137)
 - [Operar as sessões no tmux](concepts/tmux-operation-guide.md) — guia em linguagem simples: servidor, sessão, janela e painel; atalhos (`Ctrl-b d`, `s`, `[`, `o`, `z`, `x`); copiar e colar por OSC 52 com Shift+arrastar de reserva; a config da casa (`onion-attach --install-tmux`); entrar pelo nome com `onion-attach`; o que fazer quando a sessão some; limites medidos
 - [Transfer Heuristic (Aristóteles)](concepts/transfer-heuristic-aristotle.md) — **CANDIDATO** — régua de transferência *igual → transfere / diferente → desenha* (lente de Aristóteles); invocada por `/meta:adopt`
 - [Transformer Architecture](concepts/transformer-architecture.md) — Transformer: a arquitetura por trás do reasoner do Onion
@@ -100,7 +101,9 @@ docs/knowledge-base/
 - [Base atual, sempre](concepts/keep-current-doctrine.md) — ordem eterna do maestro (2026-10-16): construir sobre a origin/main recém-buscada e as versões atuais; defasagem é subida ou nomeada; faltou pacote ⇒ pedir autorização e instalar. Cobrada pelo hook `session-currency-check.sh` (medidor `currency-census.sh`)
 - [Nascimento de peça](concepts/piece-birth.md) — quando uma peça está pronta e quem merja o quê (2026-11-21, card SAC-479): porta de 4 critérios (registro com members-validate rc 0, dono com card de arranque, sponsor, revisão separada) e a condição permanente do pin depois do merge; o PR de nascimento vai ao maestro ou ao core, depois a sessão dona merja o próprio repo; deploy e produção ficam com o maestro, repo de outro dono nunca; decisão `D_PIECE_BIRTH_DOCTRINE_1121`
 - [Um dono por repo, com escritores orquestrados](concepts/one-owner-orchestrated-writers.md) — a superação do I3 (2026-11-29, card SAC-575): de «um escritor por repo» para «um dono por repo»; cinco condições (dono registrado que comanda, escrita por pedido ou aceite, branch e worktree próprias, merge serializado pelo dono, rastro); escrever sem o dono saber segue proibido; afrouxar as cinco condições, as guardas de segredo e de .env ou a dispensa de CI segue com o maestro; decisão `D_I3_ONE_OWNER_ORCHESTRATED_WRITERS_1129`
+- [Projeção em cena](concepts/scene-projection.md) — o molde scene.v1 (2026-12-12, card SAC-1154; visor 3D em WebGL cru na rota /3d, 2026-12-14, card SAC-1211): rituais e agentes de um adotante projetados num visor local só leitura, em 2D (SVG) e 3D, com estado medido por adaptador e «não medido» quando a fonte falta
 - [Worklog Protocol](concepts/worklog-protocol.md) — sessões retomáveis com eficácia de IA (STATE.md, leitura Tier 0→3, checkpoint)
+- [Diário de hora em hora](concepts/hourly-diary.md) — a batida da batuta grava no máximo 1 nó por hora, só com mudança medida, num grafo por mês fora do repo, varrido antes de gravar; o export de treino é projeção por adapter (SAC-1261)
 
 ---
 
